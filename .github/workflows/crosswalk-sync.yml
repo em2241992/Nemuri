@@ -1,0 +1,69 @@
+name: Build & Publish Master Crosswalk DB
+
+on:
+  schedule:
+    - cron: '0 7 * * 0' # Every Sunday at 07:00 UTC
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Sync mode (delta = last 14 days, seed = bootstrap top pages)'
+        required: false
+        default: 'delta'
+        type: choice
+        options:
+          - delta
+          - seed
+
+permissions:
+  contents: write
+
+jobs:
+  build-crosswalk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install httpx zstandard
+
+      - name: Download existing crosswalk DB from latest release (if present)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p build_crosswalk
+          gh release download crosswalk-latest \
+            --pattern "nemuri_master_crosswalk.db.zst" \
+            --dir build_crosswalk || echo "No existing release found; bootstrapping fresh DB."
+          if [ -f build_crosswalk/nemuri_master_crosswalk.db.zst ]; then
+            python -c "import zstandard as zstd; dctx = zstd.ZstdDecompressor(); dctx.copy_stream(open('build_crosswalk/nemuri_master_crosswalk.db.zst', 'rb'), open('build_crosswalk/nemuri_master_crosswalk.db', 'wb'))"
+          fi
+
+      - name: Run Incremental Crosswalk Builder (AniList GraphQL + MangaDex Links)
+        env:
+          ANILIST_TOKEN: ${{ secrets.ANILIST_TOKEN }}
+          SYNC_MODE: ${{ github.event.inputs.mode || 'delta' }}
+        run: |
+          python scripts/build_crosswalk.py \
+            --db build_crosswalk/nemuri_master_crosswalk.db \
+            --out-zst build_crosswalk/nemuri_master_crosswalk.db.zst \
+            --out-meta build_crosswalk/crosswalk_version.json \
+            --mode "$SYNC_MODE"
+
+      - name: Publish rolling crosswalk-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view crosswalk-latest >/dev/null 2>&1 || \
+            gh release create crosswalk-latest \
+              --title "Nemuri Master ID & Alias Crosswalk (Rolling)" \
+              --notes "Automated weekly canonical ID & FTS4 alias crosswalk snapshot."
+          gh release upload crosswalk-latest \
+            build_crosswalk/nemuri_master_crosswalk.db.zst \
+            build_crosswalk/crosswalk_version.json \
+            --clobber
