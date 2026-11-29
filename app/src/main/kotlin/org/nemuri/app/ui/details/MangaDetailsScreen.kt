@@ -48,7 +48,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
@@ -68,14 +70,14 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Undo
@@ -192,12 +194,15 @@ fun MangaDetailsScreen(
 	onOpenSourceBrowse: (String, String?) -> Unit,
 	onOpenMigrate: (Long) -> Unit = {},
 	onOpenAiSettings: () -> Unit = {},
+	onOpenTrackerSettings: () -> Unit = {},
 	sharedCoverKey: String? = null,
 	viewModel: MangaDetailsViewModel = viewModel(),
 ) {
 	val context = LocalContext.current
 	val coroutineScope = rememberCoroutineScope()
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+	val resonanceUiState by viewModel.resonanceUiState.collectAsStateWithLifecycle()
+	val codexUiState by viewModel.codexUiState.collectAsStateWithLifecycle()
 
 	LaunchedEffect(mangaId, sourceName) {
 		viewModel.bind(mangaId, sourceName)
@@ -212,6 +217,10 @@ fun MangaDetailsScreen(
 
 	var descriptionExpanded by rememberSaveable { mutableStateOf(false) }
 	var showCategorySheet by remember { mutableStateOf(false) }
+	var showTrackerDialog by remember { mutableStateOf(false) }
+	var showCoverLightbox by remember { mutableStateOf(false) }
+	var showResonanceDialog by remember { mutableStateOf(false) }
+	var showWhereWasIDialog by rememberSaveable { mutableStateOf(false) }
 	var showDownloadSheet by remember { mutableStateOf(false) }
 	var showChaptersFilterSheet by remember { mutableStateOf(false) }
 	var showDisplayOptionsSheet by remember { mutableStateOf(false) }
@@ -358,13 +367,13 @@ fun MangaDetailsScreen(
 					uiState.pendingInteractive != null ||
 					uiState.errorMessage != null
 				val hasSynopsisOrTags = uiState.descriptionText.isNotBlank() || manga.tags.isNotEmpty()
-				val hasAiRecap = uiState.isRecapCardEnabled && uiState.history != null
-				val hasBranches = uiState.branches.size > 1
+				val hasAiRecap = uiState.isResonanceEnabled ||
+					(uiState.isRecapCardEnabled && uiState.history != null) ||
+					uiState.isCharacterCodexEnabled
 				val chaptersHeaderIndex = 1 +
 					(if (hasInlineBanner) 1 else 0) +
 					(if (hasSynopsisOrTags) 1 else 0) +
-					(if (hasAiRecap) 1 else 0) +
-					(if (hasBranches) 1 else 0)
+					(if (hasAiRecap) 1 else 0)
 
 				var lastRenderedDetailsUiMode by remember(manga.id) { mutableStateOf(uiState.detailsUiMode) }
 				LaunchedEffect(uiState.detailsUiMode, manga.id) {
@@ -381,7 +390,7 @@ fun MangaDetailsScreen(
 							hasInlineBanner = hasInlineBanner,
 							hasSynopsisOrTags = hasSynopsisOrTags,
 							hasAiRecap = hasAiRecap,
-							hasBranches = hasBranches,
+							hasBranches = false,
 							chapterIds = chapterIds,
 							hasRelatedManga = uiState.relatedManga.isNotEmpty(),
 						)
@@ -436,8 +445,17 @@ fun MangaDetailsScreen(
 									showStatsSheet = true
 								},
 								onOpenMigrate = { onOpenMigrate(uiState.mangaId) },
+								onOpenTrackers = { showTrackerDialog = true },
 								onOpenDisplayOptions = { showDisplayOptionsSheet = true },
 							)
+						}
+
+						val handleFavoriteTap: () -> Unit = {
+							if (!uiState.isInLibrary && uiState.isFavouritesQuickAddEnabled) {
+								viewModel.quickToggleLibrary()
+							} else {
+								showCategorySheet = true
+							}
 						}
 
 						when (uiState.detailsUiMode) {
@@ -446,10 +464,11 @@ fun MangaDetailsScreen(
 								uiState = uiState,
 								sharedCoverKey = coverKey,
 								toolbar = toolbar,
-								onToggleLibrary = viewModel::quickToggleLibrary,
+								onToggleLibrary = handleFavoriteTap,
 								onOpenCategories = { showCategorySheet = true },
 								onOpenMigrate = { onOpenMigrate(uiState.mangaId) },
 								onOpenSourceBrowse = { onOpenSourceBrowse(manga.source.name, null) },
+								onCoverClick = { showCoverLightbox = true },
 							)
 
 							DetailsUiMode.COMPACT -> DetailsCompactHeader(
@@ -457,9 +476,10 @@ fun MangaDetailsScreen(
 								uiState = uiState,
 								sharedCoverKey = coverKey,
 								toolbar = toolbar,
-								onToggleLibrary = viewModel::quickToggleLibrary,
+								onToggleLibrary = handleFavoriteTap,
 								onOpenCategories = { showCategorySheet = true },
 								onOpenSourceBrowse = { onOpenSourceBrowse(manga.source.name, null) },
+								onCoverClick = { showCoverLightbox = true },
 							)
 
 							DetailsUiMode.ULTRA_COMPACT -> DetailsUltraCompactHeader(
@@ -467,9 +487,10 @@ fun MangaDetailsScreen(
 								uiState = uiState,
 								sharedCoverKey = coverKey,
 								toolbar = toolbar,
-								onToggleLibrary = viewModel::quickToggleLibrary,
+								onToggleLibrary = handleFavoriteTap,
 								onOpenCategories = { showCategorySheet = true },
 								onOpenSourceBrowse = { onOpenSourceBrowse(manga.source.name, null) },
+								onCoverClick = { showCoverLightbox = true },
 							)
 						}
 					}
@@ -535,62 +556,23 @@ fun MangaDetailsScreen(
 						}
 					}
 
-					// "Where Was I?" Spoiler-Quarantined Recap Card
-					if (uiState.isRecapCardEnabled && uiState.history != null) {
+					// Unified 2-pill AI Strip: Resonance | Where Was I?
+					val showWhereWasI = (uiState.isRecapCardEnabled && uiState.history != null) || uiState.isCharacterCodexEnabled
+					if (uiState.isResonanceEnabled || showWhereWasI) {
 						item(key = "details_ai_recap") {
-							WhereWasIRecapCard(
-								recap = uiState.aiRecap,
-								isGenerating = uiState.isGeneratingRecap,
-								engineBadgeLabel = uiState.recapEngineBadgeLabel,
-								recapDepth = uiState.recapDepth,
-								onSelectDepth = viewModel::setRecapDepth,
-								onGenerate = { viewModel.generateRecap(forceRefresh = uiState.aiRecap != null, depthOverride = uiState.recapDepth) },
-								onOpenSettings = onOpenAiSettings,
+							DetailsAiActionPillsRow(
+								showResonance = uiState.isResonanceEnabled,
+								showWhereWasI = showWhereWasI,
+								resonanceMatchPercent = resonanceUiState.result?.matchPercent,
+								onOpenResonance = {
+									showResonanceDialog = true
+									viewModel.loadStoryResonance()
+								},
+								onOpenWhereWasI = {
+									showWhereWasIDialog = true
+									viewModel.openWhereWasIDialog()
+								},
 							)
-						}
-					}
-
-					// Branches (Scanlators / Languages)
-					if (uiState.branches.size > 1) {
-						item(key = "details_branches") {
-							val pillShape = NemuriTheme.pillShape()
-							Row(
-								modifier = Modifier
-									.fillMaxWidth()
-									.horizontalScroll(rememberScrollState())
-									.padding(horizontal = 16.dp, vertical = 6.dp),
-								horizontalArrangement = Arrangement.spacedBy(8.dp),
-							) {
-								uiState.branches.forEach { option ->
-									val selected = option.branch == uiState.selectedBranch
-									Surface(
-										color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-										shape = pillShape,
-										border = BorderStroke(
-											1.dp,
-											if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-										),
-										modifier = Modifier
-											.height(DETAILS_COMPACT_CONTROL_HEIGHT)
-											.clip(pillShape)
-											.clickable { viewModel.selectBranch(option.branch) },
-									) {
-										Box(
-											contentAlignment = Alignment.Center,
-											modifier = Modifier
-												.fillMaxHeight()
-												.padding(horizontal = 12.dp),
-										) {
-											Text(
-												text = "${option.label} (${option.chaptersCount})",
-												style = MaterialTheme.typography.labelMedium,
-												color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-												maxLines = 1,
-											)
-										}
-									}
-								}
-							}
 						}
 					}
 
@@ -667,19 +649,34 @@ fun MangaDetailsScreen(
 											tint = if (uiState.isReversed) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
 										)
 									}
+									val hasBranchFilter = uiState.branches.size > 1
+									val hasFilterActive = uiState.downloadedOnly ||
+										uiState.chaptersSortOrder != ChaptersSortOrder.SOURCE ||
+										hasBranchFilter
 									IconButton(
 										onClick = { showChaptersFilterSheet = true },
 										modifier = Modifier.size(DETAILS_COMPACT_CONTROL_HEIGHT),
 									) {
-										Icon(
-											imageVector = Icons.Default.FilterList,
-											contentDescription = "Sort and filter chapters",
-											tint = if (uiState.downloadedOnly || uiState.chaptersSortOrder != ChaptersSortOrder.SOURCE) {
-												NemuriTheme.colors.cyan
-											} else {
-												NemuriTheme.colors.textSecondary
-											},
-										)
+										Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+											Icon(
+												imageVector = Icons.Default.FilterList,
+												contentDescription = "Sort and filter chapters",
+												tint = if (hasFilterActive) {
+													NemuriTheme.colors.cyan
+												} else {
+													NemuriTheme.colors.textSecondary
+												},
+											)
+											if (hasBranchFilter) {
+												Box(
+													modifier = Modifier
+														.align(Alignment.TopEnd)
+														.size(7.dp)
+														.clip(pillShape)
+														.background(MaterialTheme.colorScheme.primary),
+												)
+											}
+										}
 									}
 								}
 							}
@@ -699,7 +696,7 @@ fun MangaDetailsScreen(
 										}
 									},
 									singleLine = true,
-									shape = RoundedCornerShape(12.dp),
+									shape = NemuriTheme.shapes.tileShape,
 									colors = OutlinedTextFieldDefaults.colors(
 										focusedBorderColor = NemuriTheme.colors.cyan,
 										unfocusedBorderColor = NemuriTheme.colors.border,
@@ -785,9 +782,12 @@ fun MangaDetailsScreen(
 								verticalArrangement = Arrangement.spacedBy(10.dp),
 							) {
 								Text(
-									text = "Related Titles",
-									style = MaterialTheme.typography.titleMedium,
-									color = NemuriTheme.colors.textPrimary,
+									text = "RELATED TITLES",
+									style = MaterialTheme.typography.labelMedium,
+									fontSize = 12.sp,
+									fontWeight = FontWeight.SemiBold,
+									letterSpacing = 0.8.sp,
+									color = MaterialTheme.colorScheme.primary,
 									modifier = Modifier.padding(horizontal = 16.dp),
 								)
 								LazyRow(
@@ -901,13 +901,14 @@ fun MangaDetailsScreen(
 
 		// Multi-select Chapter Bottom Bar
 		if (isSelectionMode) {
+			val selectionBarShape = NemuriTheme.shapes.sheetShape
 			Surface(
 				color = NemuriTheme.colors.sheet,
-				shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+				shape = selectionBarShape,
 				modifier = Modifier
 					.align(Alignment.BottomCenter)
 					.fillMaxWidth()
-					.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+					.border(1.dp, NemuriTheme.colors.border, selectionBarShape)
 					.navigationBarsPadding(),
 			) {
 				Row(
@@ -1013,7 +1014,7 @@ fun MangaDetailsScreen(
 				)
 				if (!uiState.isLocalOnly && uiState.manga != null) {
 					SheetActionRow(
-						icon = Icons.Default.OpenInBrowser,
+						icon = Icons.Rounded.Public,
 						label = "Open in WebView",
 						onClick = {
 							val target = menuChapter.chapter
@@ -1036,66 +1037,105 @@ fun MangaDetailsScreen(
 		}
 	}
 
-	// Category Picker Sheet
+	// Centered Library Categories Dialog
 	if (showCategorySheet) {
-		NemuriModalSheet(
-			title = "Library Categories",
-			subtitle = uiState.title,
+		LibraryCategoriesDialog(
+			title = uiState.title,
+			categories = uiState.allCategories,
+			memberCategoryIds = uiState.memberCategoryIds,
+			isInLibrary = uiState.isInLibrary,
+			isQuickAddEnabled = uiState.isFavouritesQuickAddEnabled,
+			onToggleCategory = viewModel::toggleCategoryMembership,
+			onToggleQuickAdd = viewModel::setFavouritesQuickAddEnabled,
+			onNewCategory = {
+				newCategoryName = ""
+				showCreateCategoryDialog = true
+			},
+			onRemoveFromLibrary = {
+				viewModel.quickToggleLibrary()
+				showCategorySheet = false
+			},
 			onDismiss = { showCategorySheet = false },
-		) {
-			Column(
-				modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-				verticalArrangement = Arrangement.spacedBy(6.dp),
-			) {
-				uiState.allCategories.forEach { category ->
-					val checked = category.id in uiState.memberCategoryIds
-					Row(
-						modifier = Modifier
-							.fillMaxWidth()
-							.clip(RoundedCornerShape(10.dp))
-							.clickable { viewModel.toggleCategoryMembership(category) }
-							.padding(vertical = 4.dp),
-						verticalAlignment = Alignment.CenterVertically,
-					) {
-						Checkbox(
-							checked = checked,
-							onCheckedChange = { viewModel.toggleCategoryMembership(category) },
-							colors = CheckboxDefaults.colors(
-								checkedColor = NemuriTheme.colors.cyan,
-								checkmarkColor = NemuriTheme.colors.onCyan,
-							),
-						)
-						Text(
-							text = category.title,
-							style = MaterialTheme.typography.bodyLarge,
-							color = NemuriTheme.colors.textPrimary,
-							modifier = Modifier.padding(start = 6.dp),
-						)
-					}
-				}
-				HorizontalDivider(color = NemuriTheme.colors.border, modifier = Modifier.padding(vertical = 4.dp))
-				SheetActionRow(
-					icon = Icons.Default.Add,
-					label = "New Category",
-					tint = NemuriTheme.colors.cyan,
-					onClick = {
-						newCategoryName = ""
-						showCreateCategoryDialog = true
-					},
+		)
+	}
+
+	// Centered Tracker & Reverse-Sync Dialog
+	if (showTrackerDialog) {
+		TrackerManageDialog(
+			mangaTitle = uiState.title,
+			connectedTrackers = uiState.connectedTrackers,
+			linkedTrackers = uiState.linkedTrackers,
+			isSyncing = uiState.isSyncingTrackers,
+			onSyncProgressFromTrackers = viewModel::syncProgressFromTrackers,
+			onUpdateProgress = viewModel::updateTrackerProgress,
+			onUnlink = viewModel::unlinkTracker,
+			onSearchTracker = viewModel::searchTracker,
+			onLinkTracker = viewModel::linkTracker,
+			onOpenTrackerSettings = {
+				showTrackerDialog = false
+				onOpenTrackerSettings()
+			},
+			onDismiss = { showTrackerDialog = false },
+		)
+	}
+
+	if (showCoverLightbox && (!uiState.coverUrl.isNullOrBlank() || !uiState.backdropUrl.isNullOrBlank())) {
+		CoverLightboxDialog(
+			title = uiState.title,
+			coverUrl = uiState.coverUrl,
+			backdropUrl = uiState.backdropUrl,
+			loadHeroCover = viewModel::loadHeroCover,
+			onRestore2x = viewModel::restoreCover2x,
+			onSaveToGallery = viewModel::saveCoverToGallery,
+			onSetAsLibraryCover = viewModel::setCoverAsLibraryCover,
+			onDismiss = { showCoverLightbox = false },
+		)
+	}
+
+	if (showResonanceDialog) {
+		StoryResonanceDialog(
+			mangaTitle = uiState.title,
+			resonance = resonanceUiState.result,
+			isLoading = resonanceUiState.isLoading,
+			onRefresh = { viewModel.loadStoryResonance(forceRefresh = true) },
+			onOpenParallel = { parallelManga ->
+				showResonanceDialog = false
+				onOpenDetails(parallelManga)
+			},
+			onDismiss = { showResonanceDialog = false },
+		)
+	}
+
+	if (showWhereWasIDialog) {
+		WhereWasIDialog(
+			mangaTitle = uiState.title,
+			recap = uiState.aiRecap,
+			recapDepth = uiState.recapDepth,
+			engineBadgeLabel = uiState.recapEngineBadgeLabel,
+			isGeneratingRecap = uiState.isGeneratingRecap,
+			codexContext = codexUiState.context,
+			codexAnswer = codexUiState.answer,
+			isCodexLoading = codexUiState.isLoading,
+			onSelectDepthAndGenerate = { depth, quarantineLocked, focusQuery, forceRefresh ->
+				viewModel.setRecapDepth(
+					depth = depth,
+					quarantineLocked = quarantineLocked,
+					focusQuery = focusQuery,
+					forceRefresh = forceRefresh,
 				)
-				if (uiState.isInLibrary) {
-					SheetActionRow(
-						icon = Icons.Default.DeleteOutline,
-						label = "Remove from Library",
-						tint = NemuriTheme.colors.danger,
-						onClick = {
-							viewModel.quickToggleLibrary()
-							showCategorySheet = false
-						},
-					)
-				}
-			}
-		}
+			},
+			onLoadCodexContext = { quarantineLocked ->
+				viewModel.openCharacterCodex(quarantineLocked = quarantineLocked)
+			},
+			onAskCodex = { query, quarantineLocked ->
+				viewModel.askCharacterCodex(query = query, quarantineLocked = quarantineLocked)
+			},
+			onOpenAiSettings = {
+				showWhereWasIDialog = false
+				onOpenAiSettings()
+			},
+			onDismiss = { showWhereWasIDialog = false },
+		)
 	}
 
 	// Download Sheet
@@ -1166,8 +1206,12 @@ fun MangaDetailsScreen(
 			title = "Chapters Display",
 			onDismiss = { showChaptersFilterSheet = false },
 		) {
+			val tileShape = NemuriTheme.shapes.tileShape
+			val pillShape = NemuriTheme.shapes.pillOrSquare
 			Column(
-				modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+				modifier = Modifier
+					.verticalScroll(rememberScrollState())
+					.padding(horizontal = 20.dp, vertical = 8.dp),
 				verticalArrangement = Arrangement.spacedBy(12.dp),
 			) {
 				Row(
@@ -1194,8 +1238,62 @@ fun MangaDetailsScreen(
 						colors = SwitchDefaults.colors(checkedThumbColor = NemuriTheme.colors.onCyan, checkedTrackColor = NemuriTheme.colors.cyan),
 					)
 				}
+				if (uiState.branches.size > 1) {
+					HorizontalDivider(color = NemuriTheme.colors.border)
+					Text(
+						text = "SCANLATOR / GROUP",
+						style = MaterialTheme.typography.labelMedium,
+						fontSize = 12.sp,
+						fontWeight = FontWeight.SemiBold,
+						letterSpacing = 0.8.sp,
+						color = MaterialTheme.colorScheme.primary,
+					)
+					Row(
+						modifier = Modifier
+							.fillMaxWidth()
+							.horizontalScroll(rememberScrollState()),
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
+					) {
+						uiState.branches.forEach { option ->
+							val selected = option.branch == uiState.selectedBranch
+							Surface(
+								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+								shape = pillShape,
+								border = BorderStroke(
+									1.dp,
+									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+								),
+								modifier = Modifier
+									.height(36.dp)
+									.clip(pillShape)
+									.clickable { viewModel.selectBranch(option.branch) },
+							) {
+								Box(
+									contentAlignment = Alignment.Center,
+									modifier = Modifier
+										.fillMaxHeight()
+										.padding(horizontal = 12.dp),
+								) {
+									Text(
+										text = "${option.label} (${option.chaptersCount})",
+										style = MaterialTheme.typography.labelMedium,
+										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+										maxLines = 1,
+									)
+								}
+							}
+						}
+					}
+				}
 				HorizontalDivider(color = NemuriTheme.colors.border)
-				Text("Sort By", style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textMuted)
+				Text(
+					text = "SORT BY",
+					style = MaterialTheme.typography.labelMedium,
+					fontSize = 12.sp,
+					fontWeight = FontWeight.SemiBold,
+					letterSpacing = 0.8.sp,
+					color = MaterialTheme.colorScheme.primary,
+				)
 				listOf(
 					ChaptersSortOrder.SOURCE to "Source order",
 					ChaptersSortOrder.NAME to "Chapter name",
@@ -1204,10 +1302,10 @@ fun MangaDetailsScreen(
 					val selected = uiState.chaptersSortOrder == order
 					Surface(
 						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(10.dp),
+						shape = tileShape,
 						modifier = Modifier
 							.fillMaxWidth()
-							.clip(RoundedCornerShape(10.dp))
+							.clip(tileShape)
 							.clickable {
 								viewModel.setChaptersSortOrder(order)
 								showChaptersFilterSheet = false
@@ -1288,7 +1386,7 @@ fun MangaDetailsScreen(
 						containerColor = NemuriTheme.colors.cyan,
 						contentColor = NemuriTheme.colors.onCyan,
 					),
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shapes.tileShape,
 					modifier = Modifier.fillMaxWidth(),
 				) {
 					Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -1305,10 +1403,10 @@ fun MangaDetailsScreen(
 						containerColor = NemuriTheme.colors.surfaceElevated,
 						contentColor = NemuriTheme.colors.textPrimary,
 					),
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shapes.tileShape,
 					modifier = Modifier
 						.fillMaxWidth()
-						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(12.dp)),
+						.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shapes.tileShape),
 				) {
 					Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
 					Spacer(Modifier.width(6.dp))
@@ -1361,7 +1459,7 @@ fun MangaDetailsScreen(
 			) {
 				Surface(
 					color = NemuriTheme.colors.tealContainer.copy(alpha = 0.45f),
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shapes.tileShape,
 					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f)),
 					modifier = Modifier.fillMaxWidth(),
 				) {
@@ -1427,13 +1525,13 @@ fun MangaDetailsScreen(
 
 					Surface(
 						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(14.dp),
+						shape = NemuriTheme.shapes.cardShape,
 						modifier = Modifier
 							.fillMaxWidth()
 							.border(
 								1.dp,
 								if (incomingWins) NemuriTheme.colors.cyan.copy(alpha = 0.6f) else NemuriTheme.colors.border,
-								RoundedCornerShape(14.dp),
+								NemuriTheme.shapes.cardShape,
 							),
 					) {
 						Column(
@@ -1449,7 +1547,7 @@ fun MangaDetailsScreen(
 									coverUrl = dup.manga.coverUrl,
 									modifier = Modifier
 										.size(width = 48.dp, height = 68.dp)
-										.clip(RoundedCornerShape(8.dp)),
+										.clip(NemuriTheme.shape(8.dp)),
 								)
 								Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
 									Row(
@@ -1462,7 +1560,7 @@ fun MangaDetailsScreen(
 											} else {
 												NemuriTheme.colors.healthy.copy(alpha = 0.16f)
 											},
-											shape = RoundedCornerShape(6.dp),
+											shape = NemuriTheme.shape(6.dp),
 										) {
 											Text(
 												text = if (incomingWins) {
@@ -1502,7 +1600,7 @@ fun MangaDetailsScreen(
 											dupSig.editionFlags.forEach { flag ->
 												Surface(
 													color = NemuriTheme.colors.card,
-													shape = RoundedCornerShape(6.dp),
+													shape = NemuriTheme.shape(6.dp),
 													border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.5f)),
 												) {
 													Text(
@@ -1553,7 +1651,7 @@ fun MangaDetailsScreen(
 										containerColor = NemuriTheme.colors.cyan,
 										contentColor = NemuriTheme.colors.onCyan,
 									),
-									shape = RoundedCornerShape(10.dp),
+									shape = NemuriTheme.shapes.chipShape,
 									modifier = Modifier.fillMaxWidth(),
 								) {
 									Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -1587,10 +1685,10 @@ fun MangaDetailsScreen(
 							containerColor = NemuriTheme.colors.surfaceElevated,
 							contentColor = NemuriTheme.colors.textPrimary,
 						),
-						shape = RoundedCornerShape(10.dp),
+						shape = NemuriTheme.shapes.chipShape,
 						modifier = Modifier
 							.weight(1.4f)
-							.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(10.dp)),
+							.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shapes.chipShape),
 					) {
 						Text("Keep Both (Ignore Pair)")
 					}
@@ -1807,6 +1905,7 @@ private fun DetailsTopToolbar(
 	onOpenDownloads: () -> Unit,
 	onOpenStats: () -> Unit,
 	onOpenMigrate: () -> Unit,
+	onOpenTrackers: () -> Unit = {},
 	onOpenDisplayOptions: () -> Unit,
 ) {
 	Row(
@@ -1876,7 +1975,7 @@ private fun DetailsTopToolbar(
 		if (!uiState.isLocalOnly && uiState.publicUrl.isNotBlank()) {
 			IconButton(onClick = onOpenBrowser, modifier = Modifier.size(40.dp)) {
 				Icon(
-					imageVector = Icons.Default.OpenInBrowser,
+					imageVector = Icons.Rounded.Public,
 					contentDescription = "Open in WebView",
 					tint = NemuriTheme.colors.textSecondary,
 					modifier = Modifier.size(20.dp),
@@ -1911,6 +2010,18 @@ private fun DetailsTopToolbar(
 				)
 			}
 		}
+		IconButton(onClick = onOpenTrackers, modifier = Modifier.size(40.dp)) {
+			Icon(
+				imageVector = Icons.Default.Sync,
+				contentDescription = "Trackers",
+				tint = if (uiState.linkedTrackers.isNotEmpty()) {
+					NemuriTheme.colors.cyan
+				} else {
+					NemuriTheme.colors.textSecondary
+				},
+				modifier = Modifier.size(20.dp),
+			)
+		}
 		IconButton(onClick = onOpenDisplayOptions, modifier = Modifier.size(40.dp)) {
 			Icon(
 				imageVector = Icons.Default.Tune,
@@ -1933,6 +2044,7 @@ private fun DetailsExpressiveHeader(
 	onOpenCategories: () -> Unit,
 	onOpenMigrate: () -> Unit,
 	onOpenSourceBrowse: () -> Unit,
+	onCoverClick: () -> Unit = {},
 ) {
 	val coverShape = NemuriTheme.shape(12.dp)
 	val actionShape = NemuriTheme.shape(8.dp)
@@ -1977,7 +2089,10 @@ private fun DetailsExpressiveHeader(
 				shape = coverShape,
 				shadowElevation = 10.dp,
 				border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-				modifier = Modifier.size(width = 118.dp, height = 166.dp),
+				modifier = Modifier
+					.size(width = 118.dp, height = 166.dp)
+					.clip(coverShape)
+					.clickable(onClick = onCoverClick),
 			) {
 				MangaCoverImage(
 					manga = manga,
@@ -2180,7 +2295,7 @@ private fun DetailsSourceIcon(
 ) {
 	val fallbackIcon: @Composable () -> Unit = {
 		Icon(
-			imageVector = if (isLocalOnly) Icons.Default.Folder else Icons.Default.Public,
+			imageVector = if (isLocalOnly) Icons.Default.Folder else Icons.Rounded.Public,
 			contentDescription = null,
 			tint = MaterialTheme.colorScheme.primary,
 			modifier = Modifier.size(size),
@@ -2417,12 +2532,12 @@ private fun DetailsContinueSplitButton(
 	var menuExpanded by remember { mutableStateOf(false) }
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	val leftShape = if (isSharp) {
-		RoundedCornerShape(2.dp)
+		RoundedCornerShape(0.dp)
 	} else {
 		RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp, topEnd = 4.dp, bottomEnd = 4.dp)
 	}
 	val rightShape = if (isSharp) {
-		RoundedCornerShape(2.dp)
+		RoundedCornerShape(0.dp)
 	} else {
 		RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 22.dp, bottomEnd = 22.dp)
 	}
@@ -2666,6 +2781,7 @@ private fun DetailsCompactHeader(
 	onToggleLibrary: () -> Unit,
 	onOpenCategories: () -> Unit,
 	onOpenSourceBrowse: () -> Unit,
+	onCoverClick: () -> Unit = {},
 ) {
 	val coverShape = NemuriTheme.shape(10.dp)
 
@@ -2714,6 +2830,7 @@ private fun DetailsCompactHeader(
 						.size(width = 94.dp, height = 132.dp)
 						.clip(coverShape)
 						.border(1.dp, MaterialTheme.colorScheme.outlineVariant, coverShape)
+						.clickable(onClick = onCoverClick)
 						.nemuriSharedCover(sharedCoverKey, if (NemuriTheme.isSharpTacticalGeometry) 2.dp else 10.dp),
 				)
 
@@ -2782,6 +2899,7 @@ private fun DetailsUltraCompactHeader(
 	onToggleLibrary: () -> Unit,
 	onOpenCategories: () -> Unit,
 	onOpenSourceBrowse: () -> Unit,
+	onCoverClick: () -> Unit = {},
 ) {
 	val thumbShape = NemuriTheme.shape(8.dp)
 	val barShape = NemuriTheme.shape(8.dp)
@@ -2813,6 +2931,7 @@ private fun DetailsUltraCompactHeader(
 					.size(width = 48.dp, height = 68.dp)
 					.clip(thumbShape)
 					.border(1.dp, MaterialTheme.colorScheme.outlineVariant, thumbShape)
+					.clickable(onClick = onCoverClick)
 					.nemuriSharedCover(sharedCoverKey, if (NemuriTheme.isSharpTacticalGeometry) 2.dp else 8.dp),
 			)
 
@@ -2985,6 +3104,97 @@ private fun DetailsUltraCompactHeader(
 }
 
 @Composable
+private fun DetailsAiActionPillsRow(
+	showResonance: Boolean,
+	showWhereWasI: Boolean,
+	resonanceMatchPercent: Int?,
+	onOpenResonance: () -> Unit,
+	onOpenWhereWasI: () -> Unit,
+) {
+	val pillShape = NemuriTheme.shapes.pillOrSquare
+	Row(
+		modifier = Modifier
+			.fillMaxWidth()
+			.padding(horizontal = 16.dp),
+		horizontalArrangement = Arrangement.spacedBy(8.dp),
+		verticalAlignment = Alignment.CenterVertically,
+	) {
+		if (showResonance) {
+			Surface(
+				color = NemuriTheme.colors.tealContainer,
+				shape = pillShape,
+				border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.65f)),
+				modifier = Modifier
+					.weight(1f)
+					.height(38.dp)
+					.clip(pillShape)
+					.clickable(onClick = onOpenResonance),
+			) {
+				Row(
+					modifier = Modifier.padding(horizontal = 12.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.Center,
+				) {
+					Icon(
+						imageVector = Icons.Rounded.GraphicEq,
+						contentDescription = null,
+						tint = NemuriTheme.colors.cyan,
+						modifier = Modifier.size(16.dp),
+					)
+					Spacer(Modifier.width(6.dp))
+					Text(
+						text = if (resonanceMatchPercent != null) {
+							"Resonance • $resonanceMatchPercent%"
+						} else {
+							"〰️ Resonance"
+						},
+						style = MaterialTheme.typography.labelLarge,
+						fontWeight = FontWeight.SemiBold,
+						color = NemuriTheme.colors.cyan,
+						maxLines = 1,
+						overflow = TextOverflow.Ellipsis,
+					)
+				}
+			}
+		}
+		if (showWhereWasI) {
+			Surface(
+				color = NemuriTheme.colors.surfaceElevated,
+				shape = pillShape,
+				border = BorderStroke(1.dp, NemuriTheme.colors.border),
+				modifier = Modifier
+					.weight(1f)
+					.height(38.dp)
+					.clip(pillShape)
+					.clickable(onClick = onOpenWhereWasI),
+			) {
+				Row(
+					modifier = Modifier.padding(horizontal = 12.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.Center,
+				) {
+					Icon(
+						imageVector = Icons.Default.AutoAwesome,
+						contentDescription = null,
+						tint = NemuriTheme.colors.cyan,
+						modifier = Modifier.size(15.dp),
+					)
+					Spacer(Modifier.width(6.dp))
+					Text(
+						text = "Where Was I?",
+						style = MaterialTheme.typography.labelLarge,
+						fontWeight = FontWeight.SemiBold,
+						color = NemuriTheme.colors.textPrimary,
+						maxLines = 1,
+						overflow = TextOverflow.Ellipsis,
+					)
+				}
+			}
+		}
+	}
+}
+
+@Composable
 private fun WhereWasIRecapCard(
 	recap: org.koitharu.kotatsu.ai.data.MangaAiRecapEntity?,
 	isGenerating: Boolean,
@@ -3005,7 +3215,7 @@ private fun WhereWasIRecapCard(
 		modifier = Modifier
 			.fillMaxWidth()
 			.padding(horizontal = 16.dp, vertical = 4.dp)
-			.border(1.dp, NemuriTheme.colors.mergePurple.copy(alpha = 0.45f), cardShape),
+			.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), cardShape),
 	) {
 		Column(
 			modifier = Modifier.padding(14.dp),
@@ -3024,7 +3234,7 @@ private fun WhereWasIRecapCard(
 					Icon(
 						imageVector = Icons.Default.AutoAwesome,
 						contentDescription = null,
-						tint = NemuriTheme.colors.mergePurple,
+						tint = MaterialTheme.colorScheme.primary,
 						modifier = Modifier.size(18.dp),
 					)
 					Text(
@@ -3034,7 +3244,7 @@ private fun WhereWasIRecapCard(
 					)
 					Surface(
 						color = if (recap?.isAiGenerated == true) {
-							NemuriTheme.colors.mergePurple.copy(alpha = 0.18f)
+							MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
 						} else {
 							NemuriTheme.colors.surfaceElevated
 						},
@@ -3043,7 +3253,7 @@ private fun WhereWasIRecapCard(
 						Text(
 							text = engineBadgeLabel,
 							style = MaterialTheme.typography.labelSmall,
-							color = if (recap?.isAiGenerated == true) NemuriTheme.colors.mergePurple else NemuriTheme.colors.textMuted,
+							color = if (recap?.isAiGenerated == true) MaterialTheme.colorScheme.primary else NemuriTheme.colors.textMuted,
 							maxLines = 1,
 							overflow = TextOverflow.Ellipsis,
 							modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -3181,10 +3391,11 @@ private fun MiniStatBox(
 	value: String,
 	modifier: Modifier = Modifier,
 ) {
+	val boxShape = NemuriTheme.shapes.tileShape
 	Surface(
 		color = NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(12.dp),
-		modifier = modifier.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(12.dp)),
+		shape = boxShape,
+		modifier = modifier.border(1.dp, NemuriTheme.colors.border, boxShape),
 	) {
 		Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
 			Text(value, style = MaterialTheme.typography.titleMedium, color = NemuriTheme.colors.cyan)
@@ -3216,13 +3427,14 @@ private fun ChapterRowView(
 	onDownloadClick: () -> Unit,
 	onDeleteLocalClick: () -> Unit,
 ) {
+	val rowShape = NemuriTheme.shapes.tileShape
 	Surface(
 		color = when {
 			isSelected -> NemuriTheme.colors.tealContainer
 			row.isCurrent -> NemuriTheme.colors.surfaceElevated
 			else -> NemuriTheme.colors.card
 		},
-		shape = RoundedCornerShape(12.dp),
+		shape = rowShape,
 		modifier = Modifier
 			.fillMaxWidth()
 			.padding(horizontal = 14.dp, vertical = 3.dp)
@@ -3233,9 +3445,9 @@ private fun ChapterRowView(
 					row.isCurrent -> NemuriTheme.colors.cyan.copy(alpha = 0.55f)
 					else -> NemuriTheme.colors.border
 				},
-				shape = RoundedCornerShape(12.dp),
+				shape = rowShape,
 			)
-			.clip(RoundedCornerShape(12.dp))
+			.clip(rowShape)
 			.combinedClickable(
 				onClick = onClick,
 				onLongClick = onLongClick,
@@ -3257,7 +3469,7 @@ private fun ChapterRowView(
 				Box(
 					modifier = Modifier
 						.size(8.dp)
-						.background(NemuriTheme.colors.cyan, CircleShape),
+						.background(NemuriTheme.colors.cyan, NemuriTheme.shapes.pillOrSquare),
 				)
 			}
 
@@ -3344,12 +3556,13 @@ private fun SheetActionRow(
 	tint: Color = NemuriTheme.colors.textPrimary,
 	onClick: () -> Unit,
 ) {
+	val actionRowShape = NemuriTheme.shapes.tileShape
 	Surface(
 		color = NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(12.dp),
+		shape = actionRowShape,
 		modifier = Modifier
 			.fillMaxWidth()
-			.clip(RoundedCornerShape(12.dp))
+			.clip(actionRowShape)
 			.clickable(onClick = onClick),
 	) {
 		Row(
@@ -3412,13 +3625,14 @@ private fun DetailsInlineChallengeBanner(
 	onRetry: (() -> Unit)? = null,
 	onMigrate: (() -> Unit)? = null,
 ) {
+	val bannerShape = NemuriTheme.shapes.tileShape
 	Surface(
 		color = NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(12.dp),
+		shape = bannerShape,
 		modifier = Modifier
 			.fillMaxWidth()
 			.padding(horizontal = 16.dp, vertical = 6.dp)
-			.border(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.6f), RoundedCornerShape(12.dp)),
+			.border(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.6f), bannerShape),
 	) {
 		Column(
 			modifier = Modifier.padding(12.dp),
@@ -4100,14 +4314,12 @@ private fun MangaDetailsPreviewCanvas(
 			}
 
 			item(key = "details_ai_recap") {
-				WhereWasIRecapCard(
-					recap = uiState.aiRecap,
-					isGenerating = false,
-					engineBadgeLabel = uiState.recapEngineBadgeLabel,
-					recapDepth = uiState.recapDepth,
-					onSelectDepth = { uiState = uiState.copy(recapDepth = it) },
-					onGenerate = {},
-					onOpenSettings = {},
+				DetailsAiActionPillsRow(
+					showResonance = true,
+					showWhereWasI = true,
+					resonanceMatchPercent = 91,
+					onOpenResonance = {},
+					onOpenWhereWasI = {},
 				)
 			}
 

@@ -1,6 +1,7 @@
 package org.nemuri.app.ui.explore
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -76,6 +78,7 @@ import org.nemuri.app.browser.CloudFlareActivity
 import org.nemuri.app.browser.NemuriBrowserActivity
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.MangaCompactGridCard
+import org.nemuri.app.ui.components.MangaCoverImage
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NonWrappingBadgeText
 import org.nemuri.app.ui.components.rememberSyncedTextField
@@ -159,7 +162,7 @@ fun GlobalSearchScreen(
 					Box(modifier = Modifier.weight(1f)) {
 						if (queryField.fieldValue.text.isEmpty()) {
 							Text(
-								text = "Search across enabled sources…",
+								text = "Search titles, tags, or ask by Resonance…",
 								style = MaterialTheme.typography.bodyMedium,
 								color = NemuriTheme.colors.textDim,
 								maxLines = 1,
@@ -239,6 +242,33 @@ fun GlobalSearchScreen(
 					selected = uiState.searchKind == kind,
 					onClick = { viewModel.setSearchKind(kind) },
 				)
+			}
+		}
+
+		if (uiState.expandedAliases.isNotEmpty()) {
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.horizontalScroll(rememberScrollState())
+					.padding(horizontal = 12.dp, vertical = 2.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(6.dp),
+			) {
+				Text(
+					text = "Aliases:",
+					style = MaterialTheme.typography.labelSmall,
+					color = NemuriTheme.colors.textMuted,
+				)
+				uiState.expandedAliases.forEach { alias ->
+					SearchChip(
+						label = alias,
+						selected = false,
+						onClick = {
+							viewModel.setQuery(alias)
+							viewModel.submitSearch(alias)
+						},
+					)
+				}
 			}
 		}
 
@@ -338,7 +368,11 @@ fun GlobalSearchScreen(
 					}
 				}
 			}
-		} else if (!uiState.isSearching && uiState.sections.isEmpty() && uiState.sourceErrors.isEmpty()) {
+		} else if (!uiState.isSearching &&
+			uiState.sections.isEmpty() &&
+			uiState.sourceErrors.isEmpty() &&
+			uiState.libraryResonanceHits.isEmpty()
+		) {
 			NemuriEmptyState(
 				icon = Icons.Default.SearchOff,
 				title = "No results for \"${uiState.activeQuery}\"",
@@ -362,6 +396,91 @@ fun GlobalSearchScreen(
 							color = NemuriTheme.colors.cyan,
 							modifier = Modifier.padding(horizontal = 16.dp),
 						)
+					}
+				}
+
+				if (uiState.libraryResonanceHits.isNotEmpty()) {
+					item(key = "library_resonance_hits") {
+						Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+							Row(
+								modifier = Modifier
+									.fillMaxWidth()
+									.padding(horizontal = 16.dp),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.SpaceBetween,
+							) {
+								Text(
+									text = "〰️ Library Resonance Matches",
+									style = MaterialTheme.typography.titleSmall,
+									color = NemuriTheme.colors.cyan,
+								)
+								Text(
+									text = "${uiState.libraryResonanceHits.size} match(es)",
+									style = MaterialTheme.typography.labelSmall,
+									color = NemuriTheme.colors.textMuted,
+								)
+							}
+							Row(
+								modifier = Modifier
+									.fillMaxWidth()
+									.horizontalScroll(rememberScrollState())
+									.padding(horizontal = 16.dp),
+								horizontalArrangement = Arrangement.spacedBy(10.dp),
+							) {
+								uiState.libraryResonanceHits.take(10).forEach { hit ->
+									Surface(
+										color = NemuriTheme.colors.card,
+										shape = NemuriTheme.shape(12.dp),
+										border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
+										modifier = Modifier
+											.width(108.dp)
+											.clip(NemuriTheme.shape(12.dp))
+											.clickable {
+												MangaTransferCache.put(hit.manga)
+												onOpenDetails(hit.manga)
+											},
+									) {
+										Column(
+											modifier = Modifier.padding(6.dp),
+											verticalArrangement = Arrangement.spacedBy(4.dp),
+										) {
+											Box {
+												MangaCoverImage(
+													manga = hit.manga,
+													coverUrl = hit.manga.coverUrl,
+													modifier = Modifier
+														.fillMaxWidth()
+														.aspectRatio(0.70f)
+														.clip(NemuriTheme.shape(8.dp)),
+												)
+												Surface(
+													color = NemuriTheme.colors.dock.copy(alpha = 0.90f),
+													shape = RoundedCornerShape(999.dp),
+													modifier = Modifier
+														.align(Alignment.TopEnd)
+														.padding(4.dp),
+												) {
+													Text(
+														text = "${hit.matchPercent}%",
+														style = MaterialTheme.typography.labelSmall,
+														fontWeight = FontWeight.Bold,
+														color = NemuriTheme.colors.cyan,
+														modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+													)
+												}
+											}
+											Text(
+												text = hit.manga.title,
+												style = MaterialTheme.typography.labelSmall,
+												color = NemuriTheme.colors.textPrimary,
+												maxLines = 2,
+												overflow = TextOverflow.Ellipsis,
+											)
+										}
+									}
+								}
+							}
+						}
 					}
 				}
 

@@ -30,7 +30,7 @@ enum class AiMode(val key: String, val label: String) {
 	OFF("OFF", "Off"),
 	AUTO("AUTO", "Auto"),
 	GEMINI_NANO("GEMINI_NANO", "Gemini Nano"),
-	LOCAL_MODEL("LOCAL_MODEL", "On-Device CPU/GPU"),
+	LOCAL_MODEL("LOCAL_MODEL", "Local (NPU/GPU/CPU)"),
 	REMOTE_OPENAI("REMOTE_OPENAI", "Ollama / OpenAI"),
 	GEMINI_API("GEMINI_API", "Gemini API"),
 	;
@@ -40,15 +40,20 @@ enum class AiMode(val key: String, val label: String) {
 	}
 }
 
-enum class LocalLlmAccelerator(val key: String, val label: String) {
-	NPU("NPU", "Hexagon NPU (Snapdragon 8 Elite)"),
-	GPU("GPU", "GPU (OpenCL/Vulkan • Recommended)"),
-	CPU("CPU", "CPU (Multi-Core XNNPACK)"),
+enum class LocalLlmAccelerator(
+	val key: String,
+	val label: String,
+	val shortLabel: String,
+) {
+	AUTO("AUTO", "Auto (NPU First)", "Auto"),
+	NPU("NPU", "Hexagon NPU (LiteRT)", "NPU"),
+	GPU("GPU", "Adreno GPU (OpenCL/Vulkan)", "GPU"),
+	CPU("CPU", "ARM CPU (Multi-Core XNNPACK)", "CPU"),
 	;
 
 	companion object {
 		fun fromKey(key: String?): LocalLlmAccelerator =
-			entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: GPU
+			entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: AUTO
 	}
 }
 
@@ -62,7 +67,11 @@ data class LocalLlmCatalogEntry(
 	val minRamMb: Int,
 	val isRecommended: Boolean = false,
 	val requiredSocModel: String? = null,
-)
+	val hardwareBadge: String = "[NPU / GPU]",
+) {
+	val isGguf: Boolean
+		get() = fileName.endsWith(".gguf", ignoreCase = true)
+}
 
 data class LocalModelDownloadState(
 	val activeModelId: String? = null,
@@ -75,6 +84,7 @@ enum class NanoAvailability(val label: String) {
 	AVAILABLE("Ready (AICore)"),
 	DOWNLOADABLE("Downloadable (AICore)"),
 	DOWNLOADING("Downloading…"),
+	AICORE_INSTALLED_RESTRICTED("AICore Installed (Restricted)"),
 	UNAVAILABLE("Unavailable on device"),
 }
 
@@ -85,6 +95,8 @@ data class NanoDiagnostics(
 	val aiCoreVersionName: String? = null,
 	val supportsOpenPrompt: Boolean = false,
 	val supportsSummarization: Boolean = false,
+	val isAiCorePackageInstalled: Boolean = false,
+	val deviceModelLabel: String = "",
 )
 
 data class AiGenerationResult(

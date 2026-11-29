@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -131,7 +134,7 @@ fun AiSettingsScreen(
 			}
 			AiMode.LOCAL_MODEL -> {
 				val ramSuffix = if (state.isLocalModelLoadedInRam) " • In RAM" else ""
-				"Active: LiteRT (${state.localAccelerator.name}$ramSuffix)"
+				"Active: Local (${state.localAccelerator.shortLabel}$ramSuffix)"
 			}
 			AiMode.GEMINI_API -> "Active: Cloud Gemini (${state.geminiModel})"
 			AiMode.REMOTE_OPENAI -> {
@@ -141,9 +144,9 @@ fun AiSettingsScreen(
 			}
 			AiMode.AUTO -> when {
 				state.nanoAvailability == NanoAvailability.AVAILABLE -> "Active: Gemini Nano (AICore NPU)"
-				state.hasGeminiKey -> "Active: Cloud Gemini (${state.geminiModel})"
 				state.localCatalog.any { it.isSelected && it.isDownloaded } ->
-					"Active: LiteRT (${state.localAccelerator.name})"
+					"Active: Local (${state.localAccelerator.shortLabel})"
+				state.hasGeminiKey -> "Active: Cloud Gemini (${state.geminiModel})"
 				else -> "Active: Auto AI Router"
 			}
 		}
@@ -174,31 +177,39 @@ fun AiSettingsScreen(
 						Text(
 							text = when (state.aiMode) {
 								AiMode.OFF -> "AI calls and recap badges are disabled cleanly (Reading Trail remains local)."
-								AiMode.AUTO -> "Priority: Gemini Nano (AICore) → Gemini API Key → Ollama / OpenAI → Downloaded Local Model → Local Reading Trail."
-								AiMode.GEMINI_NANO -> "Pinned to on-device Gemini Nano via Android AICore."
-								AiMode.LOCAL_MODEL -> "Pinned to your downloaded or imported on-device LiteRT-LM model (auto-unloads from RAM after 60s idle)."
+								AiMode.AUTO -> "Priority: Gemini Nano (AICore NPU) → Local (NPU/GPU/CPU) → Gemini API / Ollama LAN → Local Reading Trail."
+								AiMode.GEMINI_NANO -> "Pinned to on-device Gemini Nano via Android AICore NPU."
+								AiMode.LOCAL_MODEL -> "Pinned to your downloaded or imported local model on NPU, GPU, or CPU (auto-unloads after 60s idle)."
 								AiMode.REMOTE_OPENAI -> "Pinned to your configured Ollama, LM Studio, or OpenAI-compatible endpoint."
 								AiMode.GEMINI_API -> "Pinned to Google Gemini REST API using your encrypted key."
 							},
 							style = MaterialTheme.typography.bodySmall,
 							color = NemuriTheme.colors.textMuted,
 						)
+						val isCloudOrLan = state.aiMode == AiMode.GEMINI_API || state.aiMode == AiMode.REMOTE_OPENAI
 						FlowRow(
 							horizontalArrangement = Arrangement.spacedBy(8.dp),
 							verticalArrangement = Arrangement.spacedBy(8.dp),
 						) {
-							AiMode.entries.forEach { mode ->
-								val selected = state.aiMode == mode
+							listOf(
+								Triple("Auto", state.aiMode == AiMode.AUTO) { viewModel.setAiMode(AiMode.AUTO) },
+								Triple("Gemini Nano", state.aiMode == AiMode.GEMINI_NANO) { viewModel.setAiMode(AiMode.GEMINI_NANO) },
+								Triple("Local (NPU/GPU/CPU)", state.aiMode == AiMode.LOCAL_MODEL) { viewModel.setAiMode(AiMode.LOCAL_MODEL) },
+								Triple("Cloud / LAN", isCloudOrLan) {
+									viewModel.setAiMode(if (state.hasGeminiKey) AiMode.GEMINI_API else AiMode.REMOTE_OPENAI)
+								},
+								Triple("Off", state.aiMode == AiMode.OFF) { viewModel.setAiMode(AiMode.OFF) },
+							).forEach { (label, selected, onSelect) ->
 								Surface(
 									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-									shape = RoundedCornerShape(999.dp),
+									shape = NemuriTheme.shapes.pillOrSquare,
 									border = BorderStroke(
 										1.dp,
 										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 									),
 									modifier = Modifier
-										.clip(RoundedCornerShape(999.dp))
-										.clickable { viewModel.setAiMode(mode) },
+										.clip(NemuriTheme.shapes.pillOrSquare)
+										.clickable(onClick = onSelect),
 								) {
 									Row(
 										modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -209,9 +220,31 @@ fun AiSettingsScreen(
 											Icon(Icons.Default.Check, contentDescription = null, tint = NemuriTheme.colors.cyan, modifier = Modifier.size(14.dp))
 										}
 										Text(
-											text = mode.label,
+											text = label,
 											style = MaterialTheme.typography.labelMedium,
 											color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+										)
+									}
+								}
+							}
+						}
+						if (isCloudOrLan) {
+							Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+								listOf(AiMode.GEMINI_API, AiMode.REMOTE_OPENAI).forEach { cloudMode ->
+									val selected = state.aiMode == cloudMode
+									Surface(
+										color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+										shape = NemuriTheme.shapes.pillOrSquare,
+										border = BorderStroke(1.dp, if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
+										modifier = Modifier
+											.clip(NemuriTheme.shapes.pillOrSquare)
+											.clickable { viewModel.setAiMode(cloudMode) },
+									) {
+										Text(
+											text = cloudMode.label,
+											style = MaterialTheme.typography.labelSmall,
+											color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+											modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
 										)
 									}
 								}
@@ -239,6 +272,7 @@ fun AiSettingsScreen(
 									color = when (state.nanoAvailability) {
 										NanoAvailability.AVAILABLE -> NemuriTheme.colors.healthy
 										NanoAvailability.DOWNLOADABLE, NanoAvailability.DOWNLOADING -> NemuriTheme.colors.cyan
+										NanoAvailability.AICORE_INSTALLED_RESTRICTED -> NemuriTheme.colors.amber
 										NanoAvailability.UNAVAILABLE -> NemuriTheme.colors.textMuted
 									},
 								)
@@ -246,14 +280,17 @@ fun AiSettingsScreen(
 									text = when {
 										state.isDownloadingNano -> "Downloading weights (${state.nanoDownloadedMb} MB)…"
 										state.nanoDiagnosticMessage.isNotBlank() -> state.nanoDiagnosticMessage
-										else -> "Requires supported AICore device (Pixel 8+/9+/S24+ etc.)"
+										else -> "Checking AICore readiness…"
 									},
 									style = MaterialTheme.typography.bodySmall,
-									color = NemuriTheme.colors.textMuted,
+									color = when (state.nanoAvailability) {
+										NanoAvailability.AICORE_INSTALLED_RESTRICTED -> NemuriTheme.colors.amber
+										else -> NemuriTheme.colors.textMuted
+									},
 								)
 							}
 							IconButton(
-								onClick = viewModel::refreshNanoStatus,
+								onClick = { viewModel.refreshNanoStatus(forceRefresh = true) },
 								enabled = !state.isCheckingNano && !state.isDownloadingNano,
 							) {
 								if (state.isCheckingNano) {
@@ -263,24 +300,39 @@ fun AiSettingsScreen(
 								}
 							}
 						}
-						if (state.nanoAvailability == NanoAvailability.UNAVAILABLE && state.isLocalRuntimeSupported && !state.isCheckingNano) {
-							val isSamsung = remember { Build.MANUFACTURER.equals("samsung", ignoreCase = true) }
+						if ((state.nanoAvailability == NanoAvailability.AICORE_INSTALLED_RESTRICTED ||
+								(state.nanoAvailability == NanoAvailability.UNAVAILABLE && state.isLocalRuntimeSupported)) &&
+							!state.isCheckingNano
+						) {
 							Row(
 								modifier = Modifier.fillMaxWidth(),
 								horizontalArrangement = Arrangement.spacedBy(8.dp),
 							) {
-								if (!isSamsung) {
-									OutlinedButton(
-										onClick = {
-											runCatching {
-												context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-											}
+								OutlinedButton(
+									onClick = {
+										runCatching {
+											context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+										}
+									},
+									border = BorderStroke(
+										1.dp,
+										if (state.nanoAvailability == NanoAvailability.AICORE_INSTALLED_RESTRICTED) {
+											NemuriTheme.colors.amber.copy(alpha = 0.65f)
+										} else {
+											NemuriTheme.colors.border
 										},
-										border = BorderStroke(1.dp, NemuriTheme.colors.border),
-										modifier = Modifier.weight(1f),
-									) {
-										Text("Developer Options", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.textSecondary)
-									}
+									),
+									modifier = Modifier.weight(1f),
+								) {
+									Text(
+										text = "Open Developer Options",
+										style = MaterialTheme.typography.labelMedium,
+										color = if (state.nanoAvailability == NanoAvailability.AICORE_INSTALLED_RESTRICTED) {
+											NemuriTheme.colors.amber
+										} else {
+											NemuriTheme.colors.textSecondary
+										},
+									)
 								}
 								OutlinedButton(
 									onClick = {
@@ -301,7 +353,7 @@ fun AiSettingsScreen(
 								onClick = viewModel::downloadNanoModel,
 								enabled = !state.isDownloadingNano,
 								colors = ButtonDefaults.buttonColors(containerColor = NemuriTheme.colors.cyan, contentColor = NemuriTheme.colors.onCyan),
-								shape = RoundedCornerShape(10.dp),
+								shape = NemuriTheme.shapes.chipShape,
 								modifier = Modifier.fillMaxWidth(),
 							) {
 								Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -314,7 +366,7 @@ fun AiSettingsScreen(
 			}
 
 			item {
-				SettingsGroupCard("On-Device Local LLM (LiteRT-LM NPU/GPU/CPU)") {
+				SettingsGroupCard("Local (NPU/GPU/CPU)") {
 					Column(
 						modifier = Modifier.padding(14.dp),
 						verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -327,7 +379,7 @@ fun AiSettingsScreen(
 							Column(modifier = Modifier.weight(1f)) {
 								Text(
 									text = if (state.isLocalRuntimeSupported) {
-										"Offline NPU/GPU/CPU Runtime Ready"
+										"On-Device Local LLM Runtime Ready"
 									} else {
 										"Requires 64-bit GitHub build"
 									},
@@ -335,7 +387,7 @@ fun AiSettingsScreen(
 									color = if (state.isLocalRuntimeSupported) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textMuted,
 								)
 								Text(
-									text = "Weights stay out of the APK (${state.localTotalDiskMb} MB on disk) and auto-unload after 60s idle.",
+									text = "LiteRT (.litertlm/.task) & GGUF weights stay out of APK (${state.localTotalDiskMb} MB on disk) • 60s idle RAM unload.",
 									style = MaterialTheme.typography.bodySmall,
 									color = NemuriTheme.colors.textMuted,
 								)
@@ -343,9 +395,9 @@ fun AiSettingsScreen(
 							if (state.isLocalModelLoadedInRam) {
 								Surface(
 									color = NemuriTheme.colors.healthy.copy(alpha = 0.16f),
-									shape = RoundedCornerShape(999.dp),
+									shape = NemuriTheme.shapes.pillOrSquare,
 									modifier = Modifier
-										.clip(RoundedCornerShape(999.dp))
+										.clip(NemuriTheme.shapes.pillOrSquare)
 										.clickable { viewModel.unloadLocalModelFromRam() },
 								) {
 									Row(
@@ -361,30 +413,151 @@ fun AiSettingsScreen(
 						}
 
 						if (state.isLocalRuntimeSupported) {
-							Text("Hardware Accelerator", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.textSecondary)
+							Text("Local LLM Compute Delegate", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.textSecondary)
 							Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
 								LocalLlmAccelerator.entries.forEach { accel ->
 									val selected = state.localAccelerator == accel
 									Surface(
 										color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-										shape = RoundedCornerShape(10.dp),
+										shape = NemuriTheme.shapes.chipShape,
 										border = BorderStroke(1.dp, if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
 										modifier = Modifier
 											.weight(1f)
-											.clip(RoundedCornerShape(10.dp))
+											.clip(NemuriTheme.shapes.chipShape)
 											.clickable { viewModel.setLocalAccelerator(accel) },
 									) {
 										Text(
-											text = accel.name,
+											text = accel.shortLabel,
 											style = MaterialTheme.typography.labelMedium,
 											color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-											modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
+											textAlign = TextAlign.Center,
+											maxLines = 1,
+											modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
 										)
 									}
 								}
 							}
+							if (state.localDelegateStatus.isNotBlank()) {
+								Text(
+									text = state.localDelegateStatus,
+									style = MaterialTheme.typography.bodySmall,
+									color = if (state.localDelegateStatus.contains("NPU", ignoreCase = true) ||
+										state.localDelegateStatus.contains("bridged", ignoreCase = true)
+									) {
+										NemuriTheme.colors.cyan
+									} else {
+										NemuriTheme.colors.textMuted
+									},
+								)
+							}
 
 							val dl = state.localDownloadState
+							OutlinedButton(
+								onClick = { importModelLauncher.launch(arrayOf("*/*")) },
+								enabled = dl.activeModelId == null,
+								border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.65f)),
+								shape = NemuriTheme.shapes.tileShape,
+								modifier = Modifier.fillMaxWidth(),
+							) {
+								Icon(
+									imageVector = Icons.Default.FolderOpen,
+									contentDescription = null,
+									tint = NemuriTheme.colors.cyan,
+									modifier = Modifier.size(17.dp),
+								)
+								Spacer(Modifier.width(8.dp))
+								Text(
+									text = "Import Local .gguf / .litertlm File",
+									style = MaterialTheme.typography.labelLarge,
+									color = NemuriTheme.colors.cyan,
+								)
+							}
+							var showHfTokenEditor by rememberSaveable { mutableStateOf(false) }
+							var hfTokenInput by rememberSaveable { mutableStateOf("") }
+							Surface(
+								color = NemuriTheme.colors.surfaceElevated,
+								shape = NemuriTheme.shapes.tileShape,
+								border = BorderStroke(1.dp, NemuriTheme.colors.border),
+								modifier = Modifier.fillMaxWidth(),
+							) {
+								Column(
+									modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+									verticalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									Row(
+										modifier = Modifier
+											.fillMaxWidth()
+											.clickable { showHfTokenEditor = !showHfTokenEditor },
+										verticalAlignment = Alignment.CenterVertically,
+										horizontalArrangement = Arrangement.SpaceBetween,
+									) {
+										Column(modifier = Modifier.weight(1f)) {
+											Text(
+												text = "HuggingFace Token (Optional)",
+												style = MaterialTheme.typography.labelLarge,
+												color = NemuriTheme.colors.textPrimary,
+											)
+											Text(
+												text = if (state.hasHuggingFaceToken) {
+													"Saved in encrypted Keystore (used only on huggingface.co)"
+												} else {
+													"Only needed for gated HuggingFace repositories"
+												},
+												style = MaterialTheme.typography.bodySmall,
+												color = if (state.hasHuggingFaceToken) NemuriTheme.colors.healthy else NemuriTheme.colors.textMuted,
+											)
+										}
+										TextButton(onClick = { showHfTokenEditor = !showHfTokenEditor }) {
+											Text(
+												text = if (showHfTokenEditor) "Hide" else if (state.hasHuggingFaceToken) "Update" else "Add",
+												color = NemuriTheme.colors.cyan,
+											)
+										}
+									}
+									if (showHfTokenEditor) {
+										OutlinedTextField(
+											value = hfTokenInput,
+											onValueChange = { hfTokenInput = it },
+											label = { Text("hf_... Bearer token") },
+											singleLine = true,
+											visualTransformation = PasswordVisualTransformation(),
+											modifier = Modifier.fillMaxWidth(),
+										)
+										Row(
+											modifier = Modifier.fillMaxWidth(),
+											horizontalArrangement = Arrangement.spacedBy(8.dp),
+										) {
+											Button(
+												onClick = {
+													viewModel.setHuggingFaceToken(hfTokenInput)
+													hfTokenInput = ""
+													showHfTokenEditor = false
+												},
+												enabled = hfTokenInput.isNotBlank(),
+												colors = ButtonDefaults.buttonColors(
+													containerColor = NemuriTheme.colors.cyan,
+													contentColor = NemuriTheme.colors.onCyan,
+												),
+												shape = NemuriTheme.shapes.chipShape,
+												modifier = Modifier.weight(1f),
+											) {
+												Text("Save Token")
+											}
+											if (state.hasHuggingFaceToken) {
+												OutlinedButton(
+													onClick = {
+														viewModel.clearHuggingFaceToken()
+														hfTokenInput = ""
+													},
+													shape = NemuriTheme.shapes.chipShape,
+												) {
+													Text("Clear", color = NemuriTheme.colors.danger)
+												}
+											}
+										}
+									}
+								}
+							}
 							state.localCatalog.forEach { item ->
 								val isDownloadingThis = dl.activeModelId == item.id
 								Surface(
@@ -393,7 +566,7 @@ fun AiSettingsScreen(
 									} else {
 										NemuriTheme.colors.surfaceElevated
 									},
-									shape = RoundedCornerShape(12.dp),
+									shape = NemuriTheme.shapes.tileShape,
 									border = BorderStroke(
 										1.dp,
 										if (item.isSelected && item.isDownloaded) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
@@ -414,16 +587,42 @@ fun AiSettingsScreen(
 													verticalAlignment = Alignment.CenterVertically,
 													horizontalArrangement = Arrangement.spacedBy(6.dp),
 												) {
-													Text(item.title, style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textPrimary)
+													Text(
+														text = item.title,
+														style = MaterialTheme.typography.labelLarge,
+														color = NemuriTheme.colors.textPrimary,
+														modifier = Modifier.weight(1f, fill = false),
+														maxLines = 1,
+														overflow = TextOverflow.Ellipsis,
+													)
+													Surface(
+														color = if (item.hardwareBadge.contains("NPU")) {
+															NemuriTheme.colors.tealContainer
+														} else {
+															NemuriTheme.colors.card
+														},
+														shape = NemuriTheme.shapes.pillOrSquare,
+														border = BorderStroke(
+															1.dp,
+															if (item.hardwareBadge.contains("NPU")) NemuriTheme.colors.cyan.copy(alpha = 0.55f) else NemuriTheme.colors.border,
+														),
+													) {
+														Text(
+															text = item.hardwareBadge,
+															style = MaterialTheme.typography.labelSmall,
+															color = if (item.hardwareBadge.contains("NPU")) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+															modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+														)
+													}
 													if (item.isRecommended) {
 														Surface(
-															color = NemuriTheme.colors.cyan.copy(alpha = 0.16f),
-															shape = RoundedCornerShape(999.dp),
+															color = NemuriTheme.colors.healthy.copy(alpha = 0.16f),
+															shape = NemuriTheme.shapes.pillOrSquare,
 														) {
 															Text(
 																text = "Recommended",
 																style = MaterialTheme.typography.labelSmall,
-																color = NemuriTheme.colors.cyan,
+																color = NemuriTheme.colors.healthy,
 																modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
 															)
 														}
@@ -515,10 +714,10 @@ fun AiSettingsScreen(
 							).forEach { (label, presetUrl, presetModel) ->
 								Surface(
 									color = NemuriTheme.colors.surfaceElevated,
-									shape = RoundedCornerShape(999.dp),
+									shape = NemuriTheme.shapes.pillOrSquare,
 									border = BorderStroke(1.dp, NemuriTheme.colors.border),
 									modifier = Modifier
-										.clip(RoundedCornerShape(999.dp))
+										.clip(NemuriTheme.shapes.pillOrSquare)
 										.clickable {
 											remoteUrlDraft = presetUrl
 											remoteModelDraft = presetModel
@@ -593,7 +792,7 @@ fun AiSettingsScreen(
 									openAiKeyEdited = false
 								},
 								colors = ButtonDefaults.buttonColors(containerColor = NemuriTheme.colors.tealContainer, contentColor = NemuriTheme.colors.cyan),
-								shape = RoundedCornerShape(10.dp),
+								shape = NemuriTheme.shapes.chipShape,
 							) {
 								Text("Save Endpoint")
 							}
@@ -660,7 +859,7 @@ fun AiSettingsScreen(
 									geminiKeyEdited = false
 								},
 								colors = ButtonDefaults.buttonColors(containerColor = NemuriTheme.colors.tealContainer, contentColor = NemuriTheme.colors.cyan),
-								shape = RoundedCornerShape(10.dp),
+								shape = NemuriTheme.shapes.chipShape,
 							) {
 								Text("Save Key")
 							}
@@ -679,7 +878,7 @@ fun AiSettingsScreen(
 							onClick = viewModel::testActiveBackend,
 							enabled = !state.isTestingConnection,
 							colors = ButtonDefaults.buttonColors(containerColor = NemuriTheme.colors.cyan, contentColor = NemuriTheme.colors.onCyan),
-							shape = RoundedCornerShape(10.dp),
+							shape = NemuriTheme.shapes.chipShape,
 							modifier = Modifier.fillMaxWidth(),
 						) {
 							if (state.isTestingConnection) {
@@ -695,7 +894,7 @@ fun AiSettingsScreen(
 						state.testResult?.let { res ->
 							Surface(
 								color = if (res.ok) NemuriTheme.colors.healthy.copy(alpha = 0.14f) else NemuriTheme.colors.danger.copy(alpha = 0.14f),
-								shape = RoundedCornerShape(10.dp),
+								shape = NemuriTheme.shapes.chipShape,
 								border = BorderStroke(1.dp, if (res.ok) NemuriTheme.colors.healthy.copy(alpha = 0.5f) else NemuriTheme.colors.danger.copy(alpha = 0.5f)),
 								modifier = Modifier.fillMaxWidth(),
 							) {
@@ -745,14 +944,14 @@ fun AiSettingsScreen(
 								val selected = state.recapDepth == depth
 								Surface(
 									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-									shape = RoundedCornerShape(10.dp),
+									shape = NemuriTheme.shapes.chipShape,
 									border = BorderStroke(
 										1.dp,
 										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 									),
 									modifier = Modifier
 										.weight(1f)
-										.clip(RoundedCornerShape(10.dp))
+										.clip(NemuriTheme.shapes.chipShape)
 										.clickable { viewModel.setRecapDepth(depth) },
 								) {
 									Row(

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -108,13 +107,14 @@ fun NemuriCapsuleToastHost(
 			exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
 		) {
 			val item = toast ?: return@AnimatedVisibility
+			val toastShape = NemuriTheme.shapes.pillOrSquare
 			Surface(
 				color = NemuriTheme.colors.toast,
-				shape = RoundedCornerShape(999.dp),
+				shape = toastShape,
 				shadowElevation = 16.dp,
 				modifier = Modifier
 					.widthIn(max = 360.dp)
-					.border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(999.dp))
+					.border(1.dp, Color.White.copy(alpha = 0.08f), toastShape)
 					.clickable { toastManager.dismiss() },
 			) {
 				Row(
@@ -134,7 +134,7 @@ fun NemuriCapsuleToastHost(
 					if (item.actionLabel != null && item.onAction != null) {
 						Surface(
 							color = NemuriTheme.colors.cyan.copy(alpha = 0.16f),
-							shape = RoundedCornerShape(999.dp),
+							shape = toastShape,
 							modifier = Modifier.clickable {
 								item.onAction.invoke()
 								toastManager.dismiss()

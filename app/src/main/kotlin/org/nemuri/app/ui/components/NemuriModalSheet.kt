@@ -44,7 +44,7 @@ fun NemuriModalSheet(
 		sheetState = sheetState,
 		containerColor = NemuriTheme.colors.sheet,
 		contentColor = NemuriTheme.colors.textPrimary,
-		shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+		shape = NemuriTheme.shapes.sheetShape,
 	) {
 		Column(
 			modifier = Modifier
@@ -81,12 +81,13 @@ fun NemuriModalSheet(
 						)
 					}
 				}
+				val closeShape = NemuriTheme.shapes.pillOrSquare
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = CircleShape,
+					shape = closeShape,
 					modifier = Modifier
 						.size(36.dp)
-						.clip(CircleShape)
+						.clip(closeShape)
 						.clickable(onClick = onDismiss),
 				) {
 					Box(contentAlignment = Alignment.Center) {

@@ -108,6 +108,12 @@ private object BundledBitmapStash {
 	}
 }
 
+private fun Bitmap.enableAntiMoireMipMaps(): Bitmap = apply {
+	if (!isRecycled) {
+		runCatching { setHasMipMap(true) }
+	}
+}
+
 private fun Bitmap.convertConfigIfNeeded(targetConfig: Bitmap.Config): Bitmap {
 	if (targetConfig != Bitmap.Config.RGB_565 || config == Bitmap.Config.RGB_565) {
 		return this
@@ -130,19 +136,20 @@ class AvifCapableImageDecoder(private val bitmapConfig: Bitmap.Config) : ImageDe
 	private val delegate = SkiaImageDecoder(bitmapConfig)
 
 	override fun decode(context: Context, uri: Uri, sampleSize: Int): Bitmap {
-		if (uri.isPdfUri()) return PdfRegionDecoder.decodeWhole(uri, sampleSize)
-		val format = uri.sniffBundledFormat(context) ?: return delegate.decode(context, uri, sampleSize)
+		if (uri.isPdfUri()) return PdfRegionDecoder.decodeWhole(uri, sampleSize).enableAntiMoireMipMaps()
+		val format = uri.sniffBundledFormat(context)
+			?: return delegate.decode(context, uri, sampleSize).enableAntiMoireMipMaps()
 		val bmp = BundledBitmapStash.take(uri) ?: uri.decodeBundled(context, format)
 		return if (sampleSize > 1) {
 			val w = (bmp.width / sampleSize).coerceAtLeast(1)
 			val h = (bmp.height / sampleSize).coerceAtLeast(1)
-			val scaled = bmp.scale(w, h)
+			val scaled = bmp.scale(w, h, filter = true)
 			if (scaled !== bmp) {
 				BundledBitmapStash.put(uri, bmp)
 			}
-			scaled.convertConfigIfNeeded(bitmapConfig)
+			scaled.convertConfigIfNeeded(bitmapConfig).enableAntiMoireMipMaps()
 		} else {
-			bmp.convertConfigIfNeeded(bitmapConfig)
+			bmp.convertConfigIfNeeded(bitmapConfig).enableAntiMoireMipMaps()
 		}
 	}
 
@@ -233,10 +240,15 @@ class AvifCapableRegionDecoder(
 			val w = (sRect.width() / sampleSize).coerceAtLeast(1)
 			val h = (sRect.height() / sampleSize).coerceAtLeast(1)
 			val out = Bitmap.createBitmap(w, h, src.config ?: bitmapConfig)
-			Canvas(out).drawBitmap(src, sRect, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
-			return out
+			Canvas(out).drawBitmap(
+				src,
+				sRect,
+				Rect(0, 0, w, h),
+				Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG),
+			)
+			return out.enableAntiMoireMipMaps()
 		}
-		return requireNotNull(delegate).decodeRegion(sRect, sampleSize)
+		return requireNotNull(delegate).decodeRegion(sRect, sampleSize).enableAntiMoireMipMaps()
 	}
 
 	override val isReady: Boolean

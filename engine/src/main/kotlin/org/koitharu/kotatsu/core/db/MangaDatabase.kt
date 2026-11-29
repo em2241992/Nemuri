@@ -59,6 +59,7 @@ import org.koitharu.kotatsu.core.db.migrations.Migration37To38
 import org.koitharu.kotatsu.core.db.migrations.Migration38To39
 import org.koitharu.kotatsu.core.db.migrations.Migration39To40
 import org.koitharu.kotatsu.core.db.migrations.Migration40To41
+import org.koitharu.kotatsu.core.db.migrations.Migration41To42
 import org.koitharu.kotatsu.core.db.migrations.Migration2To3
 import org.koitharu.kotatsu.core.db.migrations.Migration3To4
 import org.koitharu.kotatsu.core.db.migrations.Migration4To5
@@ -89,8 +90,12 @@ import org.koitharu.kotatsu.sync.data.db.SyncRowEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.data.TracksDao
+import org.nemuri.app.core.crosswalk.BridgeSourceMangaEntity
+import org.nemuri.app.core.crosswalk.CrosswalkDao
+import org.nemuri.app.core.crosswalk.MasterCrosswalkEntity
+import org.nemuri.app.core.crosswalk.MasterCrosswalkFtsEntity
 
-const val DATABASE_VERSION = 41
+const val DATABASE_VERSION = 42
 
 @Database(
 	entities = [
@@ -99,6 +104,7 @@ const val DATABASE_VERSION = 41
 		TrackLogEntity::class, SuggestionEntity::class, BookmarkEntity::class, ScrobblingEntity::class,
 		MangaSourceEntity::class, StatsEntity::class, LocalMangaIndexEntity::class,
 		SyncRowEntity::class, SyncPrefEntity::class, SyncRemoteEntity::class, MangaAiRecapEntity::class,
+		MasterCrosswalkEntity::class, MasterCrosswalkFtsEntity::class, BridgeSourceMangaEntity::class,
 	],
 	version = DATABASE_VERSION,
 )
@@ -137,6 +143,8 @@ abstract class MangaDatabase : RoomDatabase() {
 	abstract fun getSyncDao(): SyncDao
 
 	abstract fun getMangaAiRecapDao(): MangaAiRecapDao
+
+	abstract fun getCrosswalkDao(): CrosswalkDao
 }
 
 fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
@@ -180,11 +188,13 @@ fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
 	Migration38To39(),
 	Migration39To40(),
 	Migration40To41(),
+	Migration41To42(),
 )
 
 fun MangaDatabase(context: Context): MangaDatabase = Room
 	.databaseBuilder(context, MangaDatabase::class.java, "kotatsu-db")
 	.addMigrations(*getDatabaseMigrations(context))
+	.setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
 	.addCallback(DatabasePrePopulateCallback(context.resources))
 	.build()
 

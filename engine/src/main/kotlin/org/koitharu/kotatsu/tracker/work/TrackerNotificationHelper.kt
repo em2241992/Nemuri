@@ -63,7 +63,52 @@ class TrackerNotificationHelper @Inject constructor(
 			return false
 		}
 		postNewChaptersNotification(update, alert)
+		if (update.isBackFromHiatus && settings.isHiatusMonitorEnabled &&
+			applicationContext.checkNotificationPermission(CHANNEL_ID_HIATUS)
+		) {
+			postHiatusReturnNotification(update)
+		}
 		return true
+	}
+
+	@RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
+	private suspend fun postHiatusReturnNotification(update: MangaUpdates.Success) {
+		val manga = update.manga
+		val id = (manga.url.hashCode() xor HIATUS_NOTIFICATION_ID_SALT)
+		val summary = if (update.dormantDays > 0) {
+			"Returned after ${update.dormantDays} days • ${update.newChapters.size} new chapter(s)"
+		} else {
+			"Status changed to Ongoing • ${update.newChapters.size} new chapter(s)"
+		}
+		val builder = NotificationCompat.Builder(applicationContext, CHANNEL_ID_HIATUS).apply {
+			setContentTitle("🔥 Back from Hiatus: ${manga.title}")
+			setContentText(summary)
+			setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+			setSmallIcon(R.drawable.read_notification)
+			setLargeIcon(
+				coil.execute(
+					ImageRequest.Builder(applicationContext)
+						.data(manga.coverUrl)
+						.size(applicationContext.resources.getNotificationIconSize())
+						.mangaSourceExtra(manga.source)
+						.build(),
+				).toBitmapOrNull(),
+			)
+			setContentIntent(
+				PendingIntentCompat.getActivity(
+					applicationContext,
+					id,
+					AppRouter.detailsIntent(applicationContext, manga),
+					PendingIntent.FLAG_UPDATE_CURRENT,
+					false,
+				),
+			)
+			setAutoCancel(true)
+			setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+			priority = NotificationCompat.PRIORITY_HIGH
+			setVisibility(if (manga.isNsfw()) VISIBILITY_SECRET else VISIBILITY_PRIVATE)
+		}
+		manager.notify(TAG_HIATUS, id, builder.build())
 	}
 
 	/** Removes one manga's notification and silently re-syncs the summary with the children left. */
@@ -271,6 +316,17 @@ class TrackerNotificationHelper @Inject constructor(
 			.setLightColor(ContextCompat.getColor(applicationContext, R.color.blue_primary))
 			.build()
 		manager.createNotificationChannel(channel)
+
+		val hiatusChannel = NotificationChannelCompat.Builder(
+			CHANNEL_ID_HIATUS,
+			NotificationManagerCompat.IMPORTANCE_HIGH,
+		)
+			.setName("Back from Hiatus")
+			.setDescription("Priority alerts when a dormant or hiatus series releases a new chapter")
+			.setShowBadge(true)
+			.setLightColor(ContextCompat.getColor(applicationContext, R.color.blue_primary))
+			.build()
+		manager.createNotificationChannel(hiatusChannel)
 	}
 
 	private fun applyCommonSettings(builder: NotificationCompat.Builder) {
@@ -312,11 +368,14 @@ class TrackerNotificationHelper @Inject constructor(
 	companion object {
 
 		const val CHANNEL_ID = "tracker_chapters"
+		const val CHANNEL_ID_HIATUS = "tracker_hiatus_returns"
 		const val GROUP_NOTIFICATION_ID = 0
 		const val FAILED_CHECKS_NOTIFICATION_ID = 1
 		const val GROUP_NEW_CHAPTERS = "org.koitharu.kotatsu.NEW_CHAPTERS"
 		const val TAG = "tracker"
+		const val TAG_HIATUS = "tracker_hiatus"
 		const val TAG_FAILED_CHECKS = "tracker_failed_checks"
+		private const val HIATUS_NOTIFICATION_ID_SALT = 0x48494154
 
 		private const val EXTRA_NOTIFICATION_ID = "notification_id"
 		private const val LEGACY_GROUP_TAG = "tracking"

@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.ai.domain.SemanticPairResult
 import org.koitharu.kotatsu.ai.domain.SemanticTitleMatcher
 import org.koitharu.kotatsu.alternatives.domain.MigrateUseCase
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.model.isBroken
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
@@ -27,6 +28,7 @@ import org.koitharu.kotatsu.favourites.domain.EditionFlag
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 import javax.inject.Provider
@@ -149,6 +151,7 @@ class DuplicateScannerViewModel @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 	private val migrateUseCaseProvider: Provider<MigrateUseCase>,
 	private val semanticTitleMatcherProvider: Provider<SemanticTitleMatcher>,
+	private val crosswalkResolver: CrosswalkResolver,
 	private val duplicateCache: LibraryDuplicateCache,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
@@ -424,6 +427,14 @@ class DuplicateScannerViewModel @Inject constructor(
 		val allCats = (keepCats + discardCats).distinct()
 		for (catId in allCats) {
 			favouritesRepository.addToCategory(catId, listOf(keep))
+		}
+		// Retain secondary/orphaned source entry in bridge_source_manga under the merged master work.
+		runCatchingCancellable {
+			crosswalkResolver.retainMergedSource(
+				keep = keep,
+				discard = discard,
+				isOrphaned = discard.source.isBroken,
+			)
 		}
 	}
 

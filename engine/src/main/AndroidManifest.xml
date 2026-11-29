@@ -33,6 +33,7 @@
 		tools:ignore="AllFilesAccessPolicy,ScopedStorage" />
 
 	<queries>
+		<package android:name="com.google.android.aicore" />
 		<package android:name="moe.shizuku.privileged.api" />
 		<intent>
 			<action android:name="android.intent.action.PROCESS_TEXT" />

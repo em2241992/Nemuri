@@ -242,17 +242,17 @@ fun MigrateMangaScreen(
 									onClick = viewModel::runAiFallbackSearch,
 									enabled = !uiState.isRunningAiFallback && !uiState.isMigrating,
 									colors = ButtonDefaults.buttonColors(
-										containerColor = NemuriTheme.colors.mergePurple.copy(alpha = 0.22f),
-										contentColor = NemuriTheme.colors.mergePurple,
+										containerColor = MaterialTheme.colorScheme.primaryContainer,
+										contentColor = MaterialTheme.colorScheme.primary,
 									),
 									shape = RoundedCornerShape(12.dp),
 									modifier = Modifier
 										.fillMaxWidth()
-										.border(1.dp, NemuriTheme.colors.mergePurple.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+										.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
 								) {
 									if (uiState.isRunningAiFallback) {
 										CircularProgressIndicator(
-											color = NemuriTheme.colors.mergePurple,
+											color = MaterialTheme.colorScheme.primary,
 											strokeWidth = 2.dp,
 											modifier = Modifier.size(18.dp),
 										)
@@ -271,15 +271,15 @@ fun MigrateMangaScreen(
 					if (uiState.aiSuggestedQueries.isNotEmpty()) {
 						item {
 							Surface(
-								color = NemuriTheme.colors.mergePurple.copy(alpha = 0.14f),
+								color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
 								shape = RoundedCornerShape(12.dp),
-								border = BorderStroke(1.dp, NemuriTheme.colors.mergePurple.copy(alpha = 0.45f)),
+								border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
 								modifier = Modifier.fillMaxWidth(),
 							) {
 								Text(
 									text = "Matched via ${uiState.aiEngineUsed ?: "AI"} queries: ${uiState.aiSuggestedQueries.joinToString(" • ")}",
 									style = MaterialTheme.typography.bodySmall,
-									color = NemuriTheme.colors.mergePurple,
+									color = MaterialTheme.colorScheme.primary,
 									modifier = Modifier.padding(10.dp),
 								)
 							}

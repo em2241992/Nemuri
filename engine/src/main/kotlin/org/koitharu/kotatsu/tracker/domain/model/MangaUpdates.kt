@@ -13,6 +13,8 @@ sealed interface MangaUpdates {
 		val branch: String?,
 		val newChapters: List<MangaChapter>,
 		val isValid: Boolean,
+		val isBackFromHiatus: Boolean = false,
+		val dormantDays: Int = 0,
 	) : MangaUpdates {
 
 		fun isNotEmpty() = newChapters.isNotEmpty()

@@ -148,7 +148,7 @@ fun SettingsGroupCard(
 		}
 		Surface(
 			color = NemuriTheme.colors.card,
-			shape = RoundedCornerShape(16.dp),
+			shape = NemuriTheme.shapes.cardShape,
 			border = BorderStroke(1.dp, NemuriTheme.colors.border),
 			modifier = Modifier.fillMaxWidth(),
 		) {
@@ -185,7 +185,7 @@ fun SettingsNavRow(
 	) {
 		Surface(
 			color = iconTint.copy(alpha = 0.14f),
-			shape = RoundedCornerShape(10.dp),
+			shape = NemuriTheme.shapes.chipShape,
 			modifier = Modifier.size(36.dp),
 		) {
 			Box(contentAlignment = Alignment.Center) {
@@ -217,7 +217,7 @@ fun SettingsNavRow(
 		if (!badgeText.isNullOrBlank()) {
 			Surface(
 				color = badgeColor,
-				shape = RoundedCornerShape(999.dp),
+				shape = NemuriTheme.shapes.pillOrSquare,
 				modifier = Modifier.padding(end = 6.dp),
 			) {
 				Text(
@@ -332,7 +332,7 @@ fun SettingsChoiceRow(
 		Spacer(Modifier.width(10.dp))
 		Surface(
 			color = NemuriTheme.colors.surfaceElevated,
-			shape = RoundedCornerShape(8.dp),
+			shape = NemuriTheme.shape(8.dp),
 			border = BorderStroke(1.dp, NemuriTheme.colors.border),
 		) {
 			Text(

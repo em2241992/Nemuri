@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -47,7 +48,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
@@ -163,11 +164,7 @@ fun SourceBrowseScreen(
 	var showFilterSheet by remember { mutableStateOf(false) }
 	var showLanguageVariantSheet by remember { mutableStateOf(false) }
 
-	val hasFilterControls = uiState.supportsDynamicFilters && uiState.dynamicFilters.isNotEmpty() ||
-		uiState.staticFilters.availableTags.isNotEmpty() ||
-		uiState.staticFilters.availableStates.isNotEmpty() ||
-		uiState.staticFilters.availableContentRatings.isNotEmpty() ||
-		uiState.staticFilters.availableContentTypes.isNotEmpty()
+	val hasFilterControls = true
 
 	Column(
 		modifier = Modifier
@@ -176,7 +173,7 @@ fun SourceBrowseScreen(
 			.statusBarsPadding()
 			.navigationBarsPadding(),
 	) {
-		// Header Bar (with persisted Grid <-> List toggle)
+		// Header Bar (Search field gets full width; Grid/List toggle moved to sort/filter strip below)
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
@@ -334,15 +331,6 @@ fun SourceBrowseScreen(
 				}
 			}
 
-			// Persisted Top-Bar Grid <-> List Toggle
-			IconButton(onClick = viewModel::toggleGridMode) {
-				Icon(
-					imageVector = if (uiState.isGridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-					contentDescription = if (uiState.isGridMode) "Switch to list view" else "Switch to grid view",
-					tint = NemuriTheme.colors.cyan,
-				)
-			}
-
 			val homeUrl = uiState.homeUrl
 			if (!homeUrl.isNullOrBlank()) {
 				IconButton(
@@ -355,7 +343,7 @@ fun SourceBrowseScreen(
 					},
 				) {
 					Icon(
-						imageVector = Icons.Default.OpenInBrowser,
+						imageVector = Icons.Rounded.Public,
 						contentDescription = "Open in WebView",
 						tint = NemuriTheme.colors.textSecondary,
 					)
@@ -386,34 +374,67 @@ fun SourceBrowseScreen(
 			}
 		}
 
-		// Sort Order Chips
+		// Sort Order Chips + Grid/List View Toggle Pill
 		if (uiState.availableSortOrders.isNotEmpty()) {
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
-					.horizontalScroll(rememberScrollState())
 					.padding(horizontal = 12.dp, vertical = 4.dp),
+				verticalAlignment = Alignment.CenterVertically,
 				horizontalArrangement = Arrangement.spacedBy(8.dp),
 			) {
-				uiState.availableSortOrders.forEach { order ->
-					val selected = uiState.selectedSortOrder == order
-					Surface(
-						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(999.dp),
-						modifier = Modifier
-							.border(
-								1.dp,
-								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								RoundedCornerShape(999.dp),
+				Row(
+					modifier = Modifier
+						.weight(1f)
+						.horizontalScroll(rememberScrollState()),
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					uiState.availableSortOrders.forEach { order ->
+						val selected = uiState.selectedSortOrder == order
+						Surface(
+							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+							shape = RoundedCornerShape(999.dp),
+							modifier = Modifier
+								.border(
+									1.dp,
+									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+									RoundedCornerShape(999.dp),
+								)
+								.clip(RoundedCornerShape(999.dp))
+								.clickable { viewModel.selectSortOrder(order) },
+						) {
+							Text(
+								text = order.displayLabel(),
+								style = MaterialTheme.typography.labelMedium,
+								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+								modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
 							)
-							.clip(RoundedCornerShape(999.dp))
-							.clickable { viewModel.selectSortOrder(order) },
+						}
+					}
+				}
+				Surface(
+					color = NemuriTheme.colors.surfaceElevated,
+					shape = RoundedCornerShape(999.dp),
+					modifier = Modifier
+						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(999.dp))
+						.clip(RoundedCornerShape(999.dp))
+						.clickable(onClick = viewModel::toggleGridMode),
+				) {
+					Row(
+						modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(4.dp),
 					) {
+						Icon(
+							imageVector = if (uiState.isGridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+							contentDescription = if (uiState.isGridMode) "Switch to list view" else "Switch to grid view",
+							tint = NemuriTheme.colors.cyan,
+							modifier = Modifier.size(15.dp),
+						)
 						Text(
-							text = order.displayLabel(),
-							style = MaterialTheme.typography.labelMedium,
-							color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-							modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+							text = if (uiState.isGridMode) "Grid" else "List",
+							style = MaterialTheme.typography.labelSmall,
+							color = NemuriTheme.colors.textSecondary,
 						)
 					}
 				}
@@ -735,6 +756,8 @@ private fun SourceFilterSheetContent(
 	onReset: () -> Unit,
 ) {
 	val expandedGroups = remember { mutableStateMapOf<String, Boolean>() }
+	var genreQuery by remember { mutableStateOf("") }
+	var customGenreInput by remember { mutableStateOf("") }
 
 	Column(modifier = Modifier.fillMaxWidth()) {
 		LazyColumn(
@@ -744,6 +767,76 @@ private fun SourceFilterSheetContent(
 			verticalArrangement = Arrangement.spacedBy(8.dp),
 			contentPadding = PaddingValues(bottom = 12.dp),
 		) {
+			item(key = "custom_multi_genre_bar") {
+				FilterGroupHeader("Multi-Genre Quick Chips")
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					OutlinedTextField(
+						value = customGenreInput,
+						onValueChange = { customGenreInput = it },
+						singleLine = true,
+						placeholder = { Text("Add custom genre (e.g. Isekai)") },
+						modifier = Modifier.weight(1f),
+					)
+					IconButton(
+						onClick = {
+							if (customGenreInput.isNotBlank()) {
+								viewModel.addCustomGenre(customGenreInput)
+								customGenreInput = ""
+							}
+						},
+					) {
+						Icon(Icons.Default.Add, contentDescription = "Add custom genre", tint = NemuriTheme.colors.cyan)
+					}
+				}
+				if (uiState.customGenres.isNotEmpty()) {
+					Spacer(modifier = Modifier.height(6.dp))
+					FlowRow(
+						horizontalArrangement = Arrangement.spacedBy(6.dp),
+						verticalArrangement = Arrangement.spacedBy(6.dp),
+					) {
+						uiState.customGenres.forEach { genre ->
+							val selected = genre in uiState.selectedCustomGenres
+							Surface(
+								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+								shape = RoundedCornerShape(999.dp),
+								modifier = Modifier
+									.border(
+										1.dp,
+										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+										RoundedCornerShape(999.dp),
+									)
+									.clip(RoundedCornerShape(999.dp))
+									.clickable { viewModel.toggleCustomGenre(genre) },
+							) {
+								Row(
+									modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(4.dp),
+								) {
+									Text(
+										text = genre,
+										style = MaterialTheme.typography.labelSmall,
+										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+									)
+									Icon(
+										imageVector = Icons.Default.Close,
+										contentDescription = "Remove genre",
+										tint = NemuriTheme.colors.textMuted,
+										modifier = Modifier
+											.size(14.dp)
+											.clickable { viewModel.removeCustomGenre(genre) },
+									)
+								}
+							}
+						}
+					}
+				}
+			}
+
 			if (uiState.supportsDynamicFilters) {
 				items(uiState.dynamicFilters, key = { it.path }) { node ->
 					DynamicFilterItem(
@@ -808,12 +901,27 @@ private fun SourceFilterSheetContent(
 				}
 				if (sf.availableTags.isNotEmpty()) {
 					item {
-						FilterGroupHeader("Genres & Tags")
+						FilterGroupHeader("Genres & Tags (Multi-Select)")
+						if (sf.availableTags.size > 12) {
+							OutlinedTextField(
+								value = genreQuery,
+								onValueChange = { genreQuery = it },
+								singleLine = true,
+								placeholder = { Text("Filter genres…") },
+								modifier = Modifier
+									.fillMaxWidth()
+									.padding(bottom = 6.dp),
+							)
+						}
+						val filteredTags = remember(sf.availableTags, genreQuery) {
+							val q = genreQuery.trim()
+							if (q.isEmpty()) sf.availableTags else sf.availableTags.filter { it.title.contains(q, ignoreCase = true) }
+						}
 						FlowRow(
 							horizontalArrangement = Arrangement.spacedBy(8.dp),
 							verticalArrangement = Arrangement.spacedBy(8.dp),
 						) {
-							sf.availableTags.forEach { tag ->
+							filteredTags.forEach { tag ->
 								val isIncluded = tag in sf.selectedTags
 								val isExcluded = tag in sf.excludedTags
 								StaticFilterChip(

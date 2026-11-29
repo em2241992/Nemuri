@@ -132,6 +132,7 @@ dependencies {
 	githubImplementation libs.mlkit.genai.summarization
 	// On-device LiteRT-LM local LLM fallback, ONNX Runtime & Qualcomm QNN NPU neural delegates (GitHub builds).
 	githubImplementation libs.litertlm.android
+	githubImplementation libs.litert.npu.qualcomm
 	githubImplementation libs.onnxruntime.android
 	githubImplementation libs.qnn.litert.delegate
 	githubImplementation libs.qnn.runtime

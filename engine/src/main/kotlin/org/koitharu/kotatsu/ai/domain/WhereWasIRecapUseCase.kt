@@ -15,6 +15,7 @@ import org.koitharu.kotatsu.local.data.isEpub
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import org.nemuri.app.core.ai.AiPromptVault
 import java.io.File
 import java.util.zip.ZipFile
 import javax.inject.Inject
@@ -75,23 +76,22 @@ class WhereWasIRecapUseCase @Inject constructor(
 		descriptionText: CharSequence? = manga.description,
 		forceRefresh: Boolean = false,
 		depthOverride: RecapDepth? = null,
+		quarantineLocked: Boolean = true,
+		focusQuery: String = "",
 	): MangaAiRecapEntity = withContext(Dispatchers.IO) {
 		val depth = depthOverride ?: RecapDepth.fromKey(settings.aiRecapDepth)
+		val cleanFocus = focusQuery.trim()
+		val useDefaultPersistentCache = quarantineLocked && cleanFocus.isEmpty()
 		val dao = db.getMangaAiRecapDao()
 		val rawIndex = currentChapterId?.let { id -> orderedChapters.indexOfFirst { it.id == id } } ?: -1
-		// If currentChapterId isn't in orderedChapters due to branch mismatch, fall back gracefully
-		// to orderedChapters.firstOrNull() so valid reading history never yields an empty read trail.
-		val effectiveIndex = when {
-			orderedChapters.isEmpty() -> -1
-			rawIndex >= 0 -> rawIndex
-			currentChapterId != null -> 0
-			else -> -1
-		}
-		// STRICT SPOILER QUARANTINE: never inspect or pass any chapter after effectiveIndex.
-		val readChapters = if (effectiveIndex >= 0) {
-			orderedChapters.subList(0, effectiveIndex + 1)
+		// STRICT SPOILER QUARANTINE when locked: never inspect or pass any chapter after effectiveIndex.
+		val (readChapters, effectiveIndex) = if (quarantineLocked) {
+			AiPromptVault.quarantineReadChapters(
+				orderedChapters = orderedChapters,
+				currentChapterId = currentChapterId,
+			)
 		} else {
-			emptyList()
+			orderedChapters to orderedChapters.lastIndex.coerceAtLeast(0)
 		}
 		val currentChapter = when {
 			effectiveIndex in orderedChapters.indices -> orderedChapters[effectiveIndex]
@@ -108,13 +108,15 @@ class WhereWasIRecapUseCase @Inject constructor(
 		// Sanitize deleted local .litertlm models before checking cache or generating
 		aiRouter.sanitizeDeletedLocalModel()
 
-		val memKey = cacheKey(manga.id, targetChapterId, readCount, depth)
+		val memKey = "${cacheKey(manga.id, targetChapterId, readCount, depth)}|$quarantineLocked|$cleanFocus"
 		if (!forceRefresh) {
 			depthMemoryCache[memKey]?.let { memCached ->
 				if (!isStaleDeletedLocalLabel(memCached.engineUsed) &&
 					(memCached.isAiGenerated || !aiRouter.isAiEnabled())
 				) {
-					dao.upsert(memCached)
+					if (useDefaultPersistentCache) {
+						dao.upsert(memCached)
+					}
 					return@withContext memCached
 				} else {
 					depthMemoryCache.remove(memKey)
@@ -122,7 +124,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 			}
 		}
 
-		val existing = dao.find(manga.id)
+		val existing = if (useDefaultPersistentCache) dao.find(manga.id) else null
 		if (!forceRefresh &&
 			existing != null &&
 			existing.lastChapterId == targetChapterId &&
@@ -161,24 +163,38 @@ class WhereWasIRecapUseCase @Inject constructor(
 			""
 		}
 
-		val lastReadChapterTitle = currentChapter?.let { ch ->
-			ch.title?.takeIf { it.isNotBlank() } ?: "Chapter ${ch.number}"
-		} ?: if (readCount > 0) "Chapter $readCount" else "Chapter 1"
+		val lastReadChapterTitle = if (!quarantineLocked && orderedChapters.isNotEmpty()) {
+			"Full Series (${orderedChapters.size} chapters, Spoilers Allowed)"
+		} else {
+			currentChapter?.let { ch ->
+				ch.title?.takeIf { it.isNotBlank() } ?: "Chapter ${ch.number}"
+			} ?: if (readCount > 0) "Chapter $readCount" else "Chapter 1"
+		}
 
 		val aiResult = if (aiRouter.isAiEnabled()) {
+			val spoilerRule = if (quarantineLocked) {
+				"NEVER reveal, foreshadow, or hint at anything occurring after $lastReadChapterTitle."
+			} else {
+				"Full-series context is unlocked by the user (spoilers allowed when summarizing available milestones)."
+			}
+			val focusClause = if (cleanFocus.isNotBlank()) {
+				" Focus specifically on: \"$cleanFocus\"."
+			} else {
+				""
+			}
 			val systemPrompt = when (depth) {
 				RecapDepth.BRIEF ->
-					"You write Nemuri's spoiler-safe 'Where Was I?' quick hook for a returning reader. " +
-						"Respond in STRICTLY 2 punchy sentences (~35–55 words total): name who the lead is, the core hook, and the exact checkpoint (Paused at $lastReadChapterTitle). " +
-						"Zero filler, zero bullet lists, zero headers, and NEVER reveal or hint at anything occurring after $lastReadChapterTitle."
+					"You write Nemuri's 'Where Was I?' quick hook for a returning reader. " +
+						"Respond in STRICTLY 2 punchy sentences (~35–55 words total): name who the lead is, the core hook, " +
+						"and the checkpoint ($lastReadChapterTitle). Zero filler, zero bullet lists, zero headers. $spoilerRule$focusClause"
 
 				RecapDepth.DETAILED ->
-					"You write Nemuri's deep, structured 'Where Was I?' story recap for a returning reader paused at $lastReadChapterTitle. " +
+					"You write Nemuri's deep, structured 'Where Was I?' story recap for a returning reader ($lastReadChapterTitle). " +
 						"Format your answer into 3 clearly titled bullet sections so it is dramatically richer than a short blurb:\n" +
-						"• Characters & Dynamics: Name the protagonist, key allies/rivals, abilities, and relationships established so far.\n" +
-						"• Story Progression So Far: Weave concrete plot beats and chapter/volume milestones from the read chapters leading up to $lastReadChapterTitle.\n" +
-						"• Where You Left Off: Anchor the exact current stakes and tension right at $lastReadChapterTitle.\n" +
-						"STRICT SPOILER QUARANTINE: NEVER mention, foreshadow, or hint at any events, twists, or character fates occurring AFTER $lastReadChapterTitle."
+						"• Characters & Dynamics: Name the protagonist, key allies/rivals, abilities, and relationships.\n" +
+						"• Story Progression So Far: Weave concrete plot beats and chapter/volume milestones from the chapters provided ($lastReadChapterTitle).\n" +
+						"• Where You Left Off: Anchor the exact stakes and tension around $lastReadChapterTitle.\n" +
+						"$spoilerRule$focusClause"
 			}
 
 			val narrativeStorySheet = buildNarrativeStorySheet(
@@ -199,7 +215,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 					appendLine()
 					append(
 						"Write STRICTLY 2 punchy sentences (~35–55 words) for \"${manga.title}\": who the lead is, the core hook, " +
-							"and the exact checkpoint (Paused at $lastReadChapterTitle). Zero filler and zero spoilers past $lastReadChapterTitle.",
+							"and the checkpoint ($lastReadChapterTitle).$focusClause $spoilerRule",
 					)
 				}
 
@@ -208,8 +224,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 					appendLine()
 					append(
 						"Write a structured 3-part breakdown for \"${manga.title}\" using these exact bullet headings: " +
-							"• Characters & Dynamics, • Story Progression So Far, and • Where You Left Off (anchored at $lastReadChapterTitle). " +
-							"Weave concrete character details and read chapter milestones up to $lastReadChapterTitle with ZERO spoilers after $lastReadChapterTitle.",
+							"• Characters & Dynamics, • Story Progression So Far, and • Where You Left Off (anchored at $lastReadChapterTitle).$focusClause $spoilerRule",
 					)
 				}
 			}
@@ -236,13 +251,16 @@ class WhereWasIRecapUseCase @Inject constructor(
 				updatedAt = System.currentTimeMillis(),
 			)
 			depthMemoryCache[memKey] = entity
-			dao.upsert(entity)
+			if (useDefaultPersistentCache) {
+				dao.upsert(entity)
+			}
 			return@withContext entity
 		}
 
 		// Honest non-AI fallback ("Reading Trail") when AI is off or unavailable;
 		// never overwrite a valid cached AI recap for the same stopping point & depth.
-		if (existing != null &&
+		if (useDefaultPersistentCache &&
+			existing != null &&
 			existing.isAiGenerated &&
 			existing.lastChapterId == targetChapterId &&
 			existing.parsedDepth() == depth &&
@@ -272,7 +290,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 			updatedAt = System.currentTimeMillis(),
 		)
 		depthMemoryCache[memKey] = fallbackEntity
-		if (existing == null || !existing.isAiGenerated || isStaleDeletedLocalLabel(existing.engineUsed)) {
+		if (useDefaultPersistentCache && (existing == null || !existing.isAiGenerated || isStaleDeletedLocalLabel(existing.engineUsed))) {
 			dao.upsert(fallbackEntity)
 		}
 		fallbackEntity

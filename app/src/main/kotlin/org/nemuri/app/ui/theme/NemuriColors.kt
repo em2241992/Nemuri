@@ -35,11 +35,14 @@ data class NemuriExtendedColors(
 	val healthy: Color,
 	val amber: Color,
 	val danger: Color,
-	val mergePurple: Color,
-	val secondary: Color = mergePurple,
+	val secondary: Color = teal,
 	val secondaryContainer: Color = tealContainer,
 	val outlineVariant: Color = border.copy(alpha = 0.65f),
-)
+) {
+	/** Deprecated alias kept binary/source-compatible; resolves dynamically to the active theme's primary accent. */
+	val mergePurple: Color
+		get() = cyan
+}
 
 @Immutable
 data class PalettePreviewSwatch(
@@ -79,7 +82,6 @@ val ObsidianExtendedColors = NemuriExtendedColors(
 	healthy = Color(0xFF10B981),
 	amber = Color(0xFFF59E0B),
 	danger = Color(0xFFF43F5E),
-	mergePurple = Color(0xFFA855F7),
 )
 
 // 2. TRUE_AMOLED — Pure OLED Black (forces #000000 on background AND cards)
@@ -115,7 +117,6 @@ private val TrueAmoledLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF059669),
 	amber = Color(0xFFD97706),
 	danger = Color(0xFFE11D48),
-	mergePurple = Color(0xFF7C3AED),
 )
 
 val LightExtendedColors = NemuriExtendedColors(
@@ -139,7 +140,6 @@ val LightExtendedColors = NemuriExtendedColors(
 	healthy = Color(0xFF059669),
 	amber = Color(0xFFD97706),
 	danger = Color(0xFFE11D48),
-	mergePurple = Color(0xFF7C3AED),
 )
 
 // 3. BEDTIME_AMBER — Bedtime Warm Amber
@@ -164,7 +164,6 @@ private val BedtimeAmberDarkExtended = NemuriExtendedColors(
 	healthy = Color(0xFF6BB37B),
 	amber = Color(0xFFE6A15C),
 	danger = Color(0xFFE06C5A),
-	mergePurple = Color(0xFFB583D6),
 )
 
 private val BedtimeAmberLightExtended = NemuriExtendedColors(
@@ -188,55 +187,9 @@ private val BedtimeAmberLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF2E7D47),
 	amber = Color(0xFFB45309),
 	danger = Color(0xFFC23B2B),
-	mergePurple = Color(0xFF7E46A8),
 )
 
-// 4. YORHA — YoRHa Tactical
-private val YorhaDarkExtended = ObsidianExtendedColors.copy(
-	background = Color(0xFF161512),
-	surface = Color(0xFF1E1D19),
-	surfaceElevated = Color(0xFF282620),
-	card = Color(0xFF21201B),
-	dock = Color(0xFF26241F),
-	sheet = Color(0xFF24221D),
-	toast = Color(0xFF2E2B24),
-	border = Color(0xFF3E3B31),
-	cyan = Color(0xFFD0C59B),
-	teal = Color(0xFFB5A97E),
-	tealContainer = Color(0xFF383428),
-	onCyan = Color(0xFF191813),
-	textPrimary = Color(0xFFEDE8D5),
-	textSecondary = Color(0xFFCFC8B0),
-	textMuted = Color(0xFF9C9580),
-	textDim = Color(0xFF716B59),
-	healthy = Color(0xFF84B07A),
-	amber = Color(0xFFD4A459),
-	danger = Color(0xFFCC665C),
-)
-
-private val YorhaLightExtended = LightExtendedColors.copy(
-	background = Color(0xFFDAD4BE),
-	surface = Color(0xFFE4DEC8),
-	surfaceElevated = Color(0xFFCEC7AF),
-	card = Color(0xFFE7E1CC),
-	dock = Color(0xFFD5CEB7),
-	sheet = Color(0xFFEAE5D2),
-	toast = Color(0xFF3A372D),
-	border = Color(0xFFB0A88F),
-	cyan = Color(0xFF57523E),
-	teal = Color(0xFF6B654E),
-	tealContainer = Color(0xFFC6BF9E),
-	onCyan = Color(0xFFFDFBEF),
-	textPrimary = Color(0xFF25231C),
-	textSecondary = Color(0xFF423F34),
-	textMuted = Color(0xFF5B5748),
-	textDim = Color(0xFF7A7564),
-	healthy = Color(0xFF3F6B3B),
-	amber = Color(0xFF916820),
-	danger = Color(0xFFA63A32),
-)
-
-// 5. YORHA_VISOR_V2 — YoRHa Visor v2 (Android HUD Grid)
+// 4. YORHA — YoRHa v1 (Rounded, synced palette with YoRHa v2)
 private val YorhaVisorV2DarkExtended = ObsidianExtendedColors.copy(
 	background = Color(0xFF11110E),
 	surface = Color(0xFF191814),
@@ -257,7 +210,6 @@ private val YorhaVisorV2DarkExtended = ObsidianExtendedColors.copy(
 	healthy = Color(0xFF8DB580),
 	amber = Color(0xFFD9A75A),
 	danger = Color(0xFFCF665A),
-	mergePurple = Color(0xFFA899C2),
 )
 
 private val YorhaVisorV2LightExtended = LightExtendedColors.copy(
@@ -280,8 +232,11 @@ private val YorhaVisorV2LightExtended = LightExtendedColors.copy(
 	healthy = Color(0xFF3D6838),
 	amber = Color(0xFF8C631C),
 	danger = Color(0xFFA1362E),
-	mergePurple = Color(0xFF63537A),
 )
+
+private val YorhaDarkExtended = YorhaVisorV2DarkExtended.copy()
+
+private val YorhaLightExtended = YorhaVisorV2LightExtended.copy()
 
 // 6. KYOTO_WASHI — Warm Sumi & Vermilion
 private val KyotoWashiDarkExtended = ObsidianExtendedColors.copy(
@@ -387,7 +342,6 @@ private val NordDarkExtended = NemuriExtendedColors(
 	healthy = Color(0xFFA3BE8C),
 	amber = Color(0xFFEBCB8B),
 	danger = Color(0xFFBF616A),
-	mergePurple = Color(0xFFB48EAD),
 )
 
 private val NordLightExtended = NemuriExtendedColors(
@@ -411,7 +365,6 @@ private val NordLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF4F7A3E),
 	amber = Color(0xFFB47B22),
 	danger = Color(0xFFA53F49),
-	mergePurple = Color(0xFF885A89),
 )
 
 // 9. CATPPUCCIN — Mocha (Dark) & Latte (Light)
@@ -425,10 +378,10 @@ private val CatppuccinDarkExtended = NemuriExtendedColors(
 	sheet = Color(0xFF1E1E2E),
 	toast = Color(0xFF36384C),
 	border = Color(0xFF45475A),
-	cyan = Color(0xFFCBA6F7),
-	teal = Color(0xFFB4BEFE),
-	tealContainer = Color(0xFF36274D),
-	onCyan = Color(0xFF1E112A),
+	cyan = Color(0xFF89B4FA),
+	teal = Color(0xFF74C7EC),
+	tealContainer = Color(0xFF233554),
+	onCyan = Color(0xFF111827),
 	textPrimary = Color(0xFFCDD6F4),
 	textSecondary = Color(0xFFBAC2DE),
 	textMuted = Color(0xFFA6ADC8),
@@ -436,7 +389,6 @@ private val CatppuccinDarkExtended = NemuriExtendedColors(
 	healthy = Color(0xFFA6E3A1),
 	amber = Color(0xFFF9E2AF),
 	danger = Color(0xFFF38BA8),
-	mergePurple = Color(0xFFF5C2E7),
 )
 
 private val CatppuccinLightExtended = NemuriExtendedColors(
@@ -449,9 +401,9 @@ private val CatppuccinLightExtended = NemuriExtendedColors(
 	sheet = Color(0xFFF8F9FC),
 	toast = Color(0xFF4C4F69),
 	border = Color(0xFFCCD0DA),
-	cyan = Color(0xFF8839EF),
-	teal = Color(0xFF7287FD),
-	tealContainer = Color(0xFFEAD9FF),
+	cyan = Color(0xFF1E66F5),
+	teal = Color(0xFF04A5E5),
+	tealContainer = Color(0xFFDCE6FD),
 	onCyan = Color(0xFFFFFFFF),
 	textPrimary = Color(0xFF4C4F69),
 	textSecondary = Color(0xFF5C5F77),
@@ -460,7 +412,6 @@ private val CatppuccinLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF40A02B),
 	amber = Color(0xFFDF8E1D),
 	danger = Color(0xFFD20F39),
-	mergePurple = Color(0xFFEA76CB),
 )
 
 // 10. CRIMSON_INK — Velvet Obsidian & Scarlet Lacquer
@@ -472,8 +423,8 @@ private val CrimsonInkDarkExtended = NemuriExtendedColors(
 	card = Color(0xFF19131D),
 	dock = Color(0xFF1E1723),
 	sheet = Color(0xFF16111A),
-	toast = Color(0xFF2B2030),
-	border = Color(0xFF35263C),
+	toast = Color(0xFF2E1E24),
+	border = Color(0xFF3E262E),
 	cyan = Color(0xFFFF3366),
 	teal = Color(0xFFE11D48),
 	tealContainer = Color(0xFF471222),
@@ -485,7 +436,6 @@ private val CrimsonInkDarkExtended = NemuriExtendedColors(
 	healthy = Color(0xFF34D399),
 	amber = Color(0xFFFBBF24),
 	danger = Color(0xFFFF4D6D),
-	mergePurple = Color(0xFFC084FC),
 )
 
 private val CrimsonInkLightExtended = NemuriExtendedColors(
@@ -509,7 +459,6 @@ private val CrimsonInkLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF059669),
 	amber = Color(0xFFD97706),
 	danger = Color(0xFFE11D48),
-	mergePurple = Color(0xFF9333EA),
 )
 
 // 11. MIDNIGHT_INDIGO — Astral Navy & Starlight Indigo
@@ -524,7 +473,7 @@ private val MidnightIndigoDarkExtended = NemuriExtendedColors(
 	toast = Color(0xFF23294A),
 	border = Color(0xFF293159),
 	cyan = Color(0xFF818CF8),
-	teal = Color(0xFF6366F1),
+	teal = Color(0xFF5B8DEF),
 	tealContainer = Color(0xFF1E2254),
 	onCyan = Color(0xFF090B24),
 	textPrimary = Color(0xFFEEF2FF),
@@ -534,7 +483,6 @@ private val MidnightIndigoDarkExtended = NemuriExtendedColors(
 	healthy = Color(0xFF2DD4BF),
 	amber = Color(0xFFFBBF24),
 	danger = Color(0xFFF43F5E),
-	mergePurple = Color(0xFFA78BFA),
 )
 
 private val MidnightIndigoLightExtended = NemuriExtendedColors(
@@ -558,7 +506,6 @@ private val MidnightIndigoLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF0D9488),
 	amber = Color(0xFFD97706),
 	danger = Color(0xFFE11D48),
-	mergePurple = Color(0xFF7C3AED),
 )
 
 // 12. MONOCHROME_E_INK — High-Contrast Paper & Pure Ink
@@ -583,7 +530,6 @@ private val MonochromeEInkDarkExtended = NemuriExtendedColors(
 	healthy = Color(0xFFA1A1AA),
 	amber = Color(0xFFD4D4D8),
 	danger = Color(0xFFF87171),
-	mergePurple = Color(0xFFD4D4D8),
 )
 
 private val MonochromeEInkLightExtended = NemuriExtendedColors(
@@ -607,7 +553,6 @@ private val MonochromeEInkLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF52525B),
 	amber = Color(0xFF52525B),
 	danger = Color(0xFFDC2626),
-	mergePurple = Color(0xFF3F3F46),
 )
 
 // 13. PERIWINKLE_ALLEGEDLY — #6395EE Cornflower Blue (or Periwinkle, if she says so)
@@ -632,7 +577,6 @@ private val PeriwinkleAllegedlyDarkExtended = NemuriExtendedColors(
 	healthy = Color(0xFF5EEAD4),
 	amber = Color(0xFFFBBF24),
 	danger = Color(0xFFFB7185),
-	mergePurple = Color(0xFFA5B4FC),
 )
 
 private val PeriwinkleAllegedlyLightExtended = NemuriExtendedColors(
@@ -656,7 +600,6 @@ private val PeriwinkleAllegedlyLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF0D9488),
 	amber = Color(0xFFD97706),
 	danger = Color(0xFFE11D48),
-	mergePurple = Color(0xFF6366F1),
 )
 
 // 14. VERI_LYS_ICY_BLUE — Locked Cornflower Blue Primary + Icy Sky Surfaces & Wisteria Secondary
@@ -681,9 +624,8 @@ private val VeriLysIcyBlueDarkExtended = NemuriExtendedColors(
 	healthy = Color(0xFF8CC8FF),
 	amber = Color(0xFFFBBF24),
 	danger = Color(0xFFFB7185),
-	mergePurple = Color(0xFFB9A3FF),
-	secondary = Color(0xFFB9A3FF),
-	secondaryContainer = Color(0xFF312654),
+	secondary = Color(0xFF8CC8FF),
+	secondaryContainer = Color(0xFF1E355E),
 	outlineVariant = Color(0xFF2D4466),
 )
 
@@ -708,13 +650,12 @@ private val VeriLysIcyBlueLightExtended = NemuriExtendedColors(
 	healthy = Color(0xFF5BA4E8),
 	amber = Color(0xFFD97706),
 	danger = Color(0xFFE11D48),
-	mergePurple = Color(0xFF8E72EB),
-	secondary = Color(0xFF8E72EB),
-	secondaryContainer = Color(0xFFE6DEFA),
+	secondary = Color(0xFF5BA4E8),
+	secondaryContainer = Color(0xFFD6E8FA),
 	outlineVariant = Color(0xFFB8D2F2),
 )
 
-// 15. VERI_LYS_WISTERIA_MIST — Locked Cornflower Blue Primary + Wisteria Mist Surfaces & Purple Secondary
+// 15. VERI_LYS_WISTERIA_MIST — Locked Cornflower Blue Primary + Wisteria Mist Surfaces & Cool Blue Secondary
 private val VeriLysWisteriaMistDarkExtended = NemuriExtendedColors(
 	isDark = true,
 	background = Color(0xFF131124),
@@ -731,14 +672,13 @@ private val VeriLysWisteriaMistDarkExtended = NemuriExtendedColors(
 	onCyan = Color(0xFF061329),
 	textPrimary = Color(0xFFECE8FA),
 	textSecondary = Color(0xFFCCC4E8),
-	textMuted = Color(0xFF9B91C2),
-	textDim = Color(0xFF706799),
+	textMuted = Color(0xFF94A3C8),
+	textDim = Color(0xFF69789E),
 	healthy = Color(0xFF8EC4FF),
 	amber = Color(0xFFFBBF24),
 	danger = Color(0xFFFB7185),
-	mergePurple = Color(0xFFBFA8FF),
-	secondary = Color(0xFFBFA8FF),
-	secondaryContainer = Color(0xFF332757),
+	secondary = Color(0xFF8EC4FF),
+	secondaryContainer = Color(0xFF1F345C),
 	outlineVariant = Color(0xFF3A3361),
 )
 
@@ -751,7 +691,7 @@ private val VeriLysWisteriaMistLightExtended = NemuriExtendedColors(
 	dock = Color(0xFFDFD8F5),
 	sheet = Color(0xFFF5F2FD),
 	toast = Color(0xFF1B1833),
-	border = Color(0xFFC7BBE8),
+	border = Color(0xFFBFCCE8),
 	cyan = Color(0xFF5887ED),
 	teal = Color(0xFF5E9EF2),
 	tealContainer = Color(0xFFDCEBFA),
@@ -759,14 +699,13 @@ private val VeriLysWisteriaMistLightExtended = NemuriExtendedColors(
 	textPrimary = Color(0xFF1B1833),
 	textSecondary = Color(0xFF3D3663),
 	textMuted = Color(0xFF635B8C),
-	textDim = Color(0xFF8A81B0),
+	textDim = Color(0xFF7A88AD),
 	healthy = Color(0xFF5E9EF2),
 	amber = Color(0xFFD97706),
 	danger = Color(0xFFE11D48),
-	mergePurple = Color(0xFF8A6CE8),
-	secondary = Color(0xFF8A6CE8),
-	secondaryContainer = Color(0xFFE3DAFA),
-	outlineVariant = Color(0xFFC7BBE8),
+	secondary = Color(0xFF5E9EF2),
+	secondaryContainer = Color(0xFFDCEBFA),
+	outlineVariant = Color(0xFFBFCCE8),
 )
 
 val LocalNemuriColors = staticCompositionLocalOf { ObsidianExtendedColors }
@@ -901,8 +840,8 @@ private fun ColorScheme.accentSpec(): AccentSpec = when (this) {
 		darkContainer = PeriwinkleAllegedlyDarkExtended.tealContainer,
 		lightContainer = PeriwinkleAllegedlyLightExtended.tealContainer,
 		onDarkPrimary = PeriwinkleAllegedlyDarkExtended.onCyan,
-		darkTertiary = PeriwinkleAllegedlyDarkExtended.mergePurple,
-		lightTertiary = PeriwinkleAllegedlyLightExtended.mergePurple,
+		darkTertiary = PeriwinkleAllegedlyDarkExtended.healthy,
+		lightTertiary = PeriwinkleAllegedlyLightExtended.healthy,
 	)
 
 	ColorScheme.VERI_LYS_ICY_BLUE -> AccentSpec(
@@ -962,8 +901,8 @@ private fun ColorScheme.accentSpec(): AccentSpec = when (this) {
 		darkContainer = Color(0xFF4C1120),
 		lightContainer = Color(0xFFFFE4E6),
 		onDarkPrimary = Color.White,
-		darkTertiary = Color(0xFFC084FC),
-		lightTertiary = Color(0xFF7E22CE),
+		darkTertiary = Color(0xFFFDA4AF),
+		lightTertiary = Color(0xFFBE123C),
 	)
 
 	ColorScheme.MAMIMI -> AccentSpec(
@@ -992,8 +931,8 @@ private fun ColorScheme.accentSpec(): AccentSpec = when (this) {
 		darkContainer = Color(0xFF162C52),
 		lightContainer = Color(0xFFDBEAFE),
 		onDarkPrimary = Color(0xFF07162E),
-		darkTertiary = Color(0xFFA78BFA),
-		lightTertiary = Color(0xFF6D28D9),
+		darkTertiary = Color(0xFF38BDF8),
+		lightTertiary = Color(0xFF0284C7),
 	)
 
 	ColorScheme.SAKURA -> AccentSpec(
@@ -1027,20 +966,20 @@ private fun ColorScheme.accentSpec(): AccentSpec = when (this) {
 	)
 
 	ColorScheme.KANADE -> AccentSpec(
-		darkPrimary = Color(0xFFA78BFA),
-		lightPrimary = Color(0xFF7C3AED),
-		darkContainer = Color(0xFF2B1E57),
-		lightContainer = Color(0xFFEDE9FE),
-		onDarkPrimary = Color(0xFF160D33),
+		darkPrimary = Color(0xFF7DD3FC),
+		lightPrimary = Color(0xFF0284C7),
+		darkContainer = Color(0xFF142B42),
+		lightContainer = Color(0xFFE0F2FE),
+		onDarkPrimary = Color(0xFF061524),
 		darkTertiary = Color(0xFF93C5FD),
 		lightTertiary = Color(0xFF2563EB),
 	)
 
 	ColorScheme.ITSUKA -> AccentSpec(
-		darkPrimary = Color(0xFFD946EF),
-		lightPrimary = Color(0xFFA21CAF),
-		darkContainer = Color(0xFF44134D),
-		lightContainer = Color(0xFFFAE8FF),
+		darkPrimary = Color(0xFFF43F5E),
+		lightPrimary = Color(0xFFBE123C),
+		darkContainer = Color(0xFF4C0519),
+		lightContainer = Color(0xFFFFE4E6),
 		onDarkPrimary = Color.White,
 		darkTertiary = Color(0xFFF472B6),
 		lightTertiary = Color(0xFFDB2777),
@@ -1232,6 +1171,8 @@ private fun resolveStaticExtendedColors(
 				tealContainer = accent.darkContainer,
 				onCyan = accent.onDarkPrimary,
 				healthy = accent.darkTertiary,
+				secondary = accent.darkPrimary,
+				secondaryContainer = accent.darkContainer,
 			)
 			if (amoled) tintedDark.toSmartAmoled() else tintedDark
 		} else {
@@ -1244,6 +1185,8 @@ private fun resolveStaticExtendedColors(
 				tealContainer = accent.lightContainer,
 				onCyan = Color.White,
 				healthy = accent.lightTertiary,
+				secondary = accent.lightPrimary,
+				secondaryContainer = accent.lightContainer,
 			)
 		}
 	}
@@ -1290,6 +1233,8 @@ fun buildMaterialColorScheme(
 			tealContainer = adjustedMaterial.primaryContainer,
 			onCyan = adjustedMaterial.onPrimary,
 			healthy = adjustedMaterial.tertiary,
+			secondary = adjustedMaterial.secondary,
+			secondaryContainer = adjustedMaterial.secondaryContainer,
 			textPrimary = adjustedMaterial.onSurface,
 			textSecondary = adjustedMaterial.onSurfaceVariant,
 			textMuted = adjustedMaterial.onSurfaceVariant.copy(alpha = 0.78f),
@@ -1388,8 +1333,8 @@ fun paletteDisplayName(scheme: ColorScheme): String = when (scheme) {
 	ColorScheme.DEFAULT -> "Nemuri Obsidian"
 	ColorScheme.TRUE_AMOLED -> "True AMOLED"
 	ColorScheme.BEDTIME_AMBER -> "Bedtime Warm Amber"
-	ColorScheme.YORHA -> "YoRHa Tactical"
-	ColorScheme.YORHA_VISOR_V2 -> "YoRHa Visor v2"
+	ColorScheme.YORHA -> "YoRHa v1 (Rounded)"
+	ColorScheme.YORHA_VISOR_V2 -> "YoRHa v2 (Square)"
 	ColorScheme.KYOTO_WASHI -> "Kyoto Washi"
 	ColorScheme.SUIBOKUGA -> "Suibokuga"
 	ColorScheme.NORD -> "Nord Frost"
@@ -1427,8 +1372,8 @@ fun paletteTagline(scheme: ColorScheme): String = when (scheme) {
 	ColorScheme.DEFAULT -> "Deep slate & luminous cyan"
 	ColorScheme.TRUE_AMOLED -> "Zero-glow #000000 OLED contrast"
 	ColorScheme.BEDTIME_AMBER -> "Low-blue candlelight & cream"
-	ColorScheme.YORHA -> "Bunker sand & warm olive"
-	ColorScheme.YORHA_VISOR_V2 -> "Android tactical HUD grid"
+	ColorScheme.YORHA -> "Bunker sand & warm olive (Rounded)"
+	ColorScheme.YORHA_VISOR_V2 -> "Tactical HUD grid (All-Square 0dp)"
 	ColorScheme.KYOTO_WASHI -> "Handmade paper & vermilion"
 	ColorScheme.SUIBOKUGA -> "Sumi ink wash & slate mist"
 	ColorScheme.NORD -> "Arctic polar night & frost blue"
@@ -1438,7 +1383,7 @@ fun paletteTagline(scheme: ColorScheme): String = when (scheme) {
 	ColorScheme.MONOCHROME_E_INK -> "High-contrast paper & pure ink"
 	ColorScheme.PERIWINKLE_ALLEGEDLY -> "#6395EE — Cornflower blue, or periwinkle if she says so"
 	ColorScheme.VERI_LYS_ICY_BLUE -> "Cornflower primary (#5887ED) on crisp icy blue surfaces with wisteria accents"
-	ColorScheme.VERI_LYS_WISTERIA_MIST -> "Cornflower primary (#5887ED) on soft wisteria mist with lilac-purple accents"
+	ColorScheme.VERI_LYS_WISTERIA_MIST -> "Cornflower primary (#5887ED) on soft cool-slate mist surfaces"
 	ColorScheme.TOTORO -> "Forest spirit teal-emerald"
 	ColorScheme.MIKU -> "Vocaloid turquoise cyan"
 	ColorScheme.RENA -> "Plugsuit scarlet vermilion"
@@ -1450,7 +1395,7 @@ fun paletteTagline(scheme: ColorScheme): String = when (scheme) {
 	ColorScheme.ITACHI -> "Sharingan blood-crimson"
 	ColorScheme.FROG -> "Fresh emerald mint"
 	ColorScheme.KANADE -> "Soft angel lavender"
-	ColorScheme.ITSUKA -> "Orchid magenta-violet"
+	ColorScheme.ITSUKA -> "Astral crimson-rose"
 	ColorScheme.SHANA -> "Flame Haze ember ruby"
 	ColorScheme.LIME -> "Crisp citrus chartreuse"
 	ColorScheme.AMBER -> "Golden honey glow"

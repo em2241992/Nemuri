@@ -23,6 +23,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import org.koitharu.kotatsu.ai.domain.LibraryResonanceHit
+import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.core.model.getTitle
@@ -37,6 +39,7 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.search.domain.MangaSearchRepository
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 
@@ -70,6 +73,8 @@ data class GlobalSearchSourceError(
 data class GlobalSearchUiState(
 	val query: String = "",
 	val activeQuery: String = "",
+	val expandedAliases: List<String> = emptyList(),
+	val libraryResonanceHits: List<LibraryResonanceHit> = emptyList(),
 	val searchKind: SearchKind = SearchKind.SIMPLE,
 	val scopeFilter: SearchScopeFilter = SearchScopeFilter.ALL,
 	val recentQueries: List<String> = emptyList(),
@@ -88,6 +93,8 @@ class GlobalSearchViewModel @Inject constructor(
 	private val searchRepository: MangaSearchRepository,
 	private val searchV2HelperFactory: SearchV2Helper.Factory,
 	private val favouritesRepository: FavouritesRepository,
+	private val crosswalkResolver: CrosswalkResolver,
+	private val storyResonanceUseCase: StoryResonanceUseCase,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
@@ -196,10 +203,19 @@ class GlobalSearchViewModel @Inject constructor(
 				}
 				.sortedByDescending { it in pinned }
 
+			val aliases = runCatchingCancellable {
+				crosswalkResolver.expandSearchAliases(trimmed, maxAliases = 3)
+			}.getOrDefault(emptyList())
+			val resonanceHits = runCatchingCancellable {
+				storyResonanceUseCase.searchLibraryByResonance(trimmed)
+			}.getOrDefault(emptyList())
+
 			_uiState.update {
 				it.copy(
 					query = trimmed,
 					activeQuery = trimmed,
+					expandedAliases = aliases,
+					libraryResonanceHits = resonanceHits,
 					sections = emptyList(),
 					sourceErrors = emptyList(),
 					isSearching = candidates.isNotEmpty(),
@@ -217,7 +233,7 @@ class GlobalSearchViewModel @Inject constructor(
 				candidates.map { source ->
 					async {
 						semaphore.withPermit {
-							queryOneSource(source, trimmed, kind)
+							queryOneSource(source, trimmed, kind, fallbackAliases = aliases)
 						}
 					}
 				}.awaitAll()
@@ -285,9 +301,19 @@ class GlobalSearchViewModel @Inject constructor(
 		source: MangaSource,
 		query: String,
 		kind: SearchKind,
+		fallbackAliases: List<String> = emptyList(),
 	) {
-		val result = runCatchingCancellable {
+		var result = runCatchingCancellable {
 			searchV2HelperFactory.create(source).invoke(query, kind)
+		}
+		val primaryEmpty = result.getOrNull()?.manga.isNullOrEmpty()
+		if (result.isSuccess && primaryEmpty && fallbackAliases.isNotEmpty()) {
+			val fallbackResult = runCatchingCancellable {
+				searchV2HelperFactory.create(source).invoke(fallbackAliases.first(), kind)
+			}
+			if (fallbackResult.getOrNull()?.manga?.isNotEmpty() == true) {
+				result = fallbackResult
+			}
 		}
 		stateMutex.withLock {
 			result.fold(

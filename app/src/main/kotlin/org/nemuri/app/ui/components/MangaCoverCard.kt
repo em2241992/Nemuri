@@ -1,5 +1,6 @@
 package org.nemuri.app.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -32,7 +33,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -48,11 +52,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
+import coil3.request.allowRgb565
+import coil3.request.bitmapConfig
 import coil3.size.Precision
 import coil3.size.Size
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import org.koitharu.kotatsu.core.util.ext.mangaExtra
 import org.koitharu.kotatsu.core.util.ext.stableMangaCoverKey
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.core.config.NemuriTuningDefaults
+import org.nemuri.app.core.cover.CoverVaultManager
 import org.nemuri.app.ui.theme.NemuriTheme
 import org.nemuri.app.ui.theme.nemuriFastSpatialSpring
 import org.nemuri.app.ui.theme.nemuriSharedCover
@@ -80,7 +92,7 @@ fun CornerSafeCoverProgressBar(
 ) {
 	val clamped = progress.coerceIn(0f, 1f)
 	if (clamped <= 0f) return
-	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 2 else cornerRadiusDp.coerceIn(0, 24)
+	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
 	val horizontalPad = max(8f, safeCorner * 0.50f).dp
 	val barShape = NemuriTheme.pillShape()
 	Box(
@@ -122,14 +134,52 @@ fun NonWrappingBadgeText(
 	)
 }
 
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface CoverVaultEntryPoint {
+	fun coverVaultManager(): CoverVaultManager
+}
+
 @Composable
 fun MangaCoverImage(
 	manga: Manga?,
 	coverUrl: String?,
 	modifier: Modifier = Modifier,
 	contentScale: ContentScale = ContentScale.Crop,
+	useShelfThumb: Boolean = true,
 ) {
 	val context = LocalContext.current
+	val isPreview = LocalInspectionMode.current
+	val coverVault = remember(context, isPreview) {
+		if (isPreview) {
+			null
+		} else {
+			runCatching {
+				EntryPointAccessors.fromApplication(
+					context.applicationContext,
+					CoverVaultEntryPoint::class.java,
+				).coverVaultManager()
+			}.getOrNull()
+		}
+	}
+	val shelfThumbFile = remember(coverVault, coverUrl, useShelfThumb) {
+		if (useShelfThumb) coverVault?.getShelfThumbFile(coverUrl) else null
+	}
+	val gradientPair = remember(coverVault, coverUrl) {
+		coverVault?.getCoverGradient(coverUrl)
+	}
+	val gradientColors = if (gradientPair != null) {
+		listOf(Color(gradientPair.first), Color(gradientPair.second))
+	} else {
+		listOf(Color(0xFF141824), Color(0xFF0B0E14))
+	}
+
+	if (!isPreview && useShelfThumb && manga != null && !coverUrl.isNullOrBlank() && shelfThumbFile == null) {
+		LaunchedEffect(manga.id, coverUrl) {
+			coverVault?.schedulePassiveThumbTranscode(manga, coverUrl)
+		}
+	}
+
 	val monogram = manga?.title
 		?.trim()
 		?.split(' ')
@@ -140,11 +190,7 @@ fun MangaCoverImage(
 		?: "?"
 
 	Box(
-		modifier = modifier.background(
-			Brush.verticalGradient(
-				colors = listOf(Color(0xFF141824), Color(0xFF0B0E14)),
-			),
-		),
+		modifier = modifier.background(Brush.verticalGradient(colors = gradientColors)),
 		contentAlignment = Alignment.Center,
 	) {
 		if (coverUrl.isNullOrBlank()) {
@@ -156,9 +202,21 @@ fun MangaCoverImage(
 		} else {
 			SubcomposeAsyncImage(
 				model = ImageRequest.Builder(context)
-					.data(coverUrl)
-					.size(Size(420, 600))
+					.data(shelfThumbFile ?: coverUrl)
+					.size(
+						if (useShelfThumb) {
+							Size(NemuriTuningDefaults.COVER_THUMB_WIDTH, NemuriTuningDefaults.COVER_THUMB_HEIGHT)
+						} else {
+							Size.ORIGINAL
+						},
+					)
 					.precision(Precision.INEXACT)
+					.allowRgb565(useShelfThumb)
+					.apply {
+						if (useShelfThumb) {
+							bitmapConfig(Bitmap.Config.RGB_565)
+						}
+					}
 					.mangaExtra(manga)
 					.stableMangaCoverKey(manga, coverUrl)
 					.build(),
@@ -217,7 +275,7 @@ fun MangaCompactGridCard(
 	modifier: Modifier = Modifier,
 ) {
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
-	val safeCorner = if (isSharp) 2 else cornerRadiusDp.coerceIn(0, 24)
+	val safeCorner = if (isSharp) 0 else cornerRadiusDp.coerceIn(0, 24)
 	val shape = RoundedCornerShape(safeCorner.dp)
 	val badgeRectShape = NemuriTheme.shape(6.dp)
 	val badgeDotShape = NemuriTheme.pillShape()
@@ -431,7 +489,7 @@ fun MangaComfortableGridCard(
 	modifier: Modifier = Modifier,
 ) {
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
-	val safeCorner = if (isSharp) 2 else cornerRadiusDp.coerceIn(0, 24)
+	val safeCorner = if (isSharp) 0 else cornerRadiusDp.coerceIn(0, 24)
 	val coverShape = RoundedCornerShape(safeCorner.dp)
 	val badgeRectShape = NemuriTheme.shape(6.dp)
 	val badgeDotShape = NemuriTheme.pillShape()
@@ -621,8 +679,8 @@ fun MangaListRow(
 	modifier: Modifier = Modifier,
 ) {
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
-	val safeRowCorner = if (isSharp) 2 else cornerRadiusDp.coerceIn(8, 18)
-	val thumbCorner = if (isSharp) 2 else (safeRowCorner - 2).coerceIn(4, 14)
+	val safeRowCorner = if (isSharp) 0 else cornerRadiusDp.coerceIn(8, 18)
+	val thumbCorner = if (isSharp) 0 else (safeRowCorner - 2).coerceIn(4, 14)
 	val rowShape = RoundedCornerShape(safeRowCorner.dp)
 	val thumbShape = RoundedCornerShape(thumbCorner.dp)
 	Surface(

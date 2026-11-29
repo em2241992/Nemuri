@@ -14,10 +14,12 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -33,15 +35,18 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -103,11 +108,12 @@ import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -115,6 +121,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.ZoomIn
@@ -140,6 +147,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -158,6 +166,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -175,6 +184,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -200,6 +210,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
 import org.koitharu.kotatsu.bookmarks.domain.highlightText
 import org.koitharu.kotatsu.core.image.AvifCapableImageDecoder
@@ -228,15 +241,17 @@ import org.nemuri.app.browser.WebViewChallengeAction
 import org.nemuri.app.browser.toBrowserIntent
 import org.nemuri.app.browser.toWebViewChallengeAction
 import org.nemuri.app.navigation.EXTRA_OPEN_MIGRATE_MANGA_ID
+import org.nemuri.app.reader.sheets.ReaderCompactChoiceRow
+import org.nemuri.app.reader.sheets.ReaderEnhanceSheet
+import org.nemuri.app.reader.sheets.ReaderModeDiagramCanvas
+import org.nemuri.app.reader.sheets.ReaderQuickActionTile
+import org.nemuri.app.reader.sheets.ReaderToolsSheet
 import org.nemuri.app.ui.components.AiUpscalePreviewSheet
-import org.nemuri.app.ui.components.HardwareTelemetryStrip
-import org.nemuri.app.ui.components.InlineAiUpscaleSplitPreview
 import org.nemuri.app.ui.components.NemuriCapsuleToastHost
 import org.nemuri.app.ui.components.NemuriErrorState
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.NemuriToastManager
-import org.nemuri.app.ui.components.resolveComputeDelegateCapability
 import org.nemuri.app.security.AppLockManager
 import org.nemuri.app.security.AppLockShieldOverlay
 import org.nemuri.app.security.ObserveWindowSecurity
@@ -434,20 +449,45 @@ private fun ReaderRootScreen(
 ) {
 	val context = LocalContext.current
 	val haptic = LocalHapticFeedback.current
+	val view = LocalView.current
 	var showHud by remember { mutableStateOf(false) }
 	var showChaptersSheet by remember { mutableStateOf(false) }
-	var showSettingsSheet by remember { mutableStateOf(false) }
-	var settingsSheetUpscalingOnly by remember { mutableStateOf(false) }
+	var showEnhanceSheet by remember { mutableStateOf(false) }
+	var showToolsSheet by remember { mutableStateOf(false) }
 	var showAiPreviewSheet by remember { mutableStateOf(false) }
 	var aiPreviewPage by remember { mutableStateOf<ReaderPage?>(null) }
 	var quickActionPage by remember { mutableStateOf<ReaderPage?>(null) }
 	var compareSplitPage by remember { mutableStateOf<ReaderPage?>(null) }
 	var zoomCommandToken by remember { mutableStateOf(0) }
 	var zoomCommandDelta by remember { mutableStateOf(0) }
+	var showWhereWasIDialog by rememberSaveable { mutableStateOf(false) }
+	var tempHudHiddenInFullscreen by remember { mutableStateOf(false) }
+	var visibleCrossoverTitle by remember { mutableStateOf<String?>(null) }
 
-	LaunchedEffect(showHud, showChaptersSheet, showSettingsSheet, showAiPreviewSheet, quickActionPage) {
+	LaunchedEffect(showHud) {
+		if (showHud) tempHudHiddenInFullscreen = false
+	}
+
+	LaunchedEffect(uiState.chapterCrossoverToken) {
+		val label = uiState.chapterCrossoverTitle
+		if (uiState.chapterCrossoverToken > 0 && !label.isNullOrBlank()) {
+			if (uiState.isHapticsEnabled) {
+				val hapticConstant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+					HapticFeedbackConstants.CONFIRM
+				} else {
+					HapticFeedbackConstants.VIRTUAL_KEY
+				}
+				view.performHapticFeedback(hapticConstant)
+			}
+			visibleCrossoverTitle = label
+			kotlinx.coroutines.delay(1_800L)
+			visibleCrossoverTitle = null
+		}
+	}
+
+	LaunchedEffect(showHud, showChaptersSheet, showEnhanceSheet, showToolsSheet, showAiPreviewSheet, quickActionPage) {
 		onSystemBarsVisibilityChange(
-			showHud || showChaptersSheet || showSettingsSheet || showAiPreviewSheet || quickActionPage != null,
+			showHud || showChaptersSheet || showEnhanceSheet || showToolsSheet || showAiPreviewSheet || quickActionPage != null,
 		)
 	}
 
@@ -462,10 +502,26 @@ private fun ReaderRootScreen(
 		if (solved) viewModel.retry()
 	}
 
+	val glowPrimary = uiState.coverGradientColors?.first?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
+	val glowSecondary = uiState.coverGradientColors?.second?.let { Color(it) } ?: MaterialTheme.colorScheme.primaryContainer
+	val rootBackdropModifier = if (uiState.isAmbientGlowEnabled && !uiState.isAmoledNightMode && !uiState.isTextMode) {
+		Modifier.background(
+			Brush.radialGradient(
+				colors = listOf(
+					glowPrimary.copy(alpha = 0.30f),
+					glowSecondary.copy(alpha = 0.16f),
+					Color.Black,
+				),
+			),
+		)
+	} else {
+		Modifier.background(Color.Black)
+	}
+
 	BoxWithConstraints(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(Color.Black),
+			.then(rootBackdropModifier),
 	) {
 		val screenWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
 		val screenHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -606,7 +662,9 @@ private fun ReaderRootScreen(
 					onRegisterVolumeHandler = onRegisterVolumeHandler,
 					onToggleHud = { showHud = !showHud },
 					onLongPressPage = { page ->
-						haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+						if (uiState.isHapticsEnabled) {
+							haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+						}
 						quickActionPage = page
 					},
 				)
@@ -625,9 +683,66 @@ private fun ReaderRootScreen(
 			)
 		}
 
+		// Touch-first OCR Translation & SFX Lens Overlay
+		if (!uiState.isTextMode && (uiState.isOcrLensActive || uiState.isFullPageTranslateVisible)) {
+			val activePage = uiState.pages.getOrNull(uiState.currentPageIndex)
+			ReaderOcrLensOverlay(
+				pageKey = activePage?.id ?: uiState.currentPageIndex,
+				isSpotLensActive = uiState.isOcrLensActive,
+				isFullPageVisible = uiState.isFullPageTranslateVisible,
+				isTranslatingSpot = uiState.isTranslatingSpot,
+				isTranslatingFullPage = uiState.isTranslatingFullPage,
+				spotTranslation = uiState.spotOcrTranslation,
+				fullPageResult = uiState.fullPageOcrResult,
+				onSpotRectSelected = { normRect ->
+					activePage?.let { viewModel.translateSpotRegion(it, normRect) }
+				},
+				onToggleFullPageTranslate = {
+					activePage?.let { viewModel.toggleFullPageTranslate(it) }
+				},
+				onClearSpot = viewModel::clearSpotTranslation,
+				onCopied = viewModel::showToastMessage,
+				onCloseLens = viewModel::closeOcrLens,
+			)
+		}
+
 		// Edge-Snap Highlight Overlay while long-press dragging the 4-side scrubber
 		if (isDraggingScrubber && previewSnapEdge != null) {
 			ReaderScrubberEdgeSnapOverlay(targetEdge = previewSnapEdge!!)
+		}
+
+		// Minimal 26.dp Interactive Status HUD (Time • Battery % • Page X / Y • Active Engine Badge)
+		val showStatusHud = uiState.isStatusHudEnabled && !uiState.isLoading &&
+			(showHud || (uiState.isStatusHudPinned && !tempHudHiddenInFullscreen))
+		AnimatedVisibility(
+			visible = showStatusHud,
+			enter = fadeIn(),
+			exit = fadeOut(),
+			modifier = Modifier
+				.align(Alignment.TopCenter)
+				.statusBarsPadding(),
+		) {
+			val hudTopOffset by animateDpAsState(
+				targetValue = if (showHud) 68.dp else 6.dp,
+				label = "minimal_status_hud_offset",
+			)
+			ReaderMinimalStatusHud(
+				uiState = uiState,
+				controlsVisible = showHud,
+				onClick = {
+					if (showHud) {
+						viewModel.toggleStatusHudPinned()
+					} else {
+						showHud = true
+					}
+				},
+				onLongClick = {
+					if (!showHud) {
+						tempHudHiddenInFullscreen = true
+					}
+				},
+				modifier = Modifier.padding(top = hudTopOffset, start = 16.dp, end = 16.dp),
+			)
 		}
 
 		// Top Chapter / Source Bar (always obeys showHud immediately, even while loading!)
@@ -706,6 +821,38 @@ private fun ReaderRootScreen(
 							}
 						}
 					}
+					if (uiState.isCharacterCodexEnabled) {
+						IconButton(
+							onClick = {
+								showWhereWasIDialog = true
+								viewModel.openWhereWasIDialog()
+							},
+						) {
+							Icon(
+								imageVector = Icons.Default.AutoAwesome,
+								contentDescription = "Where Was I? & Character Codex",
+								tint = NemuriTheme.colors.textSecondary,
+							)
+						}
+					}
+					if (!uiState.isTextMode && uiState.isOcrLensEnabled) {
+						IconButton(
+							onClick = {
+								showHud = false
+								viewModel.setOcrLensActive(!uiState.isOcrLensActive)
+							},
+						) {
+							Icon(
+								imageVector = Icons.Default.Translate,
+								contentDescription = "OCR & SFX Lens",
+								tint = if (uiState.isOcrLensActive || uiState.isFullPageTranslateVisible) {
+									NemuriTheme.colors.cyan
+								} else {
+									NemuriTheme.colors.textSecondary
+								},
+							)
+						}
+					}
 					IconButton(onClick = viewModel::toggleBookmark) {
 						Icon(
 							imageVector = if (uiState.isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
@@ -725,7 +872,7 @@ private fun ReaderRootScreen(
 							},
 						) {
 							Icon(
-								imageVector = Icons.Default.OpenInBrowser,
+								imageVector = Icons.Rounded.Public,
 								contentDescription = "Open in WebView",
 								tint = NemuriTheme.colors.textSecondary,
 							)
@@ -736,7 +883,7 @@ private fun ReaderRootScreen(
 		}
 
 		// 4-Side Movable Capsule Scrubber (Right | Left | Bottom | Top)
-		val scrubberVisible = showHud && !uiState.isLoading && !showChaptersSheet && !showSettingsSheet
+		val scrubberVisible = showHud && !uiState.isLoading && !showChaptersSheet && !showEnhanceSheet && !showToolsSheet
 		val scrubberItemCount = if (uiState.isTextMode) {
 			uiState.novelBlocks.size.coerceAtLeast(1)
 		} else {
@@ -795,6 +942,7 @@ private fun ReaderRootScreen(
 				currentDisplayNumber = currentDisplayNum,
 				totalDisplayNumber = totalDisplayNum,
 				isRtl = isScrubberRtl,
+				isHapticsEnabled = uiState.isHapticsEnabled,
 				canGoPrevChapter = uiState.hasPrevChapter,
 				canGoNextChapter = uiState.hasNextChapter,
 				screenWidthPx = screenWidthPx,
@@ -816,6 +964,34 @@ private fun ReaderRootScreen(
 					viewModel.setScrubberEdge(newEdge)
 				},
 			)
+		}
+
+		// Zero-Flash Chapter Crossover Toast Pill (respects Haptics toggle & never opens full HUD)
+		AnimatedVisibility(
+			visible = visibleCrossoverTitle != null && !showHud,
+			enter = fadeIn() + slideInVertically { -it },
+			exit = fadeOut() + slideOutVertically { -it },
+			modifier = Modifier
+				.align(Alignment.TopCenter)
+				.statusBarsPadding()
+				.padding(top = 14.dp),
+		) {
+			Surface(
+				color = NemuriTheme.colors.dock.copy(alpha = 0.92f),
+				shape = NemuriTheme.pillShape(),
+				border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f)),
+				shadowElevation = 10.dp,
+			) {
+				Text(
+					text = "${visibleCrossoverTitle.orEmpty()} • Zero-Flash",
+					style = MaterialTheme.typography.labelMedium,
+					fontWeight = FontWeight.SemiBold,
+					color = NemuriTheme.colors.cyan,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+				)
+			}
 		}
 
 		// Floating Auto-Scroll Play / Pause & Adjustable Speed Pill
@@ -845,8 +1021,8 @@ private fun ReaderRootScreen(
 			} else {
 				uiState.autoScrollPageDelaySec > 1
 			}
-			val autoScrollPillShape = NemuriTheme.pillShape()
-			val autoScrollBtnShape = if (NemuriTheme.isSharpTacticalGeometry) NemuriTheme.shape(2.dp) else CircleShape
+			val autoScrollPillShape = NemuriTheme.shapes.pillOrSquare
+			val autoScrollBtnShape = NemuriTheme.shapes.pillOrSquare
 			Surface(
 				color = NemuriTheme.colors.dock.copy(alpha = 0.95f),
 				shape = autoScrollPillShape,
@@ -965,7 +1141,8 @@ private fun ReaderRootScreen(
 			uiState.pages.isNotEmpty() &&
 			uiState.isZoomButtonsEnabled &&
 			!showChaptersSheet &&
-			!showSettingsSheet &&
+			!showEnhanceSheet &&
+			!showToolsSheet &&
 			!showAiPreviewSheet
 		val zoomBottomPadding = when {
 			showHud && uiState.scrubberEdge == ReaderScrubberEdge.BOTTOM -> 142.dp
@@ -1052,7 +1229,7 @@ private fun ReaderRootScreen(
 					(uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel) ||
 					uiState.colorFilter.isBookBackground
 				)
-			val hudPillShape = NemuriTheme.pillShape()
+			val hudPillShape = NemuriTheme.shapes.pillOrSquare
 			Surface(
 				color = NemuriTheme.colors.dock.copy(alpha = 0.95f),
 				shape = hudPillShape,
@@ -1064,39 +1241,6 @@ private fun ReaderRootScreen(
 					verticalAlignment = Alignment.CenterVertically,
 					horizontalArrangement = Arrangement.spacedBy(6.dp),
 				) {
-					IconButton(
-						onClick = { viewModel.goToAdjacentChapter(isNext = false) },
-						enabled = uiState.hasPrevChapter,
-						modifier = Modifier.size(40.dp),
-					) {
-						Icon(
-							imageVector = Icons.Default.SkipPrevious,
-							contentDescription = "Previous chapter",
-							tint = if (uiState.hasPrevChapter) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textDim,
-							modifier = Modifier.size(20.dp),
-						)
-					}
-
-					IconButton(
-						onClick = { viewModel.goToAdjacentChapter(isNext = true) },
-						enabled = uiState.hasNextChapter,
-						modifier = Modifier.size(40.dp),
-					) {
-						Icon(
-							imageVector = Icons.Default.SkipNext,
-							contentDescription = "Next chapter",
-							tint = if (uiState.hasNextChapter) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textDim,
-							modifier = Modifier.size(20.dp),
-						)
-					}
-
-					Box(
-						modifier = Modifier
-							.width(1.dp)
-							.height(22.dp)
-							.background(NemuriTheme.colors.border),
-					)
-
 					Surface(
 						color = NemuriTheme.colors.surfaceElevated,
 						shape = hudPillShape,
@@ -1127,14 +1271,21 @@ private fun ReaderRootScreen(
 
 					if (!uiState.isTextMode) {
 						Surface(
-							color = if (isUpscaleOrWarmActive) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+							color = if (showEnhanceSheet) {
+								MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+							} else {
+								NemuriTheme.colors.surfaceElevated
+							},
 							shape = hudPillShape,
-							border = if (isUpscaleOrWarmActive) BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.65f)) else null,
+							border = if (showEnhanceSheet) {
+								BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+							} else {
+								null
+							},
 							modifier = Modifier
 								.clip(hudPillShape)
 								.clickable {
-									settingsSheetUpscalingOnly = true
-									showSettingsSheet = true
+									showEnhanceSheet = true
 								},
 						) {
 							Row(
@@ -1145,28 +1296,51 @@ private fun ReaderRootScreen(
 								Icon(
 									imageVector = Icons.Default.AutoAwesome,
 									contentDescription = "Enhance",
-									tint = NemuriTheme.colors.cyan,
+									tint = if (showEnhanceSheet || isUpscaleOrWarmActive) {
+										MaterialTheme.colorScheme.primary
+									} else {
+										NemuriTheme.colors.cyan
+									},
 									modifier = Modifier.size(16.dp),
 								)
 								Text(
 									text = "Enhance",
 									style = MaterialTheme.typography.labelMedium,
 									fontWeight = FontWeight.SemiBold,
-									color = if (isUpscaleOrWarmActive) NemuriTheme.colors.cyan else NemuriTheme.colors.textPrimary,
+									color = if (showEnhanceSheet) {
+										MaterialTheme.colorScheme.primary
+									} else {
+										NemuriTheme.colors.textPrimary
+									},
 									maxLines = 1,
 								)
+								if (isUpscaleOrWarmActive) {
+									Box(
+										modifier = Modifier
+											.size(6.dp)
+											.background(MaterialTheme.colorScheme.primary, NemuriTheme.shapes.pillOrSquare),
+									)
+								}
 							}
 						}
 					}
 
 					Surface(
-						color = NemuriTheme.colors.surfaceElevated,
+						color = if (showToolsSheet) {
+							MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+						} else {
+							NemuriTheme.colors.surfaceElevated
+						},
 						shape = hudPillShape,
+						border = if (showToolsSheet) {
+							BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+						} else {
+							null
+						},
 						modifier = Modifier
 							.clip(hudPillShape)
 							.clickable {
-								settingsSheetUpscalingOnly = false
-								showSettingsSheet = true
+								showToolsSheet = true
 							},
 					) {
 						Row(
@@ -1302,8 +1476,7 @@ private fun ReaderRootScreen(
 			onOpenUpscalingSettings = {
 				showAiPreviewSheet = false
 				aiPreviewPage = null
-				settingsSheetUpscalingOnly = true
-				showSettingsSheet = true
+				showEnhanceSheet = true
 			},
 			onDismiss = {
 				showAiPreviewSheet = false
@@ -1312,30 +1485,181 @@ private fun ReaderRootScreen(
 		)
 	}
 
-	if (showSettingsSheet) {
-		ReaderSettingsModalSheet(
+	if (showEnhanceSheet) {
+		ReaderEnhanceSheet(
+			uiState = uiState,
+			viewModel = viewModel,
+			onOpenAiPreview = {
+				showEnhanceSheet = false
+				aiPreviewPage = uiState.pages.getOrNull(uiState.currentPageIndex)
+				showAiPreviewSheet = true
+			},
+			onDismiss = { showEnhanceSheet = false },
+		)
+	}
+
+	if (showToolsSheet) {
+		ReaderToolsSheet(
 			uiState = uiState,
 			viewModel = viewModel,
 			isLandscape = isLandscape,
 			isOrientationLocked = isOrientationLocked,
-			upscalingOnly = settingsSheetUpscalingOnly,
 			onToggleManualRotate = onToggleManualRotate,
 			onResetAutoRotate = onResetAutoRotate,
 			onAutoScrollStarted = {
-				showSettingsSheet = false
+				showToolsSheet = false
 				showHud = false
 			},
-			onOpenAiPreview = {
-				showSettingsSheet = false
-				settingsSheetUpscalingOnly = false
-				aiPreviewPage = uiState.pages.getOrNull(uiState.currentPageIndex)
-				showAiPreviewSheet = true
+			onOpenWhereWasI = {
+				showWhereWasIDialog = true
+				viewModel.openWhereWasIDialog()
 			},
-			onDismiss = {
-				showSettingsSheet = false
-				settingsSheetUpscalingOnly = false
+			onOpenOcrLens = {
+				showHud = false
+				viewModel.setOcrLensActive(true)
 			},
+			onDismiss = { showToolsSheet = false },
 		)
+	}
+
+	if (showWhereWasIDialog) {
+		org.nemuri.app.ui.details.WhereWasIDialog(
+			mangaTitle = uiState.title,
+			recap = uiState.aiRecap,
+			recapDepth = uiState.recapDepth,
+			engineBadgeLabel = uiState.recapEngineBadgeLabel,
+			isGeneratingRecap = uiState.isGeneratingRecap,
+			codexContext = uiState.codexContext,
+			codexAnswer = uiState.codexAnswer,
+			isCodexLoading = uiState.isLoadingCodex,
+			onSelectDepthAndGenerate = viewModel::generateRecapAndSetDepth,
+			onLoadCodexContext = viewModel::openCharacterCodex,
+			onAskCodex = viewModel::askCharacterCodex,
+			onDismiss = { showWhereWasIDialog = false },
+		)
+	}
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ReaderMinimalStatusHud(
+	uiState: ReaderUiState,
+	controlsVisible: Boolean,
+	onClick: () -> Unit,
+	onLongClick: () -> Unit,
+	modifier: Modifier = Modifier,
+) {
+	val context = LocalContext.current
+	var clockText by remember { mutableStateOf("") }
+	var batteryPct by remember { mutableStateOf<Int?>(null) }
+
+	LaunchedEffect(Unit) {
+		val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+		val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+		while (true) {
+			clockText = fmt.format(Date())
+			val pct = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+			batteryPct = pct?.takeIf { it in 0..100 }
+			delay(30_000L)
+		}
+	}
+
+	val pageLabel = remember(
+		uiState.isTextMode,
+		uiState.novelCurrentBlockIndex,
+		uiState.novelBlocks.size,
+		uiState.currentPageIndex,
+		uiState.chapterStartGlobalIndex,
+		uiState.chapterTotalPages,
+		uiState.pages.size,
+	) {
+		if (uiState.isTextMode) {
+			val total = uiState.novelBlocks.size.coerceAtLeast(1)
+			val cur = (uiState.novelCurrentBlockIndex + 1).coerceIn(1, total)
+			"$cur/$total"
+		} else if (uiState.chapterTotalPages > 0) {
+			val localPage = (uiState.currentPageIndex - uiState.chapterStartGlobalIndex + 1)
+				.coerceIn(1, uiState.chapterTotalPages)
+			"Page $localPage / ${uiState.chapterTotalPages}"
+		} else if (uiState.pages.isNotEmpty()) {
+			"Page ${uiState.currentPageIndex + 1} / ${uiState.pages.size}"
+		} else {
+			""
+		}
+	}
+
+	val engineBadge = remember(
+		uiState.isTextMode,
+		uiState.isNeuralUpscaleEnabled,
+		uiState.hasReadyNeuralModel,
+		uiState.shaderConfig,
+		uiState.colorWarmth,
+		uiState.colorFilter.isBookBackground,
+	) {
+		when {
+			uiState.isTextMode -> null
+			uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel -> "NPU 2x"
+			uiState.shaderConfig.isActive -> uiState.shaderConfig.preset.name
+			uiState.colorWarmth > 0.05f || uiState.colorFilter.isBookBackground -> "Warm"
+			else -> null
+		}
+	}
+
+	val pillShape = NemuriTheme.shapes.pillOrSquare
+	val parts = buildList {
+		if (clockText.isNotEmpty()) add(clockText)
+		if (batteryPct != null) add("$batteryPct%")
+		if (pageLabel.isNotEmpty()) add(pageLabel)
+	}
+	Surface(
+		color = NemuriTheme.colors.dock.copy(alpha = 0.78f),
+		shape = pillShape,
+		border = BorderStroke(
+			1.dp,
+			if (uiState.isStatusHudPinned && controlsVisible) {
+				MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+			} else {
+				NemuriTheme.colors.border.copy(alpha = 0.7f)
+			},
+		),
+		modifier = modifier
+			.height(26.dp)
+			.clip(pillShape)
+			.combinedClickable(
+				onClick = onClick,
+				onLongClick = onLongClick,
+			),
+	) {
+		Row(
+			modifier = Modifier.padding(horizontal = 10.dp),
+			verticalAlignment = Alignment.CenterVertically,
+			horizontalArrangement = Arrangement.spacedBy(6.dp),
+		) {
+			Text(
+				text = parts.joinToString(" • "),
+				style = MaterialTheme.typography.labelSmall,
+				fontWeight = FontWeight.Medium,
+				color = NemuriTheme.colors.textPrimary,
+				maxLines = 1,
+			)
+			if (engineBadge != null) {
+				Text(
+					text = engineBadge,
+					style = MaterialTheme.typography.labelSmall,
+					fontWeight = FontWeight.Bold,
+					color = MaterialTheme.colorScheme.primary,
+					maxLines = 1,
+				)
+			}
+			if (controlsVisible && uiState.isStatusHudPinned) {
+				Icon(
+					imageVector = Icons.Default.PushPin,
+					contentDescription = "Pinned",
+					tint = MaterialTheme.colorScheme.primary,
+					modifier = Modifier.size(12.dp),
+				)
+			}
+		}
 	}
 }
 
@@ -1586,6 +1910,8 @@ private fun MangaReaderViewport(
 						shaderConfig = uiState.shaderConfig,
 						colorFilter = uiState.colorFilter,
 						colorWarmth = uiState.colorWarmth,
+						isAmoledNightMode = uiState.isAmoledNightMode,
+						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = ::handleWebtoonTap,
@@ -1613,39 +1939,27 @@ private fun MangaReaderViewport(
 		val useDoublePages = (uiState.readerMode == ReaderMode.STANDARD || uiState.readerMode == ReaderMode.REVERSED) &&
 			((isLandscapeViewport && uiState.isDoubleOnLandscape) || (isFoldableUnfolded && uiState.isDoubleOnFoldable))
 
+		val isRtl = uiState.readerMode == ReaderMode.REVERSED
 		val spreadSlots = remember(
 			pages,
 			useDoublePages,
+			isRtl,
+			uiState.wideSplitMode,
+			uiState.manualSplitPageIds,
+			uiState.manualWholePageIds,
 			uiState.boundsRevision,
 			uiState.doublePagesSensitivity,
 		) {
-			if (!useDoublePages) {
-				pages.indices.map { idx -> PagerSpreadSlot(idx, null) }
-			} else {
-				val wideThreshold = 1.35f - (uiState.doublePagesSensitivity.coerceIn(0f, 1f) * 0.35f)
-				fun isWide(page: ReaderPage): Boolean {
-					val size = viewModel.getCachedPageSize(page.id) ?: return false
-					return size.height > 0 && (size.width.toFloat() / size.height.toFloat()) > wideThreshold
-				}
-				val built = ArrayList<PagerSpreadSlot>(pages.size)
-				var i = 0
-				while (i < pages.size) {
-					val cur = pages[i]
-					val next = pages.getOrNull(i + 1)
-					if (next != null &&
-						cur.chapterId == next.chapterId &&
-						!isWide(cur) &&
-						!isWide(next)
-					) {
-						built += PagerSpreadSlot(i, i + 1)
-						i += 2
-					} else {
-						built += PagerSpreadSlot(i, null)
-						i += 1
-					}
-				}
-				built
-			}
+			ReaderSpreadAndSliverEngine.buildSlots(
+				pages = pages,
+				useDoublePages = useDoublePages,
+				isRtl = isRtl,
+				wideSplitMode = uiState.wideSplitMode,
+				manualSplitPageIds = uiState.manualSplitPageIds,
+				manualWholePageIds = uiState.manualWholePageIds,
+				doublePagesSensitivity = uiState.doublePagesSensitivity,
+				sizeProvider = viewModel::getCachedPageSize,
+			)
 		}
 
 		val currentSlotIndex = remember(spreadSlots, uiState.currentPageIndex) {
@@ -1658,7 +1972,6 @@ private fun MangaReaderViewport(
 			initialPage = currentSlotIndex,
 			pageCount = { spreadSlots.size },
 		)
-		val isRtl = uiState.readerMode == ReaderMode.REVERSED
 
 		LaunchedEffect(uiState.pageJumpToken, spreadSlots.size) {
 			val target = spreadSlots.indexOfFirst { slot ->
@@ -1746,25 +2059,65 @@ private fun MangaReaderViewport(
 			val secondPage = slot.secondaryIndex?.let { pages.getOrNull(it) }
 			val isCurrentSlot = slotIdx == pagerState.currentPage
 			if (secondPage == null) {
-				SsivPageView(
-					page = firstPage,
-					bitmapConfig = bitmapConfig,
-					isWebtoon = false,
-					isActivePage = isCurrentSlot,
-					zoomCommandToken = zoomCommandToken,
-					zoomCommandDelta = zoomCommandDelta,
-					isDoubleTapSmartZoom = currentSmartZoom,
-					shaderConfig = uiState.shaderConfig,
-					colorFilter = uiState.colorFilter,
-					colorWarmth = uiState.colorWarmth,
-					neuralRevision = uiState.neuralRevision,
-					loadPage = viewModel::loadPageImage,
-					onTapNormalized = ::handlePagedTap,
-					onLongPress = { latestOnLongPressPage(firstPage) },
-					fallbackUrl = uiState.manga?.publicUrl,
-					onFindAlternative = migrateAction,
-					modifier = Modifier.fillMaxSize(),
-				)
+				val cachedSize = viewModel.getCachedPageSize(firstPage.id)
+				Box(modifier = Modifier.fillMaxSize()) {
+					SsivPageView(
+						page = firstPage,
+						bitmapConfig = bitmapConfig,
+						isWebtoon = false,
+						isActivePage = isCurrentSlot,
+						zoomCommandToken = zoomCommandToken,
+						zoomCommandDelta = zoomCommandDelta,
+						isDoubleTapSmartZoom = currentSmartZoom,
+						shaderConfig = uiState.shaderConfig,
+						colorFilter = uiState.colorFilter,
+						colorWarmth = uiState.colorWarmth,
+						isAmoledNightMode = uiState.isAmoledNightMode,
+						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
+						neuralRevision = uiState.neuralRevision,
+						splitHalf = slot.splitHalf,
+						cachedPageSize = cachedSize,
+						loadPage = viewModel::loadPageImage,
+						onTapNormalized = ::handlePagedTap,
+						onLongPress = { latestOnLongPressPage(firstPage) },
+						fallbackUrl = uiState.manga?.publicUrl,
+						onFindAlternative = migrateAction,
+						modifier = Modifier.fillMaxSize(),
+					)
+					if (slot.isWidePage && uiState.wideSplitMode != WideSplitMode.OFF) {
+						val isSplit = slot.splitHalf != null
+						val pillShape = NemuriTheme.pillShape()
+						Surface(
+							color = NemuriTheme.colors.dock.copy(alpha = 0.88f),
+							shape = pillShape,
+							border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+							modifier = Modifier
+								.align(Alignment.BottomCenter)
+								.padding(bottom = 14.dp)
+								.clip(pillShape)
+								.clickable { viewModel.toggleWidePageSplit(firstPage.id, isSplit) },
+						) {
+							Row(
+								modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.spacedBy(5.dp),
+							) {
+								Icon(
+									imageVector = if (isSplit) Icons.Default.OpenInFull else Icons.Default.CloseFullscreen,
+									contentDescription = null,
+									tint = MaterialTheme.colorScheme.primary,
+									modifier = Modifier.size(14.dp),
+								)
+								Text(
+									text = if (isSplit) "Show Whole Page" else "Split Wide Page",
+									style = MaterialTheme.typography.labelSmall,
+									fontWeight = FontWeight.SemiBold,
+									color = MaterialTheme.colorScheme.onSurface,
+								)
+							}
+						}
+					}
+				}
 			} else {
 				val leftPage = if (isRtl) secondPage else firstPage
 				val rightPage = if (isRtl) firstPage else secondPage
@@ -1783,6 +2136,8 @@ private fun MangaReaderViewport(
 						shaderConfig = uiState.shaderConfig,
 						colorFilter = uiState.colorFilter,
 						colorWarmth = uiState.colorWarmth,
+						isAmoledNightMode = uiState.isAmoledNightMode,
+						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = { nx, ny -> handlePagedTap(nx * 0.5f, ny) },
@@ -1804,6 +2159,8 @@ private fun MangaReaderViewport(
 						shaderConfig = uiState.shaderConfig,
 						colorFilter = uiState.colorFilter,
 						colorWarmth = uiState.colorWarmth,
+						isAmoledNightMode = uiState.isAmoledNightMode,
+						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = { nx, ny -> handlePagedTap(0.5f + nx * 0.5f, ny) },
@@ -1874,7 +2231,11 @@ private fun SsivPageView(
 	shaderConfig: ReaderShaderConfig,
 	colorFilter: ReaderColorFilter = ReaderColorFilter.EMPTY,
 	colorWarmth: Float = 0f,
+	isAmoledNightMode: Boolean = false,
+	isAmbientGlowEnabled: Boolean = false,
 	neuralRevision: Int,
+	splitHalf: SplitHalf? = null,
+	cachedPageSize: android.util.Size? = null,
 	loadPage: suspend (ReaderPage, Boolean) -> Result<Pair<Uri, Rect?>>,
 	onTapNormalized: (Float, Float) -> Unit,
 	onLongPress: () -> Unit = {},
@@ -1889,6 +2250,7 @@ private fun SsivPageView(
 	val latestShaderConfig by rememberUpdatedState(shaderConfig)
 	val latestColorFilter by rememberUpdatedState(colorFilter)
 	val latestColorWarmth by rememberUpdatedState(colorWarmth)
+	val latestAmoledNight by rememberUpdatedState(isAmoledNightMode)
 	val latestOnTap by rememberUpdatedState(onTapNormalized)
 	val latestOnLongPress by rememberUpdatedState(onLongPress)
 	val latestSmartZoom by rememberUpdatedState(isDoubleTapSmartZoom)
@@ -1963,7 +2325,13 @@ private fun SsivPageView(
 
 	Box(
 		modifier = boxModifier
-			.background(Color.Black)
+			.background(
+				if (!isWebtoon && isAmbientGlowEnabled && !isAmoledNightMode) {
+					Color.Transparent
+				} else {
+					Color.Black
+				},
+			)
 			.then(fallbackGestureModifier),
 		contentAlignment = Alignment.Center,
 	) {
@@ -2018,6 +2386,7 @@ private fun SsivPageView(
 										latestShaderConfig,
 										latestColorFilter,
 										latestColorWarmth,
+										latestAmoledNight,
 									)
 								}
 
@@ -2034,7 +2403,28 @@ private fun SsivPageView(
 					ssiv.isZoomEnabled = !isWebtoon
 					ssiv.isPanEnabled = !isWebtoon
 					val holder = ssivState(ssiv)
-					val tagKey = "${uri}_${bitmapConfig.name}"
+					val splitRect = if (!isWebtoon && splitHalf != null) {
+						val w = bounds?.width() ?: cachedPageSize?.width ?: 0
+						val h = bounds?.height() ?: cachedPageSize?.height ?: 0
+						if (w > 1 && h > 0) {
+							val localSplit = ReaderSpreadAndSliverEngine.computeSplitRegion(w, h, splitHalf)
+							if (bounds != null) {
+								Rect(
+									bounds.left + localSplit.left,
+									bounds.top + localSplit.top,
+									bounds.left + localSplit.right,
+									bounds.top + localSplit.bottom,
+								)
+							} else {
+								localSplit
+							}
+						} else {
+							null
+						}
+					} else {
+						null
+					}
+					val tagKey = "${uri}_${bitmapConfig.name}_${splitHalf?.name}_${splitRect?.flattenToString()}"
 					if (holder.imageKey != tagKey) {
 						holder.imageKey = tagKey
 						imageReady = false
@@ -2043,7 +2433,11 @@ private fun SsivPageView(
 						ssiv.bitmapDecoderFactory = AvifCapableImageDecoder.Factory(bitmapConfig)
 						ssiv.regionDecoderFactory = AvifCapableRegionDecoder.Factory(bitmapConfig, isLowRam)
 						val source = ImageSource.uri(uri).let { src ->
-							if (uri.isPdfUri() && bounds != null) src.region(bounds) else src
+							when {
+								splitRect != null -> src.region(splitRect)
+								uri.isPdfUri() && bounds != null -> src.region(bounds)
+								else -> src
+							}
 						}
 						ssiv.setImage(source)
 					}
@@ -2067,7 +2461,7 @@ private fun SsivPageView(
 							?.withInterruptible(true)
 							?.start()
 					}
-					applyShaderToSsiv(ssiv, shaderConfig, colorFilter, colorWarmth)
+					applyShaderToSsiv(ssiv, shaderConfig, colorFilter, colorWarmth, isAmoledNightMode)
 				},
 				onRelease = { it.recycle() },
 				modifier = Modifier.fillMaxSize(),
@@ -2195,11 +2589,15 @@ private fun NovelReaderViewport(
 		}
 	}
 
-	val (bgColor, textColor, accentColor) = when (uiState.epubTheme) {
-		"white" -> Triple(Color(0xFFFAF8F4), Color(0xFF1D1F24), Color(0xFF00778F))
-		"gray" -> Triple(Color(0xFFECE5D8), Color(0xFF2B2620), Color(0xFF006D82))
-		"black" -> Triple(Color(0xFF000000), Color(0xFFE0E4EC), NemuriTheme.colors.cyan)
-		else -> Triple(NemuriTheme.colors.background, NemuriTheme.colors.textPrimary, NemuriTheme.colors.cyan)
+	val (bgColor, textColor, accentColor) = if (uiState.isAmoledNightMode) {
+		Triple(Color(0xFF000000), Color(0xFFE0E4EC), NemuriTheme.colors.cyan)
+	} else {
+		when (uiState.epubTheme) {
+			"white" -> Triple(Color(0xFFFAF8F4), Color(0xFF1D1F24), Color(0xFF00778F))
+			"gray" -> Triple(Color(0xFFECE5D8), Color(0xFF2B2620), Color(0xFF006D82))
+			"black" -> Triple(Color(0xFF000000), Color(0xFFE0E4EC), NemuriTheme.colors.cyan)
+			else -> Triple(NemuriTheme.colors.background, NemuriTheme.colors.textPrimary, NemuriTheme.colors.cyan)
+		}
 	}
 
 	val fontFamily = when (uiState.epubFontFamily) {
@@ -2366,7 +2764,7 @@ private fun NovelReaderViewport(
 							contentScale = ContentScale.FillWidth,
 							modifier = Modifier
 								.fillMaxWidth()
-								.clip(RoundedCornerShape(8.dp)),
+								.clip(NemuriTheme.shape(8.dp)),
 						)
 					}
 				}
@@ -2379,13 +2777,14 @@ private fun NovelReaderViewport(
 						.padding(top = 20.dp),
 					horizontalArrangement = Arrangement.spacedBy(12.dp),
 				) {
+					val navBtnShape = NemuriTheme.shapes.tileShape
 					if (uiState.hasPrevChapter) {
 						Surface(
 							color = textColor.copy(alpha = 0.08f),
-							shape = RoundedCornerShape(12.dp),
+							shape = navBtnShape,
 							modifier = Modifier
 								.weight(1f)
-								.clip(RoundedCornerShape(12.dp))
+								.clip(navBtnShape)
 								.clickable { viewModel.goToAdjacentChapter(isNext = false) },
 						) {
 							Text(
@@ -2400,10 +2799,10 @@ private fun NovelReaderViewport(
 					if (uiState.hasNextChapter) {
 						Surface(
 							color = accentColor,
-							shape = RoundedCornerShape(12.dp),
+							shape = navBtnShape,
 							modifier = Modifier
 								.weight(1f)
-								.clip(RoundedCornerShape(12.dp))
+								.clip(navBtnShape)
 								.clickable { viewModel.goToAdjacentChapter(isNext = true) },
 						) {
 							Text(
@@ -2439,18 +2838,13 @@ private fun ChapterTransitionFooter(
 				containerColor = NemuriTheme.colors.cyan,
 				contentColor = NemuriTheme.colors.onCyan,
 			),
-			shape = RoundedCornerShape(14.dp),
+			shape = NemuriTheme.shapes.tileShape,
 			modifier = Modifier.fillMaxWidth(),
 		) {
 			Text("Continue to Next Chapter")
 		}
 	}
 }
-
-private data class PagerSpreadSlot(
-	val primaryIndex: Int,
-	val secondaryIndex: Int?,
-)
 
 private enum class ReaderNavigatorTab {
 	CHAPTERS,
@@ -2546,13 +2940,14 @@ private fun ReaderNavigatorModalSheet(
 					verticalAlignment = Alignment.CenterVertically,
 					horizontalArrangement = Arrangement.spacedBy(8.dp),
 				) {
+					val iconBtnShape = NemuriTheme.shapes.pillOrSquare
 					Surface(
 						color = if (isExpandedFullscreen) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = CircleShape,
+						shape = iconBtnShape,
 						border = if (isExpandedFullscreen) BorderStroke(1.dp, NemuriTheme.colors.cyan) else null,
 						modifier = Modifier
 							.size(36.dp)
-							.clip(CircleShape)
+							.clip(iconBtnShape)
 							.clickable { isExpandedFullscreen = !isExpandedFullscreen },
 					) {
 						Box(contentAlignment = Alignment.Center) {
@@ -2567,10 +2962,10 @@ private fun ReaderNavigatorModalSheet(
 
 					Surface(
 						color = NemuriTheme.colors.surfaceElevated,
-						shape = CircleShape,
+						shape = iconBtnShape,
 						modifier = Modifier
 							.size(36.dp)
-							.clip(CircleShape)
+							.clip(iconBtnShape)
 							.clickable(onClick = onDismiss),
 					) {
 						Box(contentAlignment = Alignment.Center) {
@@ -2588,7 +2983,7 @@ private fun ReaderNavigatorModalSheet(
 			// Top 3 Equal-Width Icon Tabs (☰ Chapters | ⊞ Pages | 🔖 Bookmarks)
 			Surface(
 				color = NemuriTheme.colors.surfaceElevated,
-				shape = RoundedCornerShape(14.dp),
+				shape = NemuriTheme.shapes.cardShape,
 				border = BorderStroke(1.dp, NemuriTheme.colors.border),
 				modifier = Modifier
 					.fillMaxWidth()
@@ -2674,7 +3069,7 @@ private fun ReaderNavigatorModalSheet(
 								}
 							},
 							singleLine = true,
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shapes.tileShape,
 							colors = OutlinedTextFieldDefaults.colors(
 								focusedBorderColor = NemuriTheme.colors.cyan,
 								unfocusedBorderColor = NemuriTheme.colors.border,
@@ -2689,18 +3084,19 @@ private fun ReaderNavigatorModalSheet(
 							verticalAlignment = Alignment.CenterVertically,
 							horizontalArrangement = Arrangement.spacedBy(6.dp),
 						) {
+							val chipShape = NemuriTheme.shapes.chipShape
 							ReaderChapterSortMode.entries.forEach { sortMode ->
 								val selected = uiState.chapterSortMode == sortMode
 								Surface(
 									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-									shape = RoundedCornerShape(10.dp),
+									shape = chipShape,
 									border = BorderStroke(
 										1.dp,
 										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 									),
 									modifier = Modifier
 										.weight(1f)
-										.clip(RoundedCornerShape(10.dp))
+										.clip(chipShape)
 										.clickable { viewModel.setChapterSortMode(sortMode) },
 								) {
 									Text(
@@ -2717,13 +3113,13 @@ private fun ReaderNavigatorModalSheet(
 
 							Surface(
 								color = if (uiState.isChaptersReversed) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(10.dp),
+								shape = chipShape,
 								border = BorderStroke(
 									1.dp,
 									if (uiState.isChaptersReversed) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 								),
 								modifier = Modifier
-									.clip(RoundedCornerShape(10.dp))
+									.clip(chipShape)
 									.clickable(onClick = viewModel::toggleChaptersReversed),
 							) {
 								Row(
@@ -3013,7 +3409,7 @@ private fun ReaderNavigatorModalSheet(
 
 									Surface(
 										color = if (isCurrent) NemuriTheme.colors.cyan else Color.Black.copy(alpha = 0.72f),
-										shape = RoundedCornerShape(999.dp),
+										shape = NemuriTheme.shapes.pillOrSquare,
 										modifier = Modifier
 											.align(Alignment.BottomStart)
 											.padding(5.dp),
@@ -3041,16 +3437,17 @@ private fun ReaderNavigatorModalSheet(
 							.padding(horizontal = 18.dp),
 						verticalArrangement = Arrangement.spacedBy(8.dp),
 					) {
+						val bookmarkCardShape = NemuriTheme.shapes.tileShape
 						Surface(
 							color = if (uiState.isBookmarked) NemuriTheme.colors.amber.copy(alpha = 0.16f) else NemuriTheme.colors.tealContainer,
-							shape = RoundedCornerShape(12.dp),
+							shape = bookmarkCardShape,
 							border = BorderStroke(
 								1.dp,
 								if (uiState.isBookmarked) NemuriTheme.colors.amber.copy(alpha = 0.6f) else NemuriTheme.colors.cyan.copy(alpha = 0.5f),
 							),
 							modifier = Modifier
 								.fillMaxWidth()
-								.clip(RoundedCornerShape(12.dp))
+								.clip(bookmarkCardShape)
 								.clickable(onClick = viewModel::toggleBookmark),
 						) {
 							Row(
@@ -3427,16 +3824,17 @@ private fun ReaderPageQuickSheet(
 			if (UpscaleEffect.isSupported || uiState.isNeuralUpscaleSupported) {
 				HorizontalDivider(color = NemuriTheme.colors.border)
 
+				val quickTileShape = NemuriTheme.shapes.tileShape
 				Surface(
 					color = if (isUpscaleActive) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
+					shape = quickTileShape,
 					border = BorderStroke(
 						width = if (isUpscaleActive) 1.5.dp else 1.dp,
 						color = if (isUpscaleActive) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 					),
 					modifier = Modifier
 						.fillMaxWidth()
-						.clip(RoundedCornerShape(12.dp))
+						.clip(quickTileShape)
 						.clickable(onClick = viewModel::toggleQuickUpscale),
 				) {
 					Row(
@@ -3482,13 +3880,14 @@ private fun ReaderPageQuickSheet(
 					}
 				}
 
+				val compareTileShape = NemuriTheme.shapes.tileShape
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
+					shape = compareTileShape,
 					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.5f)),
 					modifier = Modifier
 						.fillMaxWidth()
-						.clip(RoundedCornerShape(12.dp))
+						.clip(compareTileShape)
 						.clickable(onClick = onOpenCompareSplit),
 				) {
 					Row(
@@ -3511,76 +3910,6 @@ private fun ReaderPageQuickSheet(
 						)
 					}
 				}
-			}
-		}
-	}
-}
-
-@Composable
-private fun ReaderQuickActionTile(
-	icon: ImageVector,
-	label: String,
-	onClick: () -> Unit,
-	modifier: Modifier = Modifier,
-	subtitle: String? = null,
-	highlighted: Boolean = false,
-	highlightTint: Color = NemuriTheme.colors.cyan,
-	enabled: Boolean = true,
-) {
-	val tileShape = NemuriTheme.shape(12.dp)
-	Surface(
-		color = when {
-			!enabled -> NemuriTheme.colors.surfaceElevated.copy(alpha = 0.45f)
-			highlighted -> highlightTint.copy(alpha = 0.16f)
-			else -> NemuriTheme.colors.surfaceElevated
-		},
-		shape = tileShape,
-		border = BorderStroke(
-			width = if (highlighted) 1.5.dp else 1.dp,
-			color = if (highlighted) highlightTint else NemuriTheme.colors.border,
-		),
-		modifier = modifier
-			.clip(tileShape)
-			.clickable(enabled = enabled, onClick = onClick),
-	) {
-		Column(
-			modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-			horizontalAlignment = Alignment.CenterHorizontally,
-			verticalArrangement = Arrangement.spacedBy(4.dp),
-		) {
-			Icon(
-				imageVector = icon,
-				contentDescription = label,
-				tint = when {
-					!enabled -> NemuriTheme.colors.textDim
-					highlighted -> highlightTint
-					else -> NemuriTheme.colors.cyan
-				},
-				modifier = Modifier.size(20.dp),
-			)
-			Text(
-				text = label,
-				style = MaterialTheme.typography.labelSmall,
-				fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
-				color = when {
-					!enabled -> NemuriTheme.colors.textDim
-					highlighted -> highlightTint
-					else -> NemuriTheme.colors.textPrimary
-				},
-				textAlign = TextAlign.Center,
-				maxLines = 1,
-				overflow = TextOverflow.Ellipsis,
-			)
-			if (!subtitle.isNullOrBlank()) {
-				Text(
-					text = subtitle,
-					style = MaterialTheme.typography.labelSmall,
-					fontSize = 9.5.sp,
-					color = NemuriTheme.colors.textMuted,
-					textAlign = TextAlign.Center,
-					maxLines = 1,
-					overflow = TextOverflow.Ellipsis,
-				)
 			}
 		}
 	}
@@ -3651,6 +3980,7 @@ private fun ReaderMovableCapsuleScrubber(
 	currentDisplayNumber: Int,
 	totalDisplayNumber: Int,
 	isRtl: Boolean,
+	isHapticsEnabled: Boolean = true,
 	canGoPrevChapter: Boolean,
 	canGoNextChapter: Boolean,
 	screenWidthPx: Float,
@@ -3690,7 +4020,9 @@ private fun ReaderMovableCapsuleScrubber(
 		.pointerInput(edge, screenWidthPx, screenHeightPx) {
 			detectDragGesturesAfterLongPress(
 				onDragStart = { startLocal ->
-					haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+					if (isHapticsEnabled) {
+						haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+					}
 					dragDelta = Offset.Zero
 					dragFingerRoot = rootTopLeft + startLocal
 					val nx = (dragFingerRoot.x / screenWidthPx).coerceIn(0f, 1f)
@@ -3707,7 +4039,9 @@ private fun ReaderMovableCapsuleScrubber(
 					val ny = (dragFingerRoot.y / screenHeightPx).coerceIn(0f, 1f)
 					val candidate = resolveSnapEdge(nx, ny)
 					if (candidate != lastSnapCandidate) {
-						haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+						if (isHapticsEnabled) {
+							haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+						}
 						lastSnapCandidate = candidate
 					}
 					onDragStateChange(true, candidate)
@@ -4024,1391 +4358,6 @@ private fun ReaderMovableCapsuleScrubber(
 	}
 }
 
-@Composable
-private fun ReaderSettingsModalSheet(
-	uiState: ReaderUiState,
-	viewModel: ReaderViewModel,
-	isLandscape: Boolean,
-	isOrientationLocked: Boolean,
-	upscalingOnly: Boolean = false,
-	onToggleManualRotate: () -> Unit,
-	onResetAutoRotate: () -> Unit,
-	onAutoScrollStarted: () -> Unit,
-	onOpenAiPreview: () -> Unit,
-	onDismiss: () -> Unit,
-) {
-	val context = LocalContext.current
-	val isColorCorrectionActive = !uiState.colorFilter.isEmpty || uiState.colorWarmth > 0.01f
-	var showColorFilterControls by rememberSaveable { mutableStateOf(isColorCorrectionActive) }
-	var showAdvancedLayoutControls by rememberSaveable { mutableStateOf(false) }
-	var showNeuralModelsList by rememberSaveable { mutableStateOf(uiState.neuralDownloadState.activeModelId != null) }
-	val isVisualDiagram = uiState.selectionMenuStyle == SelectionMenuStyle.VISUAL_DIAGRAM
-	val currentPage = uiState.pages.getOrNull(uiState.currentPageIndex)
-
-	NemuriModalSheet(
-		title = when {
-			uiState.isTextMode -> "Typography & Reader"
-			upscalingOnly -> "Enhance & AI Upscaling"
-			else -> "Reader & Tools"
-		},
-		subtitle = when {
-			uiState.isTextMode -> uiState.chapterTitle
-			upscalingOnly -> "Live Preview • GPU Shaders • Neural 2x NPU/GPU"
-			else -> "${uiState.readerMode.name.lowercase().replaceFirstChar { it.uppercase() }} • ${uiState.scrubberEdge.label}"
-		},
-		onDismiss = onDismiss,
-	) {
-		Column(
-			modifier = Modifier
-				.verticalScroll(rememberScrollState())
-				.padding(vertical = 4.dp),
-			verticalArrangement = Arrangement.spacedBy(14.dp),
-		) {
-			// 1. HIGH-FREQUENCY TOP: Visual Read Mode Selector Cards + Visual <-> Compact Menu Toggle
-			if (!uiState.isTextMode && !upscalingOnly) {
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.SpaceBetween,
-				) {
-					Column(modifier = Modifier.weight(1f)) {
-						Text(
-							text = "READING MODE",
-							style = MaterialTheme.typography.labelSmall,
-							fontWeight = FontWeight.Bold,
-							color = NemuriTheme.colors.cyan,
-						)
-						Text(
-							text = "Remembered for this manga",
-							style = MaterialTheme.typography.labelSmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-					}
-					Surface(
-						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(999.dp),
-						border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
-						modifier = Modifier
-							.clip(RoundedCornerShape(999.dp))
-							.clickable {
-								val next = if (isVisualDiagram) {
-									SelectionMenuStyle.COMPACT_LIST
-								} else {
-									SelectionMenuStyle.VISUAL_DIAGRAM
-								}
-								viewModel.setSelectionMenuStyle(next)
-							},
-					) {
-						Row(
-							modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-							verticalAlignment = Alignment.CenterVertically,
-							horizontalArrangement = Arrangement.spacedBy(5.dp),
-						) {
-							Icon(
-								imageVector = if (isVisualDiagram) Icons.Default.GridView else Icons.Default.ViewList,
-								contentDescription = "Toggle menu style",
-								tint = NemuriTheme.colors.cyan,
-								modifier = Modifier.size(14.dp),
-							)
-							Text(
-								text = if (isVisualDiagram) "Visual ↔ Compact" else "Compact ↔ Visual",
-								style = MaterialTheme.typography.labelSmall,
-								fontWeight = FontWeight.SemiBold,
-								color = NemuriTheme.colors.cyan,
-							)
-						}
-					}
-				}
-
-				val modeEntries = listOf(
-					ReaderMode.STANDARD to "Standard",
-					ReaderMode.REVERSED to "R-to-L",
-					ReaderMode.VERTICAL to "Vertical",
-					ReaderMode.WEBTOON to "Webtoon",
-				)
-				if (isVisualDiagram) {
-					Row(
-						modifier = Modifier.fillMaxWidth(),
-						horizontalArrangement = Arrangement.spacedBy(8.dp),
-					) {
-						modeEntries.forEach { (mode, label) ->
-							val selected = uiState.readerMode == mode
-							Surface(
-								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(12.dp),
-								border = BorderStroke(
-									width = if (selected) 1.5.dp else 1.dp,
-									color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								),
-								modifier = Modifier
-									.weight(1f)
-									.clip(RoundedCornerShape(12.dp))
-									.clickable { viewModel.setReaderMode(mode) },
-							) {
-								Column(
-									modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-									horizontalAlignment = Alignment.CenterHorizontally,
-									verticalArrangement = Arrangement.spacedBy(6.dp),
-								) {
-									ReaderModeDiagramCanvas(
-										mode = mode,
-										selected = selected,
-										modifier = Modifier.size(width = 44.dp, height = 34.dp),
-									)
-									Text(
-										text = label,
-										style = MaterialTheme.typography.labelSmall,
-										fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-										maxLines = 1,
-									)
-								}
-							}
-						}
-					}
-				} else {
-					Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-						listOf(
-							ReaderMode.STANDARD to "Left to Right (Paged)",
-							ReaderMode.REVERSED to "Right to Left (Manga)",
-							ReaderMode.VERTICAL to "Vertical (Paged)",
-							ReaderMode.WEBTOON to "Webtoon (Continuous)",
-						).forEach { (mode, label) ->
-							ReaderCompactChoiceRow(
-								label = label,
-								selected = uiState.readerMode == mode,
-								onClick = { viewModel.setReaderMode(mode) },
-							)
-						}
-					}
-				}
-			} else {
-				Text("PAPER THEME & TYPOGRAPHY", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = NemuriTheme.colors.cyan)
-				Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-					listOf(
-						"system" to "Night",
-						"black" to "AMOLED",
-						"gray" to "Sepia",
-						"white" to "Light",
-					).forEach { (key, label) ->
-						val selected = uiState.epubTheme == key
-						Surface(
-							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(10.dp),
-							modifier = Modifier
-								.weight(1f)
-								.border(
-									1.dp,
-									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									RoundedCornerShape(10.dp),
-								)
-								.clip(RoundedCornerShape(10.dp))
-								.clickable { viewModel.setEpubTheme(key) },
-						) {
-							Text(
-								text = label,
-								style = MaterialTheme.typography.labelMedium,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-								textAlign = TextAlign.Center,
-								modifier = Modifier.padding(vertical = 8.dp),
-							)
-						}
-					}
-				}
-				Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-					listOf(
-						"serif" to "Serif",
-						"sans-serif" to "Sans",
-						"monospace" to "Mono",
-					).forEach { (key, label) ->
-						val selected = uiState.epubFontFamily == key
-						Surface(
-							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(10.dp),
-							modifier = Modifier
-								.weight(1f)
-								.border(
-									1.dp,
-									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									RoundedCornerShape(10.dp),
-								)
-								.clip(RoundedCornerShape(10.dp))
-								.clickable { viewModel.setEpubFontFamily(key) },
-						) {
-							Text(
-								text = label,
-								style = MaterialTheme.typography.labelMedium,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-								textAlign = TextAlign.Center,
-								modifier = Modifier.padding(vertical = 8.dp),
-							)
-						}
-					}
-				}
-				Text("Font Size (${uiState.epubFontSize}%)", style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textMuted)
-				Slider(
-					value = uiState.epubFontSize.toFloat(),
-					onValueChange = { viewModel.setEpubFontSize(it.roundToInt()) },
-					valueRange = 70f..200f,
-					colors = SliderDefaults.colors(thumbColor = NemuriTheme.colors.cyan, activeTrackColor = NemuriTheme.colors.cyan),
-				)
-				Text("Line Spacing (${uiState.epubLineHeight}%)", style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textMuted)
-				Slider(
-					value = uiState.epubLineHeight.toFloat(),
-					onValueChange = { viewModel.setEpubLineHeight(it.roundToInt()) },
-					valueRange = 110f..230f,
-					colors = SliderDefaults.colors(thumbColor = NemuriTheme.colors.cyan, activeTrackColor = NemuriTheme.colors.cyan),
-				)
-				Text("Margins (${uiState.epubHorizontalPadding} dp)", style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textMuted)
-				Slider(
-					value = uiState.epubHorizontalPadding.toFloat(),
-					onValueChange = { viewModel.setEpubHorizontalPadding(it.roundToInt()) },
-					valueRange = 8f..56f,
-					colors = SliderDefaults.colors(thumbColor = NemuriTheme.colors.cyan, activeTrackColor = NemuriTheme.colors.cyan),
-				)
-			}
-
-			HorizontalDivider(color = NemuriTheme.colors.border)
-
-			// 2. 2×3 CONVENIENCE ACTION GRID (DropSauce Style)
-			Row(
-				modifier = Modifier.fillMaxWidth(),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.SpaceBetween,
-			) {
-				Text(
-					text = "QUICK ACTIONS",
-					style = MaterialTheme.typography.labelSmall,
-					fontWeight = FontWeight.Bold,
-					color = NemuriTheme.colors.cyan,
-				)
-				if (isOrientationLocked) {
-					Text(
-						text = "Unlock Auto-Rotate",
-						style = MaterialTheme.typography.labelSmall,
-						color = NemuriTheme.colors.amber,
-						modifier = Modifier
-							.clip(RoundedCornerShape(6.dp))
-							.clickable(onClick = onResetAutoRotate)
-							.padding(horizontal = 6.dp, vertical = 2.dp),
-					)
-				}
-			}
-
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					ReaderQuickActionTile(
-						icon = if (uiState.isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-						label = if (uiState.isBookmarked) "Bookmarked" else "Bookmark",
-						subtitle = if (uiState.isBookmarked) "Tap to remove" else "Add marker",
-						highlighted = uiState.isBookmarked,
-						highlightTint = NemuriTheme.colors.amber,
-						onClick = viewModel::toggleBookmark,
-						modifier = Modifier.weight(1f),
-					)
-					ReaderQuickActionTile(
-						icon = Icons.Default.SlowMotionVideo,
-						label = "Auto-Scroll",
-						subtitle = if (uiState.isAutoScrollEnabled) "Active" else "Play pill",
-						highlighted = uiState.isAutoScrollEnabled,
-						onClick = {
-							val turningOn = !uiState.isAutoScrollEnabled
-							viewModel.toggleAutoScroll()
-							if (turningOn) onAutoScrollStarted()
-						},
-						modifier = Modifier.weight(1f),
-					)
-					ReaderQuickActionTile(
-						icon = Icons.Default.Download,
-						label = "Save Page",
-						subtitle = "To Gallery",
-						enabled = !uiState.isTextMode && currentPage != null,
-						onClick = {
-							viewModel.savePageToGallery(currentPage)
-							onDismiss()
-						},
-						modifier = Modifier.weight(1f),
-					)
-				}
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					ReaderQuickActionTile(
-						icon = Icons.Default.Share,
-						label = "Share Page",
-						subtitle = "Send image",
-						enabled = !uiState.isTextMode && currentPage != null,
-						onClick = {
-							viewModel.sharePage(currentPage) { chooser ->
-								runCatching { context.startActivity(chooser) }
-							}
-							onDismiss()
-						},
-						modifier = Modifier.weight(1f),
-					)
-					ReaderQuickActionTile(
-						icon = Icons.Default.ScreenRotation,
-						label = "Rotate Screen",
-						subtitle = when {
-							isOrientationLocked && isLandscape -> "Locked Landscape"
-							isOrientationLocked -> "Locked Portrait"
-							isLandscape -> "To Portrait"
-							else -> "To Landscape"
-						},
-						highlighted = isOrientationLocked,
-						onClick = onToggleManualRotate,
-						modifier = Modifier.weight(1f),
-					)
-					ReaderQuickActionTile(
-						icon = Icons.Default.Palette,
-						label = "Color Correction",
-						subtitle = if (isColorCorrectionActive) "Active" else "Levels & Warmth",
-						enabled = !uiState.isTextMode,
-						highlighted = isColorCorrectionActive || showColorFilterControls,
-						onClick = { showColorFilterControls = !showColorFilterControls },
-						modifier = Modifier.weight(1f),
-					)
-				}
-			}
-
-			// Expandable Color Correction / Image Filter Panel
-			if (!uiState.isTextMode && showColorFilterControls) {
-				val cf = uiState.colorFilter
-				Surface(
-					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(14.dp),
-					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
-					modifier = Modifier.fillMaxWidth(),
-				) {
-					Column(
-						modifier = Modifier.padding(12.dp),
-						verticalArrangement = Arrangement.spacedBy(8.dp),
-					) {
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							verticalAlignment = Alignment.CenterVertically,
-							horizontalArrangement = Arrangement.SpaceBetween,
-						) {
-							Text(
-								text = "COLOR CORRECTION & IMAGE FILTER",
-								style = MaterialTheme.typography.labelSmall,
-								fontWeight = FontWeight.Bold,
-								color = NemuriTheme.colors.cyan,
-							)
-							if (isColorCorrectionActive) {
-								Text(
-									text = "Reset",
-									style = MaterialTheme.typography.labelSmall,
-									fontWeight = FontWeight.Bold,
-									color = NemuriTheme.colors.amber,
-									modifier = Modifier
-										.clip(RoundedCornerShape(6.dp))
-										.clickable(onClick = viewModel::resetColorFilter)
-										.padding(horizontal = 6.dp, vertical = 2.dp),
-								)
-							}
-						}
-
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.SpaceBetween,
-						) {
-							Text("Brightness", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
-							Text("${(cf.brightness * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
-						}
-						Slider(
-							value = cf.brightness,
-							onValueChange = { viewModel.setColorFilter(cf.copy(brightness = it)) },
-							valueRange = -0.5f..0.5f,
-							colors = SliderDefaults.colors(thumbColor = NemuriTheme.colors.cyan, activeTrackColor = NemuriTheme.colors.cyan),
-						)
-
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.SpaceBetween,
-						) {
-							Text("Contrast", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
-							Text("${(cf.contrast * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
-						}
-						Slider(
-							value = cf.contrast,
-							onValueChange = { viewModel.setColorFilter(cf.copy(contrast = it)) },
-							valueRange = -0.5f..0.8f,
-							colors = SliderDefaults.colors(thumbColor = NemuriTheme.colors.cyan, activeTrackColor = NemuriTheme.colors.cyan),
-						)
-
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.SpaceBetween,
-						) {
-							Text("Warmth / Sepia", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
-							Text("${(uiState.colorWarmth * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
-						}
-						Slider(
-							value = uiState.colorWarmth,
-							onValueChange = viewModel::setColorWarmth,
-							valueRange = 0f..1f,
-							colors = SliderDefaults.colors(thumbColor = NemuriTheme.colors.cyan, activeTrackColor = NemuriTheme.colors.cyan),
-						)
-
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.spacedBy(6.dp),
-						) {
-							listOf(
-								Triple("Grayscale", cf.isGrayscale) { viewModel.setColorFilter(cf.copy(isGrayscale = !cf.isGrayscale)) },
-								Triple("Invert", cf.isInverted) { viewModel.setColorFilter(cf.copy(isInverted = !cf.isInverted)) },
-								Triple("Warm Book", uiState.colorWarmth > 0.05f || cf.isBookBackground) {
-									val nextWarmth = if (uiState.colorWarmth > 0.05f || cf.isBookBackground) 0f else 0.45f
-									viewModel.setColorWarmth(nextWarmth)
-								},
-							).forEach { (label, active, toggle) ->
-								Surface(
-									color = if (active) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
-									shape = RoundedCornerShape(10.dp),
-									border = BorderStroke(
-										1.dp,
-										if (active) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									),
-									modifier = Modifier
-										.weight(1f)
-										.clip(RoundedCornerShape(10.dp))
-										.clickable(onClick = toggle),
-								) {
-									Text(
-										text = label,
-										style = MaterialTheme.typography.labelSmall,
-										fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-										color = if (active) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-										textAlign = TextAlign.Center,
-										maxLines = 1,
-										modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-									)
-								}
-							}
-						}
-					}
-				}
-			}
-
-			HorizontalDivider(color = NemuriTheme.colors.border)
-
-			// 3. QUICK READER TOGGLES (Keep Screen On, Volume Keys, Page Numbers, 4-Side Scrubber Edge, Smart Stitch)
-			Text(
-				text = "QUICK READER TOGGLES",
-				style = MaterialTheme.typography.labelSmall,
-				fontWeight = FontWeight.Bold,
-				color = NemuriTheme.colors.cyan,
-			)
-			ReaderInlineSwitchRow(
-				title = "Keep Screen On",
-				subtitle = "Prevent device sleep while reading",
-				checked = uiState.keepScreenOn,
-				onCheckedChange = viewModel::setKeepScreenOn,
-			)
-			ReaderInlineSwitchRow(
-				title = "Volume Keys Navigation",
-				subtitle = "Turn pages or scroll using hardware volume buttons",
-				checked = uiState.volumeButtonsEnabled,
-				onCheckedChange = viewModel::setVolumeButtonsEnabled,
-			)
-			if (!uiState.isTextMode) {
-				ReaderInlineSwitchRow(
-					title = "Show Page Numbers",
-					subtitle = "Display subtle corner page indicator when HUD is hidden",
-					checked = uiState.showPageNumbers,
-					onCheckedChange = viewModel::setShowPageNumbers,
-				)
-				ReaderInlineSwitchRow(
-					title = "Show Zoom Buttons (⊕ / ⊖)",
-					subtitle = "Show floating zoom-in and zoom-out capsule in the lower-right margin",
-					checked = uiState.isZoomButtonsEnabled,
-					onCheckedChange = viewModel::setZoomButtonsEnabled,
-				)
-			}
-
-			Text(
-				text = "4-SIDE SCRUBBER EDGE (LONG-PRESS SCRUBBER TO DRAG)",
-				style = MaterialTheme.typography.labelSmall,
-				color = NemuriTheme.colors.cyan,
-			)
-			if (isVisualDiagram && !uiState.isTextMode) {
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					ReaderScrubberEdge.entries.forEach { edge ->
-						val selected = uiState.scrubberEdge == edge
-						val shortName = when (edge) {
-							ReaderScrubberEdge.RIGHT -> "Right"
-							ReaderScrubberEdge.LEFT -> "Left"
-							ReaderScrubberEdge.BOTTOM -> "Bottom"
-							ReaderScrubberEdge.TOP -> "Top"
-						}
-						Surface(
-							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(12.dp),
-							border = BorderStroke(
-								width = if (selected) 1.5.dp else 1.dp,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-							),
-							modifier = Modifier
-								.weight(1f)
-								.clip(RoundedCornerShape(12.dp))
-								.clickable { viewModel.setScrubberEdge(edge) },
-						) {
-							Column(
-								modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
-								horizontalAlignment = Alignment.CenterHorizontally,
-								verticalArrangement = Arrangement.spacedBy(5.dp),
-							) {
-								ScrubberEdgeDiagramCanvas(
-									edge = edge,
-									selected = selected,
-									modifier = Modifier.size(width = 30.dp, height = 34.dp),
-								)
-								Text(
-									text = shortName,
-									style = MaterialTheme.typography.labelSmall,
-									fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-									color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-									maxLines = 1,
-								)
-							}
-						}
-					}
-				}
-			} else {
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					ReaderScrubberEdge.entries.forEach { edge ->
-						val selected = uiState.scrubberEdge == edge
-						Surface(
-							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(10.dp),
-							border = BorderStroke(1.dp, if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
-							modifier = Modifier
-								.weight(1f)
-								.clip(RoundedCornerShape(10.dp))
-								.clickable { viewModel.setScrubberEdge(edge) },
-						) {
-							Text(
-								text = edge.name.lowercase().replaceFirstChar { it.uppercase() },
-								style = MaterialTheme.typography.labelSmall,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-								textAlign = TextAlign.Center,
-								modifier = Modifier.padding(vertical = 8.dp),
-							)
-						}
-					}
-				}
-			}
-
-			if (!uiState.isTextMode) {
-				ReaderInlineSwitchRow(
-					title = "Seamless Smart Stitch",
-					subtitle = "Merges uneven sliver slices into single pages with 0px seams",
-					checked = uiState.isSeamlessStitchEnabled,
-					onCheckedChange = viewModel::setSeamlessStitchEnabled,
-				)
-			}
-
-			if (!uiState.isTextMode) {
-				Surface(
-					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
-					border = BorderStroke(1.dp, NemuriTheme.colors.border),
-					modifier = Modifier
-						.fillMaxWidth()
-						.clip(RoundedCornerShape(12.dp))
-						.clickable { showAdvancedLayoutControls = !showAdvancedLayoutControls },
-				) {
-					Row(
-						modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.SpaceBetween,
-					) {
-						Column(modifier = Modifier.weight(1f)) {
-							Text(
-								text = "Tap Zones, Webtoon & Two-Page Spreads",
-								style = MaterialTheme.typography.labelLarge,
-								color = NemuriTheme.colors.textPrimary,
-							)
-							Text(
-								text = "${uiState.tapZoneMode.label} • Zoom-out ${uiState.defaultWebtoonZoomOutPercent}%",
-								style = MaterialTheme.typography.labelSmall,
-								color = NemuriTheme.colors.textMuted,
-							)
-						}
-						Icon(
-							imageVector = if (showAdvancedLayoutControls) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-							contentDescription = "Expand layout options",
-							tint = NemuriTheme.colors.cyan,
-						)
-					}
-				}
-
-				if (showAdvancedLayoutControls) {
-					Text(
-						text = "TAP-ZONE LAYOUT",
-						style = MaterialTheme.typography.labelSmall,
-						color = NemuriTheme.colors.cyan,
-					)
-					if (isVisualDiagram) {
-						Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-							ReaderTapZoneMode.entries.chunked(2).forEach { rowModes ->
-								Row(
-									modifier = Modifier.fillMaxWidth(),
-									horizontalArrangement = Arrangement.spacedBy(8.dp),
-								) {
-									rowModes.forEach { tz ->
-										val selected = uiState.tapZoneMode == tz
-										Surface(
-											color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-											shape = RoundedCornerShape(12.dp),
-											border = BorderStroke(
-												width = if (selected) 1.5.dp else 1.dp,
-												color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-											),
-											modifier = Modifier
-												.weight(1f)
-												.clip(RoundedCornerShape(12.dp))
-												.clickable { viewModel.setTapZoneMode(tz) },
-										) {
-											Row(
-												modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-												verticalAlignment = Alignment.CenterVertically,
-												horizontalArrangement = Arrangement.spacedBy(10.dp),
-											) {
-												TapZoneDiagramCanvas(
-													mode = tz,
-													selected = selected,
-													modifier = Modifier.size(width = 30.dp, height = 38.dp),
-												)
-												Text(
-													text = tz.label,
-													style = MaterialTheme.typography.labelMedium,
-													fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-													color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textPrimary,
-													maxLines = 1,
-												)
-											}
-										}
-									}
-								}
-							}
-							Text(
-								text = uiState.tapZoneMode.description,
-								style = MaterialTheme.typography.labelSmall,
-								color = NemuriTheme.colors.textMuted,
-							)
-						}
-					} else {
-						Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-							ReaderTapZoneMode.entries.forEach { tz ->
-								ReaderCompactChoiceRow(
-									label = "${tz.label} — ${tz.description}",
-									selected = uiState.tapZoneMode == tz,
-									onClick = { viewModel.setTapZoneMode(tz) },
-								)
-							}
-						}
-					}
-
-					ReaderInlineSwitchRow(
-						title = "Smart Double-Tap Fill Zoom",
-						subtitle = "Snaps pillarboxed/stitched pages edge-to-edge or 2x focal zoom",
-						checked = uiState.isDoubleTapSmartZoom,
-						onCheckedChange = viewModel::setDoubleTapSmartZoom,
-					)
-					Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.SpaceBetween,
-						) {
-							Text(
-								text = "Default Webtoon Zoom-Out",
-								style = MaterialTheme.typography.bodyMedium,
-								color = NemuriTheme.colors.textPrimary,
-							)
-							Text(
-								text = "${uiState.defaultWebtoonZoomOutPercent}%",
-								style = MaterialTheme.typography.labelLarge,
-								color = NemuriTheme.colors.cyan,
-							)
-						}
-						Slider(
-							value = uiState.defaultWebtoonZoomOutPercent.toFloat(),
-							onValueChange = { viewModel.setDefaultWebtoonZoomOutPercent(it.roundToInt()) },
-							valueRange = 0f..50f,
-							colors = SliderDefaults.colors(
-								thumbColor = NemuriTheme.colors.cyan,
-								activeTrackColor = NemuriTheme.colors.cyan,
-								inactiveTrackColor = NemuriTheme.colors.border,
-							),
-						)
-					}
-					ReaderInlineSwitchRow(
-						title = "Webtoon Panel Gaps",
-						subtitle = "Add 12dp breathing room between vertical webtoon blocks",
-						checked = uiState.isWebtoonGapsEnabled,
-						onCheckedChange = viewModel::setWebtoonGapsEnabled,
-					)
-					ReaderInlineSwitchRow(
-						title = "Two-Page in Landscape",
-						subtitle = "Pair portrait pages into spreads automatically in landscape",
-						checked = uiState.isDoubleOnLandscape,
-						onCheckedChange = viewModel::setDoubleOnLandscape,
-					)
-					ReaderInlineSwitchRow(
-						title = "Foldable Auto Two-Page",
-						subtitle = "Pair portrait pages automatically on unfolded inner screens",
-						checked = uiState.isDoubleOnFoldable,
-						onCheckedChange = viewModel::setDoubleOnFoldable,
-					)
-					Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.SpaceBetween,
-						) {
-							Text(
-								text = "Spread Sensitivity",
-								style = MaterialTheme.typography.bodyMedium,
-								color = NemuriTheme.colors.textPrimary,
-							)
-							Text(
-								text = "${(uiState.doublePagesSensitivity * 100f).roundToInt()}%",
-								style = MaterialTheme.typography.labelLarge,
-								color = NemuriTheme.colors.cyan,
-							)
-						}
-						Slider(
-							value = uiState.doublePagesSensitivity,
-							onValueChange = viewModel::setDoublePagesSensitivity,
-							valueRange = 0f..1f,
-							colors = SliderDefaults.colors(
-								thumbColor = NemuriTheme.colors.cyan,
-								activeTrackColor = NemuriTheme.colors.cyan,
-								inactiveTrackColor = NemuriTheme.colors.border,
-							),
-						)
-					}
-				}
-			}
-
-			if (!uiState.isTextMode && upscalingOnly) {
-				// ENHANCE & AI UPSCALING (Hardware telemetry, live interactive split preview, full shaders, delegate, preload, models & cache)
-				HardwareTelemetryStrip(
-					activeDelegateOverride = uiState.activeNeuralDelegate,
-				)
-
-				var inlineRawUri by remember(currentPage?.id) { mutableStateOf<Uri?>(null) }
-				var inlineEnhancedUri by remember(currentPage?.id, uiState.neuralRevision) { mutableStateOf<Uri?>(null) }
-				LaunchedEffect(currentPage?.id, uiState.neuralRevision, uiState.isNeuralUpscaleEnabled, uiState.hasReadyNeuralModel) {
-					if (currentPage != null) {
-						inlineRawUri = viewModel.loadRawPageImage(currentPage).getOrNull()?.first
-						inlineEnhancedUri = if (uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel) {
-							viewModel.loadPageImage(currentPage, false).getOrNull()?.first
-						} else {
-							null
-						}
-					} else {
-						inlineRawUri = null
-						inlineEnhancedUri = null
-					}
-				}
-				val (inlineDelegateBadge, inlineDelegateSubtitle) = remember(
-					uiState.neuralAccelerator,
-					uiState.activeNeuralDelegate,
-					uiState.isNeuralUpscaleSupported,
-				) {
-					resolveComputeDelegateCapability(
-						selected = uiState.neuralAccelerator,
-						activeDelegateLabel = uiState.activeNeuralDelegate,
-						isNeuralSupported = uiState.isNeuralUpscaleSupported,
-					)
-				}
-				val isWarmActive = uiState.colorFilter.isBookBackground || uiState.colorWarmth > 0.05f
-
-				InlineAiUpscaleSplitPreview(
-					shaderConfig = uiState.shaderConfig,
-					isNeuralUpscaleEnabled = uiState.isNeuralUpscaleEnabled,
-					isWarmBedtimeActive = isWarmActive,
-					activeDelegateBadge = inlineDelegateBadge,
-					previewUri = inlineRawUri,
-					enhancedPreviewUri = inlineEnhancedUri,
-					previewModel = currentPage?.toMangaPage(),
-					aspectRatioValue = 1.05f,
-					onExpandClick = onOpenAiPreview,
-				)
-
-				Text(
-					text = "Universal GPU Shaders" + if (!UpscaleEffect.isSupported) " (Requires Android 13+)" else "",
-					style = MaterialTheme.typography.labelLarge,
-					color = NemuriTheme.colors.cyan,
-				)
-				val chipShape = NemuriTheme.shape(10.dp)
-				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-					ReaderShaderPreset.entries.chunked(2).forEach { rowPresets ->
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.spacedBy(8.dp),
-						) {
-							rowPresets.forEach { preset ->
-								val selected = uiState.shaderConfig.preset == preset
-								Surface(
-									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-									shape = chipShape,
-									modifier = Modifier
-										.weight(1f)
-										.border(
-											1.dp,
-											if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-											chipShape,
-										)
-										.clip(chipShape)
-										.clickable(enabled = UpscaleEffect.isSupported) {
-											viewModel.setShaderPreset(preset)
-										},
-								) {
-									Text(
-										text = preset.label,
-										style = MaterialTheme.typography.labelSmall,
-										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-										textAlign = TextAlign.Center,
-										maxLines = 1,
-										modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
-									)
-								}
-							}
-						}
-					}
-				}
-
-				ReaderInlineSwitchRow(
-					title = "Halftone Moiré Descreen",
-					subtitle = "Smooths halftone dot noise while keeping ink sharp",
-					checked = uiState.shaderConfig.descreen,
-					enabled = UpscaleEffect.isSupported,
-					onCheckedChange = viewModel::setShaderDescreen,
-				)
-				ReaderInlineSwitchRow(
-					title = "Ink Contrast Levels",
-					subtitle = "Deepens faded blacks & cleans muddy scan paper",
-					checked = uiState.shaderConfig.inkLevels,
-					enabled = UpscaleEffect.isSupported,
-					onCheckedChange = viewModel::setShaderInkLevels,
-				)
-				ReaderInlineSwitchRow(
-					title = "Bedtime Warm Contrast",
-					subtitle = "Applies soft warm paper tint + glare-free contrast boost",
-					checked = isWarmActive,
-					onCheckedChange = viewModel::applyBedtimeWarmPreset,
-				)
-				Text(
-					text = "Enhancement Intensity (${(uiState.shaderConfig.strength * 100f).roundToInt()}%)",
-					style = MaterialTheme.typography.labelLarge,
-					color = NemuriTheme.colors.textMuted,
-				)
-				Slider(
-					value = uiState.shaderConfig.strength,
-					onValueChange = viewModel::setShaderStrength,
-					valueRange = 0.3f..1.0f,
-					enabled = UpscaleEffect.isSupported && uiState.shaderConfig.isActive,
-					colors = SliderDefaults.colors(thumbColor = NemuriTheme.colors.cyan, activeTrackColor = NemuriTheme.colors.cyan),
-				)
-
-				HorizontalDivider(color = NemuriTheme.colors.border, modifier = Modifier.padding(vertical = 2.dp))
-
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.SpaceBetween,
-					verticalAlignment = Alignment.CenterVertically,
-				) {
-					Column(modifier = Modifier.weight(1f)) {
-						Row(
-							verticalAlignment = Alignment.CenterVertically,
-							horizontalArrangement = Arrangement.spacedBy(6.dp),
-						) {
-							Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = NemuriTheme.colors.mergePurple, modifier = Modifier.size(16.dp))
-							Text("Neural 2x Super-Resolution", style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.mergePurple)
-						}
-						Text(
-							text = if (!uiState.isNeuralUpscaleSupported) {
-								"Available in GitHub builds with native NPU/GPU/ONNX runtimes"
-							} else {
-								"${uiState.activeNeuralDelegate} • Adaptive 256/512px tiled NPU/GPU/CPU"
-							},
-							style = MaterialTheme.typography.labelSmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-					}
-					Switch(
-						checked = uiState.isNeuralUpscaleEnabled,
-						onCheckedChange = viewModel::setNeuralUpscaleEnabled,
-						enabled = uiState.isNeuralUpscaleSupported,
-						colors = SwitchDefaults.colors(
-							checkedThumbColor = NemuriTheme.colors.onCyan,
-							checkedTrackColor = NemuriTheme.colors.mergePurple,
-						),
-					)
-				}
-
-				if (uiState.isNeuralUpscaleSupported) {
-					Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-						NeuralAccelerator.entries.forEach { accel ->
-							val selected = uiState.neuralAccelerator == accel
-							Surface(
-								color = if (selected) NemuriTheme.colors.mergePurple.copy(alpha = 0.18f) else NemuriTheme.colors.surfaceElevated,
-								shape = chipShape,
-								modifier = Modifier
-									.weight(1f)
-									.border(
-										1.dp,
-										if (selected) NemuriTheme.colors.mergePurple else NemuriTheme.colors.border,
-										chipShape,
-									)
-									.clip(chipShape)
-									.clickable { viewModel.setNeuralAccelerator(accel) },
-							) {
-								Text(
-									text = when (accel) {
-										NeuralAccelerator.AUTO -> "Auto"
-										NeuralAccelerator.NPU -> "NPU"
-										NeuralAccelerator.GPU -> "GPU"
-										NeuralAccelerator.CPU -> "CPU"
-									},
-									style = MaterialTheme.typography.labelSmall,
-									color = if (selected) NemuriTheme.colors.mergePurple else NemuriTheme.colors.textSecondary,
-									textAlign = TextAlign.Center,
-									maxLines = 1,
-									modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-								)
-							}
-						}
-					}
-					Text(
-						text = inlineDelegateSubtitle,
-						style = MaterialTheme.typography.bodySmall,
-						fontSize = 11.sp,
-						color = NemuriTheme.colors.textMuted,
-					)
-
-					ReaderInlineSwitchRow(
-						title = "Pre-Upscale Ahead",
-						subtitle = "Background-upscale 1–2 upcoming paged pages into WebP cache",
-						checked = uiState.isNeuralPreloadEnabled,
-						enabled = uiState.isNeuralUpscaleEnabled,
-						onCheckedChange = viewModel::setNeuralPreloadEnabled,
-					)
-
-					val dl = uiState.neuralDownloadState
-					val catalogModels = uiState.neuralCatalog.filter { it.isDownloadable || it.isDownloaded }
-					val isModelsExpanded = showNeuralModelsList || dl.activeModelId != null
-					Surface(
-						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
-						border = BorderStroke(1.dp, NemuriTheme.colors.mergePurple.copy(alpha = 0.45f)),
-						modifier = Modifier
-							.fillMaxWidth()
-							.clip(RoundedCornerShape(12.dp))
-							.clickable { showNeuralModelsList = !showNeuralModelsList },
-					) {
-						Row(
-							modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-							verticalAlignment = Alignment.CenterVertically,
-							horizontalArrangement = Arrangement.SpaceBetween,
-						) {
-							Column(modifier = Modifier.weight(1f)) {
-								Text(
-									text = "Model Downloader (${catalogModels.size} models)",
-									style = MaterialTheme.typography.labelLarge,
-									color = NemuriTheme.colors.textPrimary,
-								)
-								Text(
-									text = "Active: ${uiState.activeNeuralModelLabel}",
-									style = MaterialTheme.typography.labelSmall,
-									color = if (uiState.hasReadyNeuralModel) NemuriTheme.colors.mergePurple else NemuriTheme.colors.textMuted,
-								)
-							}
-							Icon(
-								imageVector = if (isModelsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-								contentDescription = "Toggle neural model catalog",
-								tint = NemuriTheme.colors.mergePurple,
-							)
-						}
-					}
-
-					if (isModelsExpanded) {
-						catalogModels.forEach { model ->
-							val isDownloadingThis = dl.activeModelId == model.id
-							Surface(
-								color = if (model.isSelected && model.isDownloaded) {
-									NemuriTheme.colors.mergePurple.copy(alpha = 0.14f)
-								} else {
-									NemuriTheme.colors.surfaceElevated
-								},
-								shape = RoundedCornerShape(10.dp),
-								border = BorderStroke(
-									1.dp,
-									if (model.isSelected && model.isDownloaded) NemuriTheme.colors.mergePurple else NemuriTheme.colors.border,
-								),
-								modifier = Modifier.fillMaxWidth(),
-							) {
-								Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-									Row(
-										modifier = Modifier.fillMaxWidth(),
-										verticalAlignment = Alignment.CenterVertically,
-										horizontalArrangement = Arrangement.SpaceBetween,
-									) {
-										Column(modifier = Modifier.weight(1f)) {
-											Text(model.title, style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.textPrimary)
-											Text(model.subtitle, style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.textMuted)
-										}
-										if (model.isDownloaded) {
-											Row(verticalAlignment = Alignment.CenterVertically) {
-												TextButton(onClick = { viewModel.selectNeuralModel(model.id) }) {
-													Text(
-														text = if (model.isSelected) "Active" else "Use",
-														color = if (model.isSelected) NemuriTheme.colors.healthy else NemuriTheme.colors.cyan,
-													)
-												}
-												IconButton(onClick = { viewModel.deleteNeuralModel(model.id) }, modifier = Modifier.size(28.dp)) {
-													Icon(Icons.Default.Delete, contentDescription = "Delete model", tint = NemuriTheme.colors.danger, modifier = Modifier.size(16.dp))
-												}
-											}
-										} else if (isDownloadingThis) {
-											IconButton(onClick = viewModel::cancelNeuralDownload, modifier = Modifier.size(28.dp)) {
-												Icon(Icons.Default.Close, contentDescription = "Cancel", tint = NemuriTheme.colors.amber, modifier = Modifier.size(16.dp))
-											}
-										} else {
-											TextButton(
-												onClick = { viewModel.downloadNeuralModel(model.id) },
-												enabled = dl.activeModelId == null,
-											) {
-												Icon(Icons.Default.Download, contentDescription = null, tint = NemuriTheme.colors.cyan, modifier = Modifier.size(15.dp))
-												Spacer(Modifier.width(4.dp))
-												Text(model.sizeLabel, color = NemuriTheme.colors.cyan)
-											}
-										}
-									}
-									if (isDownloadingThis) {
-										val frac = if (dl.totalBytes > 0L) (dl.downloadedBytes.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-										LinearProgressIndicator(
-											progress = { frac },
-											color = NemuriTheme.colors.mergePurple,
-											trackColor = NemuriTheme.colors.border,
-											modifier = Modifier.fillMaxWidth(),
-										)
-									}
-								}
-							}
-						}
-					}
-
-					Row(
-						modifier = Modifier.fillMaxWidth(),
-						horizontalArrangement = Arrangement.SpaceBetween,
-						verticalAlignment = Alignment.CenterVertically,
-					) {
-						Text(
-							text = "WebP cache: ${String.format(java.util.Locale.US, "%.1f MB / 250.0 MB", uiState.neuralCacheBytes / (1024f * 1024f))}",
-							style = MaterialTheme.typography.labelSmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-						TextButton(
-							onClick = viewModel::clearNeuralCache,
-							enabled = uiState.neuralCacheBytes > 0L,
-						) {
-							Text(
-								text = "Clear Upscale Cache",
-								color = if (uiState.neuralCacheBytes > 0L) NemuriTheme.colors.cyan else NemuriTheme.colors.textDim,
-							)
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-@Composable
-private fun ReaderCompactChoiceRow(
-	label: String,
-	selected: Boolean,
-	onClick: () -> Unit,
-) {
-	val choiceShape = NemuriTheme.shape(10.dp)
-	Surface(
-		color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-		shape = choiceShape,
-		border = BorderStroke(
-			1.dp,
-			if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-		),
-		modifier = Modifier
-			.fillMaxWidth()
-			.clip(choiceShape)
-			.clickable(onClick = onClick),
-	) {
-		Row(
-			modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-			verticalAlignment = Alignment.CenterVertically,
-			horizontalArrangement = Arrangement.SpaceBetween,
-		) {
-			Text(
-				text = label,
-				style = MaterialTheme.typography.bodySmall,
-				fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-				color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textPrimary,
-				modifier = Modifier.weight(1f),
-			)
-			if (selected) {
-				Icon(
-					imageVector = Icons.Default.Check,
-					contentDescription = null,
-					tint = NemuriTheme.colors.cyan,
-					modifier = Modifier.size(16.dp),
-				)
-			}
-		}
-	}
-}
-
-@Composable
-private fun ReaderInlineSwitchRow(
-	title: String,
-	subtitle: String,
-	checked: Boolean,
-	enabled: Boolean = true,
-	onCheckedChange: (Boolean) -> Unit,
-) {
-	Row(
-		modifier = Modifier.fillMaxWidth(),
-		horizontalArrangement = Arrangement.SpaceBetween,
-		verticalAlignment = Alignment.CenterVertically,
-	) {
-		Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-			Text(
-				text = title,
-				style = MaterialTheme.typography.bodyMedium,
-				color = if (enabled) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textDim,
-			)
-			Text(
-				text = subtitle,
-				style = MaterialTheme.typography.labelSmall,
-				color = NemuriTheme.colors.textMuted,
-			)
-		}
-		Switch(
-			checked = checked,
-			onCheckedChange = onCheckedChange,
-			enabled = enabled,
-			colors = SwitchDefaults.colors(
-				checkedThumbColor = NemuriTheme.colors.onCyan,
-				checkedTrackColor = NemuriTheme.colors.cyan,
-			),
-		)
-	}
-}
-
-@Composable
-private fun ReaderModeDiagramCanvas(
-	mode: ReaderMode,
-	selected: Boolean,
-	modifier: Modifier = Modifier,
-) {
-	val primary = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary
-	val frame = if (selected) NemuriTheme.colors.cyan.copy(alpha = 0.55f) else NemuriTheme.colors.border
-	Canvas(modifier = modifier) {
-		val stroke = Stroke(width = 1.4.dp.toPx())
-		val arrowStroke = 1.8.dp.toPx()
-		when (mode) {
-			ReaderMode.STANDARD, ReaderMode.REVERSED -> {
-				val pageW = size.width * 0.42f
-				val pageH = size.height * 0.84f
-				val top = (size.height - pageH) * 0.5f
-				drawRoundRect(
-					color = frame,
-					topLeft = Offset(size.width * 0.06f, top),
-					size = ComposeSize(pageW, pageH),
-					cornerRadius = CornerRadius(3.dp.toPx()),
-					style = stroke,
-				)
-				drawRoundRect(
-					color = frame,
-					topLeft = Offset(size.width * 0.52f, top),
-					size = ComposeSize(pageW, pageH),
-					cornerRadius = CornerRadius(3.dp.toPx()),
-					style = stroke,
-				)
-				val cy = size.height * 0.5f
-				val startX = if (mode == ReaderMode.STANDARD) size.width * 0.24f else size.width * 0.76f
-				val endX = if (mode == ReaderMode.STANDARD) size.width * 0.76f else size.width * 0.24f
-				drawLine(primary, Offset(startX, cy), Offset(endX, cy), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-				val dir = if (mode == ReaderMode.STANDARD) -1f else 1f
-				val head = 4.dp.toPx()
-				drawLine(primary, Offset(endX, cy), Offset(endX + dir * head, cy - head * 0.8f), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-				drawLine(primary, Offset(endX, cy), Offset(endX + dir * head, cy + head * 0.8f), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-			}
-			ReaderMode.VERTICAL -> {
-				val w = size.width * 0.62f
-				val left = (size.width - w) * 0.5f
-				val h = size.height * 0.40f
-				drawRoundRect(frame, Offset(left, size.height * 0.06f), ComposeSize(w, h), CornerRadius(3.dp.toPx()), stroke)
-				drawRoundRect(frame, Offset(left, size.height * 0.54f), ComposeSize(w, h), CornerRadius(3.dp.toPx()), stroke)
-				val cx = size.width * 0.5f
-				val startY = size.height * 0.24f
-				val endY = size.height * 0.76f
-				drawLine(primary, Offset(cx, startY), Offset(cx, endY), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-				val head = 3.8.dp.toPx()
-				drawLine(primary, Offset(cx, endY), Offset(cx - head, endY - head), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-				drawLine(primary, Offset(cx, endY), Offset(cx + head, endY - head), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-			}
-			ReaderMode.WEBTOON -> {
-				val w = size.width * 0.62f
-				val left = (size.width - w) * 0.5f
-				drawRoundRect(
-					color = frame,
-					topLeft = Offset(left, size.height * 0.06f),
-					size = ComposeSize(w, size.height * 0.88f),
-					cornerRadius = CornerRadius(3.dp.toPx()),
-					style = stroke,
-				)
-				drawLine(frame, Offset(left, size.height * 0.36f), Offset(left + w, size.height * 0.36f), strokeWidth = 1.dp.toPx())
-				drawLine(frame, Offset(left, size.height * 0.66f), Offset(left + w, size.height * 0.66f), strokeWidth = 1.dp.toPx())
-				val cx = size.width * 0.5f
-				val startY = size.height * 0.22f
-				val endY = size.height * 0.80f
-				drawLine(primary, Offset(cx, startY), Offset(cx, endY), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-				val head = 3.8.dp.toPx()
-				drawLine(primary, Offset(cx, endY), Offset(cx - head, endY - head), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-				drawLine(primary, Offset(cx, endY), Offset(cx + head, endY - head), strokeWidth = arrowStroke, cap = StrokeCap.Round)
-			}
-		}
-	}
-}
-
-@Composable
-private fun TapZoneDiagramCanvas(
-	mode: ReaderTapZoneMode,
-	selected: Boolean,
-	modifier: Modifier = Modifier,
-) {
-	val prevCol = NemuriTheme.colors.amber.copy(alpha = if (selected) 0.48f else 0.28f)
-	val nextCol = NemuriTheme.colors.cyan.copy(alpha = if (selected) 0.52f else 0.30f)
-	val hudCol = NemuriTheme.colors.textMuted.copy(alpha = 0.22f)
-	val borderCol = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border
-	Canvas(modifier = modifier) {
-		val w = size.width
-		val h = size.height
-		when (mode) {
-			ReaderTapZoneMode.DEFAULT -> {
-				drawRect(prevCol, Offset(0f, 0f), ComposeSize(w * 0.33f, h))
-				drawRect(hudCol, Offset(w * 0.33f, 0f), ComposeSize(w * 0.34f, h))
-				drawRect(nextCol, Offset(w * 0.67f, 0f), ComposeSize(w * 0.33f, h))
-			}
-			ReaderTapZoneMode.L_SHAPED -> {
-				val prevPath = Path().apply {
-					moveTo(0f, 0f)
-					lineTo(w, 0f)
-					lineTo(w, h * 0.25f)
-					lineTo(w * 0.33f, h * 0.25f)
-					lineTo(w * 0.33f, h * 0.75f)
-					lineTo(0f, h * 0.75f)
-					close()
-				}
-				drawPath(prevPath, prevCol)
-				drawRect(hudCol, Offset(w * 0.33f, h * 0.25f), ComposeSize(w * 0.34f, h * 0.50f))
-				val nextPath = Path().apply {
-					moveTo(w * 0.67f, h * 0.25f)
-					lineTo(w, h * 0.25f)
-					lineTo(w, h)
-					lineTo(0f, h)
-					lineTo(0f, h * 0.75f)
-					lineTo(w * 0.67f, h * 0.75f)
-					close()
-				}
-				drawPath(nextPath, nextCol)
-			}
-			ReaderTapZoneMode.KINDLE -> {
-				drawRect(hudCol, Offset(0f, 0f), ComposeSize(w, h * 0.20f))
-				drawRect(prevCol, Offset(0f, h * 0.20f), ComposeSize(w * 0.26f, h * 0.80f))
-				drawRect(nextCol, Offset(w * 0.26f, h * 0.20f), ComposeSize(w * 0.74f, h * 0.80f))
-			}
-			ReaderTapZoneMode.EDGE_ONLY -> {
-				drawRect(prevCol, Offset(0f, 0f), ComposeSize(w * 0.18f, h))
-				drawRect(hudCol, Offset(w * 0.18f, 0f), ComposeSize(w * 0.64f, h))
-				drawRect(nextCol, Offset(w * 0.82f, 0f), ComposeSize(w * 0.18f, h))
-			}
-		}
-		drawRoundRect(
-			color = borderCol,
-			topLeft = Offset.Zero,
-			size = size,
-			cornerRadius = CornerRadius(4.dp.toPx()),
-			style = Stroke(width = 1.2.dp.toPx()),
-		)
-	}
-}
-
-@Composable
-private fun ScrubberEdgeDiagramCanvas(
-	edge: ReaderScrubberEdge,
-	selected: Boolean,
-	modifier: Modifier = Modifier,
-) {
-	val accent = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary
-	val frame = if (selected) NemuriTheme.colors.cyan.copy(alpha = 0.45f) else NemuriTheme.colors.border
-	Canvas(modifier = modifier) {
-		drawRoundRect(
-			color = frame,
-			topLeft = Offset.Zero,
-			size = size,
-			cornerRadius = CornerRadius(4.dp.toPx()),
-			style = Stroke(width = 1.2.dp.toPx()),
-		)
-		val pad = 4.dp.toPx()
-		val thick = 3.2.dp.toPx()
-		when (edge) {
-			ReaderScrubberEdge.RIGHT -> drawLine(
-				color = accent,
-				start = Offset(size.width - pad, pad * 1.4f),
-				end = Offset(size.width - pad, size.height - pad * 1.4f),
-				strokeWidth = thick,
-				cap = StrokeCap.Round,
-			)
-			ReaderScrubberEdge.LEFT -> drawLine(
-				color = accent,
-				start = Offset(pad, pad * 1.4f),
-				end = Offset(pad, size.height - pad * 1.4f),
-				strokeWidth = thick,
-				cap = StrokeCap.Round,
-			)
-			ReaderScrubberEdge.BOTTOM -> drawLine(
-				color = accent,
-				start = Offset(pad * 1.4f, size.height - pad),
-				end = Offset(size.width - pad * 1.4f, size.height - pad),
-				strokeWidth = thick,
-				cap = StrokeCap.Round,
-			)
-			ReaderScrubberEdge.TOP -> drawLine(
-				color = accent,
-				start = Offset(pad * 1.4f, pad),
-				end = Offset(size.width - pad * 1.4f, pad),
-				strokeWidth = thick,
-				cap = StrokeCap.Round,
-			)
-		}
-	}
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReaderChallengeScreen(
@@ -5464,8 +4413,10 @@ private fun openMigrateFromReader(context: Context, mangaId: Long) {
 
 private data class AppliedShaderState(
 	val shaderKey: Pair<ReaderShaderConfig, Float>?,
+	val antiMoireDownscaleRatio: Float = 1f,
 	val colorFilter: ReaderColorFilter = ReaderColorFilter.EMPTY,
 	val quantizedWarmth: Int = 0,
+	val isAmoledNightMode: Boolean = false,
 )
 
 private class SsivHolderState(
@@ -5480,6 +4431,7 @@ private fun ssivState(ssiv: SubsamplingScaleImageView): SsivHolderState =
 private fun buildEffectiveColorFilter(
 	colorFilter: ReaderColorFilter,
 	warmth: Float,
+	isAmoledNightMode: Boolean = false,
 ): ColorMatrixColorFilter? {
 	val w = warmth.coerceIn(0f, 1f)
 	val effectiveWarmth = when {
@@ -5491,7 +4443,8 @@ private fun buildEffectiveColorFilter(
 		!colorFilter.isInverted &&
 		colorFilter.brightness == 0f &&
 		colorFilter.contrast == 0f &&
-		effectiveWarmth <= 0f
+		effectiveWarmth <= 0f &&
+		!isAmoledNightMode
 	) {
 		return null
 	}
@@ -5543,6 +4496,19 @@ private fun buildEffectiveColorFilter(
 			),
 		)
 	}
+	if (isAmoledNightMode && !colorFilter.isInverted) {
+		// Crushes muddy grey ink toward true OLED #000000 while softening bright paper highlights.
+		cm.postConcat(
+			ColorMatrix(
+				floatArrayOf(
+					0.94f, 0f, 0f, 0f, -8f,
+					0f, 0.94f, 0f, 0f, -8f,
+					0f, 0f, 0.94f, 0f, -8f,
+					0f, 0f, 0f, 1f, 0f,
+				),
+			),
+		)
+	}
 	return ColorMatrixColorFilter(cm)
 }
 
@@ -5551,6 +4517,7 @@ private fun applyShaderToSsiv(
 	config: ReaderShaderConfig,
 	colorFilter: ReaderColorFilter = ReaderColorFilter.EMPTY,
 	colorWarmth: Float = 0f,
+	isAmoledNightMode: Boolean = false,
 ) {
 	val pm = ssiv.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
 	val isPowerSave = pm?.isPowerSaveMode == true
@@ -5559,6 +4526,16 @@ private fun applyShaderToSsiv(
 	} else {
 		UpscaleEffect.MIN_SCALE
 	}
+	val rawDownscaleRatio = if (ssiv.sWidth > 0 && ssiv.width > 0) {
+		(ssiv.sWidth.toFloat() / ssiv.width.toFloat()).coerceAtLeast(1f)
+	} else {
+		1f
+	}
+	val effectiveAntiMoire = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && rawDownscaleRatio > 1.15f && !isPowerSave) {
+		((rawDownscaleRatio * 10f).roundToInt() / 10f)
+	} else {
+		1f
+	}
 	val quantizedWarmth = (colorWarmth.coerceIn(0f, 1f) * 100f).roundToInt()
 	val desired = AppliedShaderState(
 		shaderKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && config.isActive && !isPowerSave) {
@@ -5566,18 +4543,22 @@ private fun applyShaderToSsiv(
 		} else {
 			null
 		},
+		antiMoireDownscaleRatio = effectiveAntiMoire,
 		colorFilter = colorFilter,
 		quantizedWarmth = quantizedWarmth,
+		isAmoledNightMode = isAmoledNightMode,
 	)
 	val holder = ssivState(ssiv)
 	if (holder.shaderState == desired) return
 	holder.shaderState = desired
 
-	val matrixFilter = buildEffectiveColorFilter(colorFilter, quantizedWarmth / 100f)
+	val matrixFilter = buildEffectiveColorFilter(colorFilter, quantizedWarmth / 100f, isAmoledNightMode)
 	if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
 		val cfEffect = matrixFilter?.let { RenderEffect.createColorFilterEffect(it) }
-		val upscaleEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && desired.shaderKey != null) {
-			UpscaleEffect.create(fitScale, config)
+		val upscaleEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+			(desired.shaderKey != null || effectiveAntiMoire > 1.15f)
+		) {
+			UpscaleEffect.create(fitScale, config, antiMoireDownscaleRatio = effectiveAntiMoire)
 		} else {
 			null
 		}
@@ -5630,8 +4611,26 @@ private fun ShaderSplitPreviewDialog(
 		}.getOrNull()
 	}
 
+	DisposableEffect(Unit) {
+		onDispose {
+			val o = origBitmap
+			val e = enhBitmap
+			origBitmap = null
+			enhBitmap = null
+			if (e != null && e !== o && !e.isRecycled) e.recycle()
+			if (o != null && !o.isRecycled) o.recycle()
+		}
+	}
+
 	LaunchedEffect(page.id, neuralRevision, isNeuralActive) {
 		loadFailed = false
+		val prevO = origBitmap
+		val prevE = enhBitmap
+		origBitmap = null
+		enhBitmap = null
+		if (prevE != null && prevE !== prevO && !prevE.isRecycled) prevE.recycle()
+		if (prevO != null && !prevO.isRecycled) prevO.recycle()
+
 		val origUri = withContext(Dispatchers.IO) { loadOriginalPage(page).getOrNull()?.first }
 		val loadedOrig = origUri?.let { decodeUriBitmap(it) }
 		origBitmap = loadedOrig
@@ -5739,6 +4738,7 @@ private fun ShaderSplitPreviewDialog(
 									}
 								},
 								update = { iv -> iv.setImageBitmap(leftBmp) },
+								onRelease = { it.setImageBitmap(null) },
 								modifier = Modifier
 									.fillMaxSize()
 									.clip(leftShape),
@@ -5762,6 +4762,12 @@ private fun ShaderSplitPreviewDialog(
 										}
 									}
 								},
+								onRelease = {
+									it.setImageBitmap(null)
+									if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+										it.setRenderEffect(null)
+									}
+								},
 								modifier = Modifier
 									.fillMaxSize()
 									.clip(rightShape),
@@ -5776,9 +4782,10 @@ private fun ShaderSplitPreviewDialog(
 									.fillMaxHeight()
 									.background(NemuriTheme.colors.cyan),
 							)
+							val badgeLabelShape = NemuriTheme.shape(6.dp)
 							Surface(
 								color = Color.Black.copy(alpha = 0.65f),
-								shape = RoundedCornerShape(6.dp),
+								shape = badgeLabelShape,
 								modifier = Modifier
 									.align(Alignment.TopStart)
 									.padding(10.dp),
@@ -5792,7 +4799,7 @@ private fun ShaderSplitPreviewDialog(
 							}
 							Surface(
 								color = NemuriTheme.colors.dock.copy(alpha = 0.85f),
-								shape = RoundedCornerShape(6.dp),
+								shape = badgeLabelShape,
 								modifier = Modifier
 									.align(Alignment.TopEnd)
 									.padding(10.dp),

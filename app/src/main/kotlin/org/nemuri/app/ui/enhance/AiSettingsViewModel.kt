@@ -40,6 +40,7 @@ data class LocalModelUiItem(
 	val isSelected: Boolean,
 	val sizeMb: Long,
 	val isRecommended: Boolean = false,
+	val hardwareBadge: String = "[NPU / GPU]",
 )
 
 @Immutable
@@ -51,7 +52,8 @@ data class AiSettingsUiState(
 	val isDownloadingNano: Boolean = false,
 	val nanoDownloadedMb: Long = 0L,
 	val isLocalRuntimeSupported: Boolean = false,
-	val localAccelerator: LocalLlmAccelerator = LocalLlmAccelerator.GPU,
+	val localAccelerator: LocalLlmAccelerator = LocalLlmAccelerator.AUTO,
+	val localDelegateStatus: String = "",
 	val selectedLocalModelId: String = "",
 	val localCatalog: List<LocalModelUiItem> = emptyList(),
 	val localDownloadState: LocalModelDownloadState = LocalModelDownloadState(),
@@ -62,6 +64,7 @@ data class AiSettingsUiState(
 	val hasOpenAiKey: Boolean = false,
 	val geminiModel: String = "gemini-2.5-flash",
 	val hasGeminiKey: Boolean = false,
+	val hasHuggingFaceToken: Boolean = false,
 	val showRecapCard: Boolean = true,
 	val includeNovelExcerpt: Boolean = true,
 	val recapDepth: RecapDepth = RecapDepth.DETAILED,
@@ -77,6 +80,7 @@ private data class AiDynamicState(
 	val nanoDownloadedMb: Long = 0L,
 	val hasOpenAiKey: Boolean = false,
 	val hasGeminiKey: Boolean = false,
+	val hasHuggingFaceToken: Boolean = false,
 	val isTestingConnection: Boolean = false,
 	val testResult: AiConnectionTestResult? = null,
 )
@@ -96,11 +100,12 @@ class AiSettingsViewModel @Inject constructor(
 		AiDynamicState(
 			hasOpenAiKey = secretStore.hasOpenAiApiKey(),
 			hasGeminiKey = secretStore.hasGeminiApiKey(),
+			hasHuggingFaceToken = secretStore.hasHuggingFaceToken(),
 		),
 	)
 
 	init {
-		refreshNanoStatus()
+		refreshNanoStatus(forceRefresh = false)
 	}
 
 	val uiState: StateFlow<AiSettingsUiState> = combine(
@@ -124,8 +129,11 @@ class AiSettingsViewModel @Inject constructor(
 				isSelected = selectedLocalId == entry.id,
 				sizeMb = mb,
 				isRecommended = entry.isRecommended,
+				hardwareBadge = entry.hardwareBadge,
 			)
 		}
+		val currentAccel = LocalLlmAccelerator.fromKey(settings.localLlmComputeDelegate)
+		val localClient = localLlmClientProvider.get()
 		AiSettingsUiState(
 			aiMode = AiMode.fromKey(settings.aiMode),
 			nanoAvailability = dyn.nanoAvailability,
@@ -133,8 +141,9 @@ class AiSettingsViewModel @Inject constructor(
 			isCheckingNano = dyn.isCheckingNano,
 			isDownloadingNano = dyn.isDownloadingNano,
 			nanoDownloadedMb = dyn.nanoDownloadedMb,
-			isLocalRuntimeSupported = localLlmClientProvider.get().isRuntimeSupported,
-			localAccelerator = LocalLlmAccelerator.fromKey(settings.aiLocalAccelerator),
+			isLocalRuntimeSupported = localClient.isRuntimeSupported,
+			localAccelerator = currentAccel,
+			localDelegateStatus = localClient.computeDelegateStatusLabel(currentAccel),
 			selectedLocalModelId = selectedLocalId,
 			localCatalog = catalogItems,
 			localDownloadState = localDl,
@@ -145,6 +154,7 @@ class AiSettingsViewModel @Inject constructor(
 			hasOpenAiKey = dyn.hasOpenAiKey,
 			geminiModel = settings.aiGeminiModel,
 			hasGeminiKey = dyn.hasGeminiKey,
+			hasHuggingFaceToken = dyn.hasHuggingFaceToken,
 			showRecapCard = settings.isAiShowRecapCard,
 			includeNovelExcerpt = settings.isAiIncludeNovelExcerpt,
 			recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
@@ -158,12 +168,14 @@ class AiSettingsViewModel @Inject constructor(
 	)
 
 	fun setLocalAccelerator(accel: LocalLlmAccelerator) {
-		settings.aiLocalAccelerator = accel.key
+		settings.localLlmComputeDelegate = accel.key
+		localLlmClientProvider.get().refreshDelegateStatus()
 		dynamicState.update { it.copy(testResult = null) }
 	}
 
 	fun selectLocalModel(modelId: String) {
 		settings.aiLocalModelId = modelId
+		localLlmClientProvider.get().refreshDelegateStatus()
 		dynamicState.update { it.copy(testResult = null) }
 	}
 
@@ -189,8 +201,9 @@ class AiSettingsViewModel @Inject constructor(
 
 	fun importLocalModelUri(uri: Uri) {
 		viewModelScope.launch(Dispatchers.IO) {
-			toastManager.show("Importing local .litertlm model…")
+			toastManager.show("Importing local model (.litertlm / .task / .gguf)…")
 			localModelManager.importModelFromUri(uri).onSuccess {
+				localLlmClientProvider.get().refreshDelegateStatus()
 				toastManager.show("Custom model imported and selected")
 			}.onFailure { err ->
 				toastManager.show(err.localizedMessage ?: "Failed to import model file")
@@ -219,10 +232,10 @@ class AiSettingsViewModel @Inject constructor(
 		dynamicState.update { it.copy(testResult = null) }
 	}
 
-	fun refreshNanoStatus() {
+	fun refreshNanoStatus(forceRefresh: Boolean = true) {
 		viewModelScope.launch(Dispatchers.IO) {
 			dynamicState.update { it.copy(isCheckingNano = true) }
-			val diag = aiRouterProvider.get().checkNanoDiagnostics()
+			val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = forceRefresh)
 			dynamicState.update {
 				it.copy(
 					nanoAvailability = diag.availability,
@@ -297,6 +310,21 @@ class AiSettingsViewModel @Inject constructor(
 		secretStore.setGeminiApiKey("")
 		dynamicState.update { it.copy(hasGeminiKey = false, testResult = null) }
 		toastManager.show("Gemini API key cleared from Keystore")
+	}
+
+	fun setHuggingFaceToken(token: String) {
+		secretStore.setHuggingFaceToken(token)
+		val saved = secretStore.hasHuggingFaceToken()
+		dynamicState.update { it.copy(hasHuggingFaceToken = saved) }
+		toastManager.show(
+			if (saved) "HuggingFace token saved (encrypted)" else "HuggingFace token cleared",
+		)
+	}
+
+	fun clearHuggingFaceToken() {
+		secretStore.setHuggingFaceToken("")
+		dynamicState.update { it.copy(hasHuggingFaceToken = false) }
+		toastManager.show("HuggingFace token cleared from Keystore")
 	}
 
 	fun setShowRecapCard(enabled: Boolean) {

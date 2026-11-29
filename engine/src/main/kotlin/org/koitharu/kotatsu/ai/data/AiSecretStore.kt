@@ -44,6 +44,15 @@ class AiSecretStore @Inject constructor(
 	fun hasOpenAiApiKey(): Boolean = prefs.contains(KEY_OPENAI_API_KEY) && getOpenAiApiKey().isNotBlank()
 
 	@Synchronized
+	fun getHuggingFaceToken(): String = readSecret(KEY_HF_TOKEN)
+
+	@Synchronized
+	fun setHuggingFaceToken(token: String) = writeSecret(KEY_HF_TOKEN, token)
+
+	@Synchronized
+	fun hasHuggingFaceToken(): Boolean = prefs.contains(KEY_HF_TOKEN) && getHuggingFaceToken().isNotBlank()
+
+	@Synchronized
 	fun clearAll() {
 		prefs.edit { clear() }
 	}
@@ -113,5 +122,6 @@ class AiSecretStore @Inject constructor(
 		const val GCM_TAG_BITS = 128
 		const val KEY_GEMINI_API_KEY = "gemini_api_key_enc"
 		const val KEY_OPENAI_API_KEY = "openai_api_key_enc"
+		const val KEY_HF_TOKEN = "hf_token_enc"
 	}
 }

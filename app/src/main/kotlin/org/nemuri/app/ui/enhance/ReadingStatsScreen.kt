@@ -228,7 +228,7 @@ fun ReadingStatsScreen(
 								modifier = Modifier.fillMaxWidth(),
 								horizontalArrangement = Arrangement.spacedBy(10.dp),
 							) {
-								StatsKpiCard("Current Streak", "${stats.currentStreak}d", NemuriTheme.colors.mergePurple, Modifier.weight(1f))
+								StatsKpiCard("Current Streak", "${stats.currentStreak}d", MaterialTheme.colorScheme.primary, Modifier.weight(1f))
 								StatsKpiCard("Longest Streak", "${stats.longestStreak}d", NemuriTheme.colors.amber, Modifier.weight(1f))
 								StatsKpiCard("Active Days", "${stats.activeDays}", NemuriTheme.colors.textSecondary, Modifier.weight(1f))
 							}

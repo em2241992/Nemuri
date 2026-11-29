@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.ai.domain
 import kotlinx.coroutines.CancellationException
 import org.koitharu.kotatsu.ai.data.AiSecretStore
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.nemuri.app.core.ai.AiPromptVault
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,29 +38,30 @@ class NemuriAiRouter @Inject constructor(
 	suspend fun resolveActiveEngineDisplayLabel(): String = when (currentMode()) {
 		AiMode.OFF -> "Off"
 		AiMode.GEMINI_NANO -> {
-			val diag = safeCheckNanoDiagnostics()
-			if (diag.availability == NanoAvailability.AVAILABLE) {
-				if (diag.supportsOpenPrompt) "Gemini Nano (On-Device)" else "Gemini Nano Summarizer"
-			} else {
-				"Gemini Nano (${diag.availability.name.lowercase().replaceFirstChar { it.uppercase() }})"
+			val diag = safeCheckNanoDiagnostics(forceRefresh = false)
+			when (diag.availability) {
+				NanoAvailability.AVAILABLE -> "🟢 Connected & Ready • Gemini Nano (On-Device AICore)"
+				NanoAvailability.DOWNLOADABLE, NanoAvailability.DOWNLOADING -> "🟡 Gemini Nano (Tap to Initialize)"
+				NanoAvailability.AICORE_INSTALLED_RESTRICTED -> "🟠 Gemini Nano (AICore Restricted)"
+				NanoAvailability.UNAVAILABLE -> "Gemini Nano (Unavailable)"
 			}
 		}
 		AiMode.LOCAL_MODEL -> localLlmClient.activeModelLabel()
 		AiMode.REMOTE_OPENAI -> remoteEngineLabel()
 		AiMode.GEMINI_API -> "Gemini (${settings.aiGeminiModel})"
 		AiMode.AUTO -> {
-			val diag = safeCheckNanoDiagnostics()
+			val diag = safeCheckNanoDiagnostics(forceRefresh = false)
 			when {
-				diag.availability == NanoAvailability.AVAILABLE && diag.supportsOpenPrompt ->
-					"Gemini Nano (On-Device)"
-				diag.availability == NanoAvailability.AVAILABLE && diag.supportsSummarization ->
-					"Gemini Nano Summarizer"
+				diag.availability == NanoAvailability.AVAILABLE ->
+					"🟢 Connected & Ready • Gemini Nano (On-Device AICore)"
+				localLlmClient.hasReadyModel() ->
+					localLlmClient.activeModelLabel()
 				secretStore.hasGeminiApiKey() ->
 					"Gemini (${settings.aiGeminiModel})"
 				hasRemoteConfigured() ->
 					remoteEngineLabel()
-				localLlmClient.hasReadyModel() ->
-					localLlmClient.activeModelLabel()
+				diag.availability == NanoAvailability.AICORE_INSTALLED_RESTRICTED ->
+					"🟠 AICore Locked • Auto-routing ready"
 				else -> "Auto (Reading Trail)"
 			}
 		}
@@ -67,7 +69,8 @@ class NemuriAiRouter @Inject constructor(
 
 	suspend fun checkNanoAvailability(): NanoAvailability = safeCheckNanoAvailability()
 
-	suspend fun checkNanoDiagnostics(): NanoDiagnostics = safeCheckNanoDiagnostics()
+	suspend fun checkNanoDiagnostics(forceRefresh: Boolean = false): NanoDiagnostics =
+		safeCheckNanoDiagnostics(forceRefresh = forceRefresh)
 
 	suspend fun downloadNanoModel(onProgress: (Long) -> Unit = {}): Result<Unit> =
 		safeDownloadNanoModel(onProgress)
@@ -180,7 +183,6 @@ class NemuriAiRouter @Inject constructor(
 				systemPrompt = systemPrompt,
 				userPrompt = userPrompt,
 				maxTokens = maxTokens,
-				preferGpuOverride = true,
 			)
 			if (localRes.isSuccess) {
 				val (text, label) = localRes.getOrThrow()
@@ -234,43 +236,12 @@ class NemuriAiRouter @Inject constructor(
 	): Result<AiGenerationResult> {
 		var lastError: Throwable? = initialError
 
-		// 2. Configured Gemini Cloud REST API key (encrypted)
-		if (secretStore.hasGeminiApiKey()) {
-			val geminiRes = remoteAiClient.generateGeminiRest(systemPrompt, userPrompt, maxTokens)
-			if (geminiRes.isSuccess) {
-				return Result.success(
-					AiGenerationResult(
-						text = geminiRes.getOrThrow(),
-						engineUsed = "Gemini (${settings.aiGeminiModel})",
-						isAiGenerated = true,
-					),
-				)
-			}
-			lastError = geminiRes.exceptionOrNull()
-		}
-
-		// 3. Configured Ollama / OpenAI-compatible endpoint (only when explicitly enabled/configured)
-		if (hasRemoteConfigured()) {
-			val remoteRes = remoteAiClient.generateOpenAiCompatible(systemPrompt, userPrompt, maxTokens)
-			if (remoteRes.isSuccess) {
-				return Result.success(
-					AiGenerationResult(
-						text = remoteRes.getOrThrow(),
-						engineUsed = remoteEngineLabel(),
-						isAiGenerated = true,
-					),
-				)
-			}
-			lastError = remoteRes.exceptionOrNull()
-		}
-
-		// 4. Downloaded On-Device Local LLM fallback (LiteRT-LM GPU -> CPU)
+		// 2. Downloaded On-Device Local LLM (LiteRT NPU/GPU/CPU or GGUF GPU/CPU)
 		if (!skipLocal && localLlmClient.hasReadyModel()) {
 			val localRes = localLlmClient.generate(
 				systemPrompt = systemPrompt,
 				userPrompt = userPrompt,
 				maxTokens = maxTokens,
-				preferGpuOverride = true,
 			)
 			if (localRes.isSuccess) {
 				val (text, label) = localRes.getOrThrow()
@@ -285,7 +256,73 @@ class NemuriAiRouter @Inject constructor(
 			lastError = localRes.exceptionOrNull()
 		}
 
+		// 3. Configured Gemini Cloud REST API key (encrypted)
+		if (secretStore.hasGeminiApiKey()) {
+			val geminiRes = remoteAiClient.generateGeminiRest(systemPrompt, userPrompt, maxTokens)
+			if (geminiRes.isSuccess) {
+				return Result.success(
+					AiGenerationResult(
+						text = geminiRes.getOrThrow(),
+						engineUsed = "Gemini (${settings.aiGeminiModel})",
+						isAiGenerated = true,
+					),
+				)
+			}
+			lastError = geminiRes.exceptionOrNull()
+		}
+
+		// 4. Configured Ollama / OpenAI-compatible endpoint (only when explicitly enabled/configured)
+		if (hasRemoteConfigured()) {
+			val remoteRes = remoteAiClient.generateOpenAiCompatible(systemPrompt, userPrompt, maxTokens)
+			if (remoteRes.isSuccess) {
+				return Result.success(
+					AiGenerationResult(
+						text = remoteRes.getOrThrow(),
+						engineUsed = remoteEngineLabel(),
+						isAiGenerated = true,
+					),
+				)
+			}
+			lastError = remoteRes.exceptionOrNull()
+		}
+
 		return Result.failure(lastError ?: IllegalStateException("No active AI backend ready in Auto mode"))
+	}
+
+	suspend fun generateWithImage(
+		systemPrompt: String,
+		userPrompt: String,
+		jpegBase64: String,
+		maxTokens: Int = 420,
+	): Result<AiGenerationResult> = when (currentMode()) {
+		AiMode.OFF -> Result.failure(IllegalStateException("AI features are turned off"))
+		AiMode.GEMINI_API -> remoteAiClient.generateGeminiVisionRest(systemPrompt, userPrompt, jpegBase64, maxTokens)
+			.map { text -> AiGenerationResult(text = text, engineUsed = "Gemini Vision (${settings.aiGeminiModel})", isAiGenerated = true) }
+		AiMode.REMOTE_OPENAI -> remoteAiClient.generateOpenAiVision(systemPrompt, userPrompt, jpegBase64, maxTokens)
+			.map { text -> AiGenerationResult(text = text, engineUsed = "${remoteEngineLabel()} Vision", isAiGenerated = true) }
+		AiMode.AUTO -> {
+			var lastErr: Throwable? = null
+			if (secretStore.hasGeminiApiKey()) {
+				val res = remoteAiClient.generateGeminiVisionRest(systemPrompt, userPrompt, jpegBase64, maxTokens)
+				if (res.isSuccess) {
+					return Result.success(
+						AiGenerationResult(res.getOrThrow(), "Gemini Vision (${settings.aiGeminiModel})", true),
+					)
+				}
+				lastErr = res.exceptionOrNull()
+			}
+			if (hasRemoteConfigured()) {
+				val res = remoteAiClient.generateOpenAiVision(systemPrompt, userPrompt, jpegBase64, maxTokens)
+				if (res.isSuccess) {
+					return Result.success(
+						AiGenerationResult(res.getOrThrow(), "${remoteEngineLabel()} Vision", true),
+					)
+				}
+				lastErr = res.exceptionOrNull()
+			}
+			Result.failure(lastErr ?: IllegalStateException("No Vision-capable AI backend configured"))
+		}
+		else -> Result.failure(IllegalStateException("Selected AI mode is text-only; configure Gemini API or multimodal OpenAI/Ollama endpoint"))
 	}
 
 	suspend fun testActiveBackend(): AiConnectionTestResult {
@@ -299,25 +336,30 @@ class NemuriAiRouter @Inject constructor(
 			)
 		}
 		val start = System.currentTimeMillis()
-		val nanoDiag = if (mode == AiMode.AUTO || mode == AiMode.GEMINI_NANO) checkNanoDiagnostics() else null
-		val useSummarizerHealthCheck = nanoDiag != null &&
-			nanoDiag.availability == NanoAvailability.AVAILABLE &&
-			!nanoDiag.supportsOpenPrompt &&
-			nanoDiag.supportsSummarization
+		val nanoDiag = if (mode == AiMode.AUTO || mode == AiMode.GEMINI_NANO) {
+			checkNanoDiagnostics(forceRefresh = false)
+		} else {
+			null
+		}
 
-		val res = if (useSummarizerHealthCheck || mode == AiMode.GEMINI_NANO) {
-			summarizeRecap(
-				systemPrompt = "Respond strictly with the word OK.",
-				userPrompt = "Health check",
-				articleText = HEALTH_CHECK_ARTICLE,
-				maxTokens = 24,
-				recapDepth = RecapDepth.BRIEF,
+		if (mode == AiMode.GEMINI_NANO && nanoDiag != null && nanoDiag.availability != NanoAvailability.AVAILABLE) {
+			return AiConnectionTestResult(
+				ok = false,
+				engineName = nanoDiag.availability.label,
+				message = nanoDiag.detailMessage,
+				latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L),
 			)
+		}
+
+		val res = if (mode == AiMode.GEMINI_NANO || (mode == AiMode.AUTO && nanoDiag?.availability == NanoAvailability.AVAILABLE)) {
+			geminiNanoClient.ping().map { (text, engine) ->
+				AiGenerationResult(text = text, engineUsed = engine, isAiGenerated = true)
+			}
 		} else {
 			generate(
-				systemPrompt = "Respond strictly with the word OK.",
-				userPrompt = "Health check",
-				maxTokens = 16,
+				systemPrompt = AiPromptVault.HEALTH_CHECK_SYSTEM_PROMPT,
+				userPrompt = AiPromptVault.HEALTH_CHECK_PING,
+				maxTokens = AiPromptVault.HEALTH_CHECK_MAX_OUTPUT_TOKENS,
 			)
 		}
 		val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
@@ -356,8 +398,8 @@ class NemuriAiRouter @Inject constructor(
 		)
 	}
 
-	private suspend fun safeCheckNanoDiagnostics(): NanoDiagnostics = runCatching {
-		geminiNanoClient.checkDiagnostics()
+	private suspend fun safeCheckNanoDiagnostics(forceRefresh: Boolean = false): NanoDiagnostics = runCatching {
+		geminiNanoClient.checkDiagnostics(forceRefresh = forceRefresh)
 	}.getOrElse { err ->
 		if (err is CancellationException) throw err
 		NanoDiagnostics(
@@ -425,7 +467,5 @@ class NemuriAiRouter @Inject constructor(
 
 	private companion object {
 		const val DEFAULT_LOCAL_OLLAMA_URL = "http://127.0.0.1:11434/v1"
-		const val HEALTH_CHECK_ARTICLE =
-			"High above the sunken kingdom of Veridia, a young cartographer named Ren and his clockwork hawk chart the drifting sky islands left behind after the Great Sundering. Across the opening arc, Ren discovers an ancient brass astrolabe hidden inside the library of Port Halcyon, drawing the attention of the Iron Fleet and their ruthless commander, Lady Vaelen. Joined by Mira, an exiled swordswoman guarding a sealed relic, and Toren, a runaway alchemist, the small crew repairs a battered wind-skiff and crosses the Tempest Wall. By Chapter 42, the companions reach the Spire Harbor citadel, where an old guild master recognizes the astrolabe's star-map."
 	}
 }

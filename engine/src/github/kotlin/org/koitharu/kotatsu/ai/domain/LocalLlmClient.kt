@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import android.system.Os
+import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -53,13 +54,16 @@ class LocalLlmClient @Inject constructor(
 	private val _isModelLoadedInRam = MutableStateFlow(false)
 	val isModelLoadedInRam: StateFlow<Boolean> = _isModelLoadedInRam.asStateFlow()
 
+	private val _activeDelegateStatus = MutableStateFlow(computeDelegateStatusLabel())
+	val activeDelegateStatus: StateFlow<String> = _activeDelegateStatus.asStateFlow()
+
 	private val engineMutex = Mutex()
 	private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 	private var idleUnloadJob: Job? = null
 
 	private var loadedEngine: Engine? = null
 	private var loadedModelPath: String? = null
-	private var loadedBackendLabel: String = "CPU"
+	private var loadedBackendLabel: String = "NPU"
 	private var loadedRequestedAccel: LocalLlmAccelerator? = null
 
 	fun hasReadyModel(): Boolean {
@@ -76,12 +80,67 @@ class LocalLlmClient @Inject constructor(
 		val (entry, file) = modelManager.resolveActiveReadyModel()
 			?.takeIf { it.second.isFile }
 			?: return "Local LLM (Not downloaded)"
-		val accel = if (loadedEngine != null && loadedModelPath == file.absolutePath) {
+		val configured = LocalLlmAccelerator.fromKey(settings.aiLocalAccelerator)
+		val accel = if (loadedEngine != null && loadedModelPath == file.absolutePath && loadedRequestedAccel == configured) {
 			loadedBackendLabel
+		} else if (entry.isGguf || file.name.endsWith(".gguf", ignoreCase = true)) {
+			if (configured == LocalLlmAccelerator.CPU) "CPU" else "Adreno GPU"
 		} else {
-			LocalLlmAccelerator.fromKey(settings.aiLocalAccelerator).name
+			when (configured) {
+				LocalLlmAccelerator.AUTO -> "Auto NPU/GPU"
+				LocalLlmAccelerator.NPU -> "Hexagon NPU"
+				LocalLlmAccelerator.GPU -> "Adreno GPU"
+				LocalLlmAccelerator.CPU -> "CPU"
+			}
 		}
 		return "Local ${entry.title} ($accel)"
+	}
+
+	fun computeDelegateStatusLabel(
+		accel: LocalLlmAccelerator = LocalLlmAccelerator.fromKey(settings.aiLocalAccelerator),
+	): String {
+		val resolved = modelManager.resolveActiveReadyModel()
+		val entry = resolved?.first
+		val file = resolved?.second
+		val isGguf = entry?.isGguf == true || file?.name?.endsWith(".gguf", ignoreCase = true) == true
+		if (loadedEngine != null && file != null && loadedModelPath == file.absolutePath && loadedRequestedAccel == accel) {
+			val npuFallbackSuffix = if (accel == LocalLlmAccelerator.NPU) {
+				" (Fallback — NPU incompatible with model)"
+			} else {
+				""
+			}
+			return when {
+				isGguf && (accel == LocalLlmAccelerator.AUTO || accel == LocalLlmAccelerator.NPU) ->
+					"GGUF loaded -> Auto-bridged to Adreno GPU"
+				loadedBackendLabel.contains("Tensor", ignoreCase = true) ->
+					"Active Delegate: NPU (Google Tensor)"
+				loadedBackendLabel.contains("NPU", ignoreCase = true) ->
+					"Active Delegate: NPU (Hexagon HTP)"
+				loadedBackendLabel.contains("GPU", ignoreCase = true) ->
+					"Active Delegate: Adreno GPU (OpenCL / Vulkan)$npuFallbackSuffix"
+				else -> "Active Delegate: ARM CPU (XNNPACK)$npuFallbackSuffix"
+			}
+		}
+		if (isGguf) {
+			return when (accel) {
+				LocalLlmAccelerator.AUTO, LocalLlmAccelerator.NPU ->
+					"GGUF loaded -> Auto-bridged to Adreno GPU"
+				LocalLlmAccelerator.GPU -> "Active Delegate: Adreno GPU (OpenCL / Vulkan)"
+				LocalLlmAccelerator.CPU -> "Active Delegate: ARM CPU (XNNPACK)"
+			}
+		}
+		return when (accel) {
+			LocalLlmAccelerator.AUTO -> "Auto (NPU First): Hexagon NPU → Adreno GPU → CPU"
+			LocalLlmAccelerator.NPU -> "Active Delegate: NPU (Hexagon HTP)"
+			LocalLlmAccelerator.GPU -> "Active Delegate: Adreno GPU (OpenCL / Vulkan)"
+			LocalLlmAccelerator.CPU -> "Active Delegate: ARM CPU (XNNPACK)"
+		}
+	}
+
+	fun refreshDelegateStatus(): String {
+		val label = computeDelegateStatusLabel()
+		_activeDelegateStatus.value = label
+		return label
 	}
 
 	suspend fun generate(
@@ -187,7 +246,8 @@ class LocalLlmClient @Inject constructor(
 			throw IllegalStateException("Local .litertlm file not found on disk")
 		}
 		val configuredAccel = LocalLlmAccelerator.fromKey(settings.aiLocalAccelerator)
-		val effectiveAccel = if (preferGpuOverride && entry.requiredSocModel.isNullOrBlank()) {
+		val isGgufModel = entry.isGguf || modelFile.name.endsWith(".gguf", ignoreCase = true)
+		val effectiveAccel = if (preferGpuOverride && entry.requiredSocModel.isNullOrBlank() && configuredAccel == LocalLlmAccelerator.GPU) {
 			LocalLlmAccelerator.GPU
 		} else {
 			configuredAccel
@@ -206,70 +266,109 @@ class LocalLlmClient @Inject constructor(
 		val cacheDir = File(context.cacheDir, "litertlm_cache").apply { mkdirs() }
 		val nativeLibDir = context.applicationInfo.nativeLibraryDir.orEmpty()
 		if (nativeLibDir.isNotBlank()) {
-			runCatching {
-				Os.setenv(
-					"ADSP_LIBRARY_PATH",
-					"$nativeLibDir;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp",
-					true,
-				)
-			}
+			ensureNpuRuntimeEnvironment(nativeLibDir)
 		}
 		val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
-		val preferNpu = !preferGpuOverride &&
-			(effectiveAccel == LocalLlmAccelerator.NPU || !entry.requiredSocModel.isNullOrBlank())
+		val targetMaxTokens = resolveTargetMaxTokens(modelFile)
+		val preferNpu = !isGgufModel && (
+			effectiveAccel == LocalLlmAccelerator.AUTO ||
+				effectiveAccel == LocalLlmAccelerator.NPU ||
+				!entry.requiredSocModel.isNullOrBlank()
+			)
 		var firstBackendFailure: Throwable? = null
 
 		fun buildCpuEngine(): Pair<Engine, String> {
 			val cpuCfg = EngineConfig(
-				modelFile.absolutePath,
-				Backend.CPU(threads, null),
-				null,
-				null,
-				MAX_CONTEXT_TOKENS,
-				null,
-				cacheDir.absolutePath,
+				modelPath = modelFile.absolutePath,
+				backend = Backend.CPU(threadCount = threads),
+				maxNumTokens = targetMaxTokens,
+				cacheDir = cacheDir.absolutePath,
 			)
 			return try {
 				Engine(cpuCfg).apply { initialize() } to "CPU"
 			} catch (t: Throwable) {
-				throw mapFriendlyLiteRtError(firstBackendFailure ?: t)
+				Log.w(LOG_TAG, "CPU backend init failed for ${modelFile.name}: ${t.message}", t)
+				throw mapFriendlyLiteRtError(firstBackendFailure ?: t, isGgufModel)
 			}
 		}
 
 		fun tryGpuEngine(): Pair<Engine, String>? = runCatching {
 			val cfg = EngineConfig(
-				modelFile.absolutePath,
-				Backend.GPU(),
-				null,
-				null,
-				MAX_CONTEXT_TOKENS,
-				null,
-				cacheDir.absolutePath,
+				modelPath = modelFile.absolutePath,
+				backend = Backend.GPU(),
+				maxNumTokens = targetMaxTokens,
+				cacheDir = cacheDir.absolutePath,
 			)
 			Engine(cfg).apply { initialize() } to "GPU"
 		}.onFailure { err ->
+			Log.w(LOG_TAG, "GPU backend init failed for ${modelFile.name}: ${err.message}", err)
 			if (firstBackendFailure == null) firstBackendFailure = err
 		}.getOrNull()
 
+		fun initNpuWithTokenFallback(backend: Backend): Engine {
+			val autoTokenCfg = EngineConfig(
+				modelPath = modelFile.absolutePath,
+				backend = backend,
+				maxNumTokens = null,
+				cacheDir = cacheDir.absolutePath,
+			)
+			return try {
+				Engine(autoTokenCfg).apply { initialize() }
+			} catch (err: Throwable) {
+				if (needsExplicitMaxTokens(err)) {
+					Log.i(
+						LOG_TAG,
+						"Retrying NPU init for ${modelFile.name} with explicit maxNumTokens=$targetMaxTokens",
+					)
+					val explicitCfg = EngineConfig(
+						modelPath = modelFile.absolutePath,
+						backend = backend,
+						maxNumTokens = targetMaxTokens,
+						cacheDir = cacheDir.absolutePath,
+					)
+					Engine(explicitCfg).apply { initialize() }
+				} else {
+					throw err
+				}
+			}
+		}
+
 		fun tryNpuEngine(): Pair<Engine, String>? {
-			if (nativeLibDir.isBlank()) return null
+			if (isGoogleTensorDevice()) {
+				val tensorAttempt = runCatching {
+					initNpuWithTokenFallback(Backend.GOOGLE_TENSOR()) to "Tensor NPU"
+				}.onSuccess {
+					Log.i(LOG_TAG, "Initialized Google Tensor NPU engine for ${modelFile.name}")
+				}.onFailure { err ->
+					Log.w(LOG_TAG, "Tensor NPU backend init failed for ${modelFile.name}: ${err.message}", err)
+					if (firstBackendFailure == null) firstBackendFailure = err
+				}.getOrNull()
+				if (tensorAttempt != null) return tensorAttempt
+			}
+			if (nativeLibDir.isBlank()) {
+				Log.w(LOG_TAG, "nativeLibraryDir is blank; skipping Hexagon NPU backend for ${modelFile.name}")
+				return null
+			}
+			val hasDispatchSo = File(nativeLibDir, "libLiteRtDispatch_Qualcomm.so").exists()
+			val hasQnnHtpSo = File(nativeLibDir, "libQnnHtp.so").exists()
+			Log.i(
+				LOG_TAG,
+				"Probing Hexagon NPU for ${modelFile.name} (nativeLibDir=$nativeLibDir, hasDispatchSo=$hasDispatchSo, hasQnnHtpSo=$hasQnnHtpSo)",
+			)
 			return runCatching {
-				val cfg = EngineConfig(
-					modelFile.absolutePath,
-					Backend.NPU(nativeLibraryDir = nativeLibDir),
-					null,
-					null,
-					MAX_CONTEXT_TOKENS,
-					null,
-					cacheDir.absolutePath,
-				)
-				Engine(cfg).apply { initialize() } to "Hexagon NPU"
+				initNpuWithTokenFallback(Backend.NPU(nativeLibraryDir = nativeLibDir)) to "Hexagon NPU"
+			}.onSuccess {
+				Log.i(LOG_TAG, "Initialized Hexagon NPU engine for ${modelFile.name}")
 			}.onFailure { err ->
+				Log.w(LOG_TAG, "NPU backend init failed for ${modelFile.name}; falling back", err)
 				if (firstBackendFailure == null) firstBackendFailure = err
 			}.getOrNull()
 		}
 
 		val (engine, actualBackend) = when {
+			isGgufModel && (effectiveAccel == LocalLlmAccelerator.AUTO || effectiveAccel == LocalLlmAccelerator.NPU || effectiveAccel == LocalLlmAccelerator.GPU) ->
+				tryGpuEngine() ?: buildCpuEngine()
+			isGgufModel -> buildCpuEngine()
 			preferNpu -> tryNpuEngine() ?: tryGpuEngine() ?: buildCpuEngine()
 			effectiveAccel == LocalLlmAccelerator.GPU -> tryGpuEngine() ?: buildCpuEngine()
 			else -> buildCpuEngine()
@@ -280,10 +379,17 @@ class LocalLlmClient @Inject constructor(
 		loadedBackendLabel = actualBackend
 		loadedRequestedAccel = effectiveAccel
 		_isModelLoadedInRam.value = true
+		_activeDelegateStatus.value = computeDelegateStatusLabel(effectiveAccel)
 		return engine
 	}
 
-	private fun mapFriendlyLiteRtError(t: Throwable): Throwable {
+	private fun mapFriendlyLiteRtError(t: Throwable, isGguf: Boolean = false): Throwable {
+		if (isGguf) {
+			return IllegalStateException(
+				"This .gguf weight file cannot be parsed directly by LiteRT-LM in-process — switch to a [NPU / GPU] .litertlm model or serve GGUF via Cloud / LAN (Ollama)",
+				t,
+			)
+		}
 		var cur: Throwable? = t
 		var depth = 0
 		while (cur != null && depth < 6) {
@@ -292,7 +398,7 @@ class LocalLlmClient @Inject constructor(
 				msg.contains("NOT_FOUND", ignoreCase = true)
 			) {
 				return IllegalStateException(
-					"Incompatible .litertlm tensor format — use Gemma 4 E2B .litertlm on GPU or Auto (Gemini Nano)",
+					"Incompatible .litertlm tensor format — use Gemma 4 E2B or Gemma 3 1B .litertlm on Auto (NPU/GPU)",
 					t,
 				)
 			}
@@ -325,6 +431,64 @@ class LocalLlmClient @Inject constructor(
 		}
 	}
 
+	private fun ensureNpuRuntimeEnvironment(nativeLibDir: String) {
+		runCatching {
+			Os.setenv(
+				"ADSP_LIBRARY_PATH",
+				"$nativeLibDir;/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp",
+				true,
+			)
+		}.onFailure { err ->
+			Log.w(LOG_TAG, "Failed to set ADSP_LIBRARY_PATH: ${err.message}")
+		}
+		runCatching {
+			val curLd = Os.getenv("LD_LIBRARY_PATH").orEmpty()
+			val segments = curLd.split(':').filter { it.isNotBlank() }
+			if (nativeLibDir !in segments) {
+				Os.setenv(
+					"LD_LIBRARY_PATH",
+					if (curLd.isBlank()) nativeLibDir else "$nativeLibDir:$curLd",
+					true,
+				)
+			}
+		}.onFailure { err ->
+			Log.w(LOG_TAG, "Failed to update LD_LIBRARY_PATH: ${err.message}")
+		}
+	}
+
+	private fun resolveTargetMaxTokens(modelFile: File): Int {
+		val parsed = EKV_TOKEN_REGEX.find(modelFile.name)?.groupValues?.getOrNull(1)?.toIntOrNull()
+		return if (parsed != null && parsed in 256..32_768) parsed else MAX_CONTEXT_TOKENS
+	}
+
+	private fun isGoogleTensorDevice(): Boolean {
+		val hardware = Build.HARDWARE.orEmpty()
+		val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.orEmpty() else ""
+		return listOf(hardware, soc).any { token ->
+			token.contains("tensor", ignoreCase = true) ||
+				token.contains("gs101", ignoreCase = true) ||
+				token.contains("gs201", ignoreCase = true) ||
+				token.contains("zuma", ignoreCase = true) ||
+				token.contains("laguna", ignoreCase = true)
+		}
+	}
+
+	private fun needsExplicitMaxTokens(error: Throwable): Boolean {
+		var cur: Throwable? = error
+		var depth = 0
+		while (cur != null && depth < 6) {
+			val msg = cur.message.orEmpty()
+			if (msg.contains("Dynamic KV cache models require max_num_tokens", ignoreCase = true) ||
+				msg.contains("Failed to determine max sequence length", ignoreCase = true)
+			) {
+				return true
+			}
+			cur = cur.cause
+			depth++
+		}
+		return false
+	}
+
 	private fun closeLoadedEngineLocked() {
 		runCatching { loadedEngine?.close() }
 		loadedEngine = null
@@ -334,8 +498,10 @@ class LocalLlmClient @Inject constructor(
 	}
 
 	companion object {
+		private const val LOG_TAG = "NemuriLocalLlm"
 		private const val IDLE_UNLOAD_DELAY_MS = 60_000L
 		private const val MAX_CONTEXT_TOKENS = 2048
+		private val EKV_TOKEN_REGEX = Regex("ekv(\\d+)", RegexOption.IGNORE_CASE)
 		private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
 	}
 }

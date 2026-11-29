@@ -97,7 +97,7 @@ class PageUpscaleEngine @Inject constructor(
 		if (sourceUri.isPdfUri()) {
 			return@withContext sourceUri to cropBounds
 		}
-		val resolvedModel = modelManager.resolveActiveReadyModel()
+		val resolvedModel = modelManager.resolveActiveReadyModel(isWebtoon = isWebtoon)
 			?: return@withContext sourceUri to cropBounds
 		if (isBatterySaverOrLowRam()) {
 			return@withContext sourceUri to cropBounds

@@ -322,9 +322,9 @@ fun DuplicateScannerScreen(
 					if (uiState.activeBucket == DuplicateConfidenceBucket.EDITIONS_VARIANTS) {
 						item {
 							Surface(
-								color = NemuriTheme.colors.mergePurple.copy(alpha = 0.12f),
+								color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
 								shape = RoundedCornerShape(12.dp),
-								border = BorderStroke(1.dp, NemuriTheme.colors.mergePurple.copy(alpha = 0.45f)),
+								border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
 								modifier = Modifier.fillMaxWidth(),
 							) {
 								Text(
@@ -365,7 +365,7 @@ fun DuplicateScannerScreen(
 												Text(
 													text = "AI verifying ${uiState.batchAiDone}/${uiState.batchAiTotal}…",
 													style = MaterialTheme.typography.labelMedium,
-													color = NemuriTheme.colors.mergePurple,
+													color = MaterialTheme.colorScheme.primary,
 												)
 												TextButton(onClick = viewModel::cancelBatchAi) {
 													Text("Cancel", color = NemuriTheme.colors.danger)
@@ -379,8 +379,8 @@ fun DuplicateScannerScreen(
 												Button(
 													onClick = viewModel::verifyNextFiveWithAi,
 													colors = ButtonDefaults.buttonColors(
-														containerColor = NemuriTheme.colors.mergePurple.copy(alpha = 0.22f),
-														contentColor = NemuriTheme.colors.mergePurple,
+														containerColor = MaterialTheme.colorScheme.primaryContainer,
+														contentColor = MaterialTheme.colorScheme.primary,
 													),
 													shape = RoundedCornerShape(10.dp),
 												) {
@@ -583,12 +583,12 @@ private fun DuplicatePairCard(
 ) {
 	val reasonBg = when (pair.bucket) {
 		DuplicateConfidenceBucket.EXACT_DUPLICATES -> NemuriTheme.colors.tealContainer
-		DuplicateConfidenceBucket.EDITIONS_VARIANTS -> NemuriTheme.colors.mergePurple.copy(alpha = 0.16f)
+		DuplicateConfidenceBucket.EDITIONS_VARIANTS -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
 		DuplicateConfidenceBucket.NEEDS_REVIEW -> NemuriTheme.colors.amber.copy(alpha = 0.16f)
 	}
 	val reasonFg = when (pair.bucket) {
 		DuplicateConfidenceBucket.EXACT_DUPLICATES -> NemuriTheme.colors.cyan
-		DuplicateConfidenceBucket.EDITIONS_VARIANTS -> NemuriTheme.colors.mergePurple
+		DuplicateConfidenceBucket.EDITIONS_VARIANTS -> MaterialTheme.colorScheme.primary
 		DuplicateConfidenceBucket.NEEDS_REVIEW -> NemuriTheme.colors.amber
 	}
 
@@ -643,12 +643,12 @@ private fun DuplicatePairCard(
 						TextButton(onClick = onAskAi, enabled = enabled && !isVerifyingAi) {
 							if (isVerifyingAi) {
 								CircularProgressIndicator(
-									color = NemuriTheme.colors.mergePurple,
+									color = MaterialTheme.colorScheme.primary,
 									strokeWidth = 2.dp,
 									modifier = Modifier.size(14.dp),
 								)
 							} else {
-								Text("Ask AI", color = NemuriTheme.colors.mergePurple)
+								Text("Ask AI", color = MaterialTheme.colorScheme.primary)
 							}
 						}
 					}
@@ -778,14 +778,14 @@ private fun DuplicateSideRow(
 				}
 				entry.editionFlags.forEach { flag ->
 					Surface(
-						color = NemuriTheme.colors.mergePurple.copy(alpha = 0.16f),
+						color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
 						shape = RoundedCornerShape(6.dp),
-						border = BorderStroke(1.dp, NemuriTheme.colors.mergePurple.copy(alpha = 0.45f)),
+						border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
 					) {
 						Text(
 							text = flag.badgeText,
 							style = MaterialTheme.typography.labelSmall,
-							color = NemuriTheme.colors.mergePurple,
+							color = MaterialTheme.colorScheme.primary,
 							modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
 						)
 					}

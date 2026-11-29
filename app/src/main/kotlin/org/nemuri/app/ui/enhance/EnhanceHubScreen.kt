@@ -7,8 +7,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,18 +21,20 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.HealthAndSafety
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,21 +56,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import org.koitharu.kotatsu.ai.domain.AiMode
-import org.koitharu.kotatsu.ai.domain.RecapDepth
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
 import org.koitharu.kotatsu.reader.domain.ReaderShaderConfig
-import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
-import org.koitharu.kotatsu.reader.domain.UpscaleEffect
 import org.nemuri.app.BuildConfig
+import org.nemuri.app.core.config.NemuriTuningDefaults
 import org.nemuri.app.ui.components.AiUpscalePreviewSheet
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
+import org.nemuri.app.ui.components.NemuriSegmentedTabBar
+import org.nemuri.app.ui.components.NemuriSegmentedTabItem
 import org.nemuri.app.ui.components.NemuriTopSearchHeader
 import org.nemuri.app.ui.components.rememberRootTabBottomPadding
 import org.nemuri.app.ui.settings.SettingsGroupCard
@@ -80,12 +78,15 @@ import org.nemuri.app.ui.theme.NemuriTheme
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-private enum class EnhanceHubTab(val label: String) {
-	OVERVIEW("Overview"),
-	DUPLICATES("Duplicates"),
-	REPAIR("Repair"),
-	UPSCALER("Upscaler"),
-	AI("AI"),
+private enum class EnhanceHubTab(
+	val label: String,
+	val icon: ImageVector,
+) {
+	OVERVIEW("Overview", Icons.Default.Dashboard),
+	LIBRARY_CARE("Care", Icons.Default.HealthAndSafety),
+	SHADERS_AND_PAGE("Shaders", Icons.Default.AutoFixHigh),
+	NPU_UPSCALER("Upscaler", Icons.Default.Memory),
+	TEXT_AND_VISION_AI("AI Models", Icons.Default.Psychology),
 }
 
 @Composable
@@ -102,61 +103,36 @@ fun EnhanceHubScreen(
 	val bottomPadding = rememberRootTabBottomPadding()
 	var selectedTab by rememberSaveable { mutableStateOf(EnhanceHubTab.OVERVIEW) }
 	var showAiPreviewSheet by rememberSaveable { mutableStateOf(false) }
+	var showRecapDialog by rememberSaveable { mutableStateOf(false) }
 
 	Column(modifier = Modifier.fillMaxSize()) {
 		NemuriTopSearchHeader(
 			query = "",
 			onQueryChange = {},
-			placeholder = "Enhance Hub • Care, Repair, Shaders & AI",
+			placeholder = "Enhance Hub • Overview, Care, Shaders, NPU & AI",
 			onTuneClick = {
-				if (selectedTab == EnhanceHubTab.AI) {
-					onOpenAiSettings()
-				} else {
-					onOpenReadingSettings()
+				when (selectedTab) {
+					EnhanceHubTab.TEXT_AND_VISION_AI -> onOpenAiSettings()
+					EnhanceHubTab.SHADERS_AND_PAGE, EnhanceHubTab.NPU_UPSCALER -> onOpenReadingSettings()
+					else -> onOpenSettings()
 				}
 			},
 			onSettingsClick = onOpenSettings,
 		)
 
-		// Equal-width 5-tab top bar: Overview | Duplicates | Repair | Upscaler | AI
-		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(horizontal = 16.dp, vertical = 6.dp),
-			horizontalArrangement = Arrangement.spacedBy(6.dp),
-			verticalAlignment = Alignment.CenterVertically,
-		) {
-			val tabShape = NemuriTheme.pillShape()
-			EnhanceHubTab.entries.forEach { tab ->
-				val selected = selectedTab == tab
-				Surface(
-					color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-					shape = tabShape,
-					border = BorderStroke(
-						width = 1.dp,
-						color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-					),
-					modifier = Modifier
-						.weight(1f)
-						.clip(tabShape)
-						.clickable { selectedTab = tab },
-				) {
-					Text(
-						text = tab.label,
-						style = MaterialTheme.typography.labelMedium,
-						fontSize = 11.5.sp,
-						fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-						color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-						maxLines = 1,
-						overflow = TextOverflow.Ellipsis,
-						textAlign = TextAlign.Center,
-						modifier = Modifier
-							.fillMaxWidth()
-							.padding(horizontal = 4.dp, vertical = 8.dp),
-					)
-				}
-			}
-		}
+		// 5 zero-overlap flat Configure tabs (single-track non-scrolling)
+		val hubTabs = EnhanceHubTab.entries
+		NemuriSegmentedTabBar(
+			items = hubTabs.map { tab ->
+				NemuriSegmentedTabItem(
+					label = tab.label,
+					icon = tab.icon,
+				)
+			},
+			selectedIndex = hubTabs.indexOf(selectedTab).coerceAtLeast(0),
+			onSelect = { idx -> selectedTab = hubTabs[idx] },
+			modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+		)
 
 		LazyColumn(
 			modifier = Modifier.fillMaxSize(),
@@ -167,37 +143,33 @@ fun EnhanceHubScreen(
 				EnhanceHubTab.OVERVIEW -> overviewTabContent(
 					uiState = uiState,
 					viewModel = viewModel,
-					onOpenDuplicates = onOpenDuplicates,
-					onOpenBrokenSources = onOpenBrokenSources,
-					onOpenReadingSettings = onOpenReadingSettings,
-					onOpenAiPreview = { showAiPreviewSheet = true },
-					onOpenAiSettings = onOpenAiSettings,
+					onJumpToTab = { selectedTab = it },
 					onOpenStats = onOpenStats,
 				)
 
-				EnhanceHubTab.DUPLICATES -> duplicatesTabContent(
+				EnhanceHubTab.LIBRARY_CARE -> libraryCareTabContent(
 					uiState = uiState,
 					viewModel = viewModel,
 					onOpenDuplicates = onOpenDuplicates,
-				)
-
-				EnhanceHubTab.REPAIR -> repairTabContent(
-					uiState = uiState,
-					viewModel = viewModel,
 					onOpenBrokenSources = onOpenBrokenSources,
 					onOpenStats = onOpenStats,
 				)
 
-				EnhanceHubTab.UPSCALER -> upscalerTabContent(
+				EnhanceHubTab.SHADERS_AND_PAGE -> shadersAndPageTabContent(
 					uiState = uiState,
 					viewModel = viewModel,
-					onOpenReadingSettings = onOpenReadingSettings,
-					onOpenAiPreview = { showAiPreviewSheet = true },
+					onExpandSplitPreview = { showAiPreviewSheet = true },
 				)
 
-				EnhanceHubTab.AI -> aiTabContent(
+				EnhanceHubTab.NPU_UPSCALER -> npuUpscalerTabContent(
 					uiState = uiState,
 					viewModel = viewModel,
+				)
+
+				EnhanceHubTab.TEXT_AND_VISION_AI -> textAndVisionAiTabContent(
+					uiState = uiState,
+					viewModel = viewModel,
+					onOpenRecapDialog = { showRecapDialog = true },
 					onOpenAiSettings = onOpenAiSettings,
 				)
 			}
@@ -210,6 +182,7 @@ fun EnhanceHubScreen(
 				preset = uiState.readerShaderPreset,
 				descreen = uiState.isReaderDescreenEnabled,
 				inkLevels = uiState.isReaderInkLevelsEnabled,
+				strength = uiState.readerShaderStrength,
 			),
 			isNeuralUpscaleEnabled = uiState.isNeuralUpscaleEnabled,
 			isNeuralUpscaleSupported = uiState.isNeuralUpscaleSupported,
@@ -226,9 +199,19 @@ fun EnhanceHubScreen(
 			onApplyBedtimeWarmPreset = viewModel::applyBedtimeWarmPreset,
 			onOpenUpscalingSettings = {
 				showAiPreviewSheet = false
-				onOpenReadingSettings()
+				selectedTab = EnhanceHubTab.NPU_UPSCALER
 			},
 			onDismiss = { showAiPreviewSheet = false },
+		)
+	}
+
+	if (showRecapDialog) {
+		WhereWasIConfigDialog(
+			uiState = uiState,
+			onSelectDepth = viewModel::setAiRecapDepth,
+			onToggleShowCard = viewModel::setAiShowRecapCard,
+			onToggleIncludeExcerpt = viewModel::setAiIncludeNovelExcerpt,
+			onDismiss = { showRecapDialog = false },
 		)
 	}
 }
@@ -236,83 +219,202 @@ fun EnhanceHubScreen(
 private fun LazyListScope.overviewTabContent(
 	uiState: EnhanceHubUiState,
 	viewModel: EnhanceHubViewModel,
-	onOpenDuplicates: () -> Unit,
-	onOpenBrokenSources: () -> Unit,
-	onOpenReadingSettings: () -> Unit,
-	onOpenAiPreview: () -> Unit,
-	onOpenAiSettings: () -> Unit,
+	onJumpToTab: (EnhanceHubTab) -> Unit,
 	onOpenStats: () -> Unit,
 ) {
-	// Top header + quick Reading Stats KPI strip
 	item {
 		HubHealthHeaderRow(
-			title = "CONVENIENCE & LIBRARY CARE",
-			subtitle = "${uiState.libraryCount} saved titles monitored • ${formatHubDuration(uiState.totalReadingTimeMs)} read",
+			title = "HARDWARE & PIPELINE OVERVIEW",
+			subtitle = "${uiState.libraryCount} saved titles • ${formatHubDuration(uiState.totalReadingTimeMs)} read",
 			isScanning = uiState.isScanningHealth,
 			onRefresh = viewModel::refreshDiagnostics,
 		)
 	}
 
-	// 1. Convenience & Library Care (high-use convenience tools right at the top!)
 	item {
-		DuplicateGuardPreferencesCard(
-			uiState = uiState,
-			onToggleCheckOnAdd = viewModel::setDuplicateCheckOnAdd,
-			onToggleMigrateProgress = viewModel::setDuplicateProgressMigrated,
-			onSelectWinnerStrategy = viewModel::setDuplicateWinnerStrategy,
-			onResetIgnoredPairs = viewModel::resetIgnoredDuplicatePairs,
+		HardwareTelemetryStrip(
+			activeDelegateOverride = when {
+				uiState.isNeuralUpscaleEnabled && uiState.activeNeuralDelegateLabel.isNotBlank() ->
+					uiState.activeNeuralDelegateLabel
+				uiState.activeShaderLabel != "Off" ->
+					"Active: GPU Shader (${uiState.activeShaderLabel})"
+				else -> null
+			},
 		)
 	}
 
+	// Unified Storage & Memory Card
 	item {
-		Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-			DuplicateGuardStatusCard(
-				exactCount = uiState.duplicatePairsCount,
-				variantCount = uiState.editionVariantPairsCount,
-				reviewCount = uiState.needsReviewPairsCount,
-				onOpenDuplicates = onOpenDuplicates,
-			)
-			BrokenSourceRepairStatusCard(
-				brokenSourcesCount = uiState.brokenSourcesCount,
-				brokenTitlesCount = uiState.brokenTitlesCount,
-				onOpenBrokenSources = onOpenBrokenSources,
+		SettingsGroupCard("Unified Storage & Memory") {
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(horizontal = 14.dp, vertical = 12.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.SpaceBetween,
+			) {
+				Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+					Text(
+						text = "WebP Upscale Disk Cache",
+						style = MaterialTheme.typography.titleSmall,
+						color = NemuriTheme.colors.textPrimary,
+					)
+					Text(
+						text = "${String.format(Locale.US, "%.1f MB", uiState.neuralCacheBytes / (1024f * 1024f))} / ${NemuriTuningDefaults.WEBP_CACHE_LIMIT_MB} MB",
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textMuted,
+					)
+				}
+				TextButton(
+					onClick = viewModel::clearUpscaleCache,
+					enabled = uiState.neuralCacheBytes > 0L,
+				) {
+					Text(
+						text = "Clear",
+						color = if (uiState.neuralCacheBytes > 0L) NemuriTheme.colors.cyan else NemuriTheme.colors.textDim,
+						fontWeight = FontWeight.SemiBold,
+					)
+				}
+			}
+
+			SettingsRowDivider()
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(horizontal = 14.dp, vertical = 12.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.SpaceBetween,
+			) {
+				Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+					Text(
+						text = "Cover & Art Vault",
+						style = MaterialTheme.typography.titleSmall,
+						color = NemuriTheme.colors.textPrimary,
+					)
+					Text(
+						text = "${String.format(Locale.US, "%.1f MB", uiState.coverShelfBytes / (1024f * 1024f))} Shelf Thumbs (${uiState.coverShelfCount}) • ${String.format(Locale.US, "%.1f MB", uiState.coverHeroBytes / (1024f * 1024f))} / ${NemuriTuningDefaults.COVER_HERO_CACHE_LIMIT_MB} MB Hero LRU",
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textMuted,
+					)
+				}
+				TextButton(
+					onClick = viewModel::optimizeAndDedupeCovers,
+					enabled = !uiState.isOptimizingCovers,
+				) {
+					Text(
+						text = if (uiState.isOptimizingCovers) "Working…" else "Optimize & Dedupe Covers",
+						color = NemuriTheme.colors.cyan,
+						fontWeight = FontWeight.SemiBold,
+					)
+				}
+			}
+
+			SettingsRowDivider()
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(horizontal = 14.dp, vertical = 10.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.SpaceBetween,
+			) {
+				Row(
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+					modifier = Modifier.weight(1f),
+				) {
+					Icon(
+						imageVector = Icons.Default.Memory,
+						contentDescription = null,
+						tint = if (uiState.isLocalModelLoadedInRam) NemuriTheme.colors.healthy else NemuriTheme.colors.textDim,
+						modifier = Modifier.size(18.dp),
+					)
+					Column(modifier = Modifier.weight(1f)) {
+						Text(
+							text = "Local LLM Memory",
+							style = MaterialTheme.typography.titleSmall,
+							color = NemuriTheme.colors.textPrimary,
+						)
+						Text(
+							text = if (uiState.isLocalModelLoadedInRam) {
+								"Resident in RAM/GPU • active session"
+							} else {
+								"Idle / unloaded (0 MB active weight pressure)"
+							},
+							style = MaterialTheme.typography.bodySmall,
+							color = NemuriTheme.colors.textMuted,
+						)
+					}
+				}
+				if (uiState.isLocalModelLoadedInRam) {
+					TextButton(onClick = viewModel::unloadLocalModelFromRam) {
+						Text("Unload", color = NemuriTheme.colors.healthy, fontWeight = FontWeight.SemiBold)
+					}
+				}
+			}
+			SettingsToggleRow(
+				title = "Auto-Unload LLM on Reader Launch",
+				subtitle = "Free resident LLM memory before allocating NPU/GPU reader shaders",
+				checked = uiState.isAutoUnloadLlmOnReaderLaunch,
+				onCheckedChange = viewModel::setAutoUnloadLlmOnReaderLaunch,
 			)
 		}
 	}
 
-	// 2. Visual Reader Pipeline
+	// Active Pipeline Summary Card
 	item {
-		SectionOverlineLabel("VISUAL READER PIPELINE")
+		SettingsGroupCard("Active Pipeline Summary") {
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(14.dp),
+				verticalArrangement = Arrangement.spacedBy(10.dp),
+			) {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					InlineStatPill(
+						label = "Visual & Shaders",
+						value = uiState.activeShaderLabel,
+						accent = NemuriTheme.colors.cyan,
+						modifier = Modifier
+							.weight(1f)
+							.clickable { onJumpToTab(EnhanceHubTab.SHADERS_AND_PAGE) },
+					)
+					InlineStatPill(
+						label = "LLM Engine",
+						value = uiState.activeAiEngineLabel,
+						accent = MaterialTheme.colorScheme.secondary,
+						modifier = Modifier
+							.weight(1f)
+							.clickable { onJumpToTab(EnhanceHubTab.TEXT_AND_VISION_AI) },
+					)
+				}
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					InlineStatPill(
+						label = "Master Crosswalk",
+						value = "${uiState.crosswalkMasterCount} works",
+						accent = NemuriTheme.colors.healthy,
+						modifier = Modifier
+							.weight(1f)
+							.clickable { onJumpToTab(EnhanceHubTab.LIBRARY_CARE) },
+					)
+					InlineStatPill(
+						label = "Hiatus Guard",
+						value = "${uiState.dormantSeriesCount} dormant 90d+",
+						accent = if (uiState.hiatusReturns.isNotEmpty()) NemuriTheme.colors.amber else NemuriTheme.colors.textSecondary,
+						modifier = Modifier
+							.weight(1f)
+							.clickable { onJumpToTab(EnhanceHubTab.LIBRARY_CARE) },
+					)
+				}
+			}
+		}
 	}
 
-	item {
-		VisualReaderPipelineCard(
-			uiState = uiState,
-			onToggleSeamlessStitch = viewModel::setReaderSeamlessStitchEnabled,
-			onSelectShaderPreset = viewModel::setReaderShaderPreset,
-			onToggleNeuralUpscale = viewModel::setNeuralUpscaleEnabled,
-			onClearCache = viewModel::clearUpscaleCache,
-			onOpenReadingSettings = onOpenReadingSettings,
-			onOpenAiPreview = onOpenAiPreview,
-			showAdvancedToggles = false,
-		)
-	}
-
-	// 3. AI Brain & "Where Was I?" Recaps
-	item {
-		SectionOverlineLabel("AI BRAIN & \"WHERE WAS I?\" RECAPS")
-	}
-
-	item {
-		AiBrainOverviewCard(
-			uiState = uiState,
-			onTestAiBackend = viewModel::testAiBackend,
-			onSelectRecapDepth = viewModel::setAiRecapDepth,
-			onOpenAiSettings = onOpenAiSettings,
-		)
-	}
-
-	// Reading Activity & On-Device Safety footer
 	item {
 		Row(
 			modifier = Modifier.fillMaxWidth(),
@@ -328,7 +430,7 @@ private fun LazyListScope.overviewTabContent(
 			TelemetryKpiCard(
 				label = "Current Streak",
 				value = if (uiState.currentStreakDays > 0) "${uiState.currentStreakDays} day(s)" else "0 days",
-				accent = NemuriTheme.colors.mergePurple,
+				accent = MaterialTheme.colorScheme.secondary,
 				onClick = onOpenStats,
 				modifier = Modifier.weight(1f),
 			)
@@ -340,20 +442,93 @@ private fun LazyListScope.overviewTabContent(
 	}
 }
 
-private fun LazyListScope.duplicatesTabContent(
+private fun LazyListScope.libraryCareTabContent(
 	uiState: EnhanceHubUiState,
 	viewModel: EnhanceHubViewModel,
 	onOpenDuplicates: () -> Unit,
+	onOpenBrokenSources: () -> Unit,
+	onOpenStats: () -> Unit,
 ) {
 	item {
 		HubHealthHeaderRow(
-			title = "EDITION-AWARE DUPLICATE GUARD",
-			subtitle = "O(N) signature scanner separating Exact matches from Colored & Variant editions",
-			isScanning = uiState.isScanningHealth,
+			title = "LIBRARY CARE, CROSSWALK & HIATUS",
+			subtitle = "Canonical ID indexing, edition-aware merge guard, source recovery & dormant alerts",
+			isScanning = uiState.isScanningHealth || uiState.isSyncingCrosswalk,
 			onRefresh = viewModel::refreshDiagnostics,
 		)
 	}
 
+	// 1. Master Title & ID Crosswalk Card
+	item {
+		SettingsGroupCard("Master Title & ID Crosswalk") {
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(14.dp),
+				verticalArrangement = Arrangement.spacedBy(10.dp),
+			) {
+				Row(
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(10.dp),
+				) {
+					Surface(
+						color = NemuriTheme.colors.tealContainer,
+						shape = NemuriTheme.shape(10.dp),
+						modifier = Modifier.size(38.dp),
+					) {
+						Box(contentAlignment = Alignment.Center) {
+							Icon(
+								imageVector = Icons.Default.Hub,
+								contentDescription = null,
+								tint = NemuriTheme.colors.cyan,
+								modifier = Modifier.size(20.dp),
+							)
+						}
+					}
+					Column(modifier = Modifier.weight(1f)) {
+						Text(
+							text = "${uiState.crosswalkMasterCount} Canonical Works Indexed",
+							style = MaterialTheme.typography.titleSmall,
+							color = NemuriTheme.colors.textPrimary,
+						)
+						Text(
+							text = "${uiState.crosswalkBridgeCount} source bridge(s) • Seeded from AniList, MAL, Kitsu & MangaDex",
+							style = MaterialTheme.typography.bodySmall,
+							color = NemuriTheme.colors.textMuted,
+						)
+					}
+				}
+				Button(
+					onClick = viewModel::syncAndNormalizeCrosswalk,
+					enabled = !uiState.isSyncingCrosswalk,
+					colors = ButtonDefaults.buttonColors(
+						containerColor = NemuriTheme.colors.cyan,
+						contentColor = NemuriTheme.colors.onCyan,
+					),
+					shape = NemuriTheme.shape(12.dp),
+					modifier = Modifier
+						.fillMaxWidth()
+						.height(46.dp),
+				) {
+					if (uiState.isSyncingCrosswalk) {
+						CircularProgressIndicator(
+							color = NemuriTheme.colors.onCyan,
+							strokeWidth = 2.dp,
+							modifier = Modifier.size(16.dp),
+						)
+						Spacer(Modifier.width(8.dp))
+						Text("Syncing & Normalizing…", fontWeight = FontWeight.Bold)
+					} else {
+						Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+						Spacer(Modifier.width(8.dp))
+						Text("Sync & Normalize Library", fontWeight = FontWeight.Bold)
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Tiered Duplicate & Merge Scanner (retaining secondary/orphaned sources under master work)
 	item {
 		DuplicateGuardStatusCard(
 			exactCount = uiState.duplicatePairsCount,
@@ -361,28 +536,6 @@ private fun LazyListScope.duplicatesTabContent(
 			reviewCount = uiState.needsReviewPairsCount,
 			onOpenDuplicates = onOpenDuplicates,
 		)
-	}
-
-	item {
-		Button(
-			onClick = onOpenDuplicates,
-			colors = ButtonDefaults.buttonColors(
-				containerColor = NemuriTheme.colors.cyan,
-				contentColor = NemuriTheme.colors.onCyan,
-			),
-			shape = NemuriTheme.shape(14.dp),
-			modifier = Modifier
-				.fillMaxWidth()
-				.height(50.dp),
-		) {
-			Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-			Spacer(Modifier.width(8.dp))
-			Text(
-				text = "Open Library Duplicate Scanner",
-				style = MaterialTheme.typography.titleSmall,
-				fontWeight = FontWeight.Bold,
-			)
-		}
 	}
 
 	item {
@@ -394,23 +547,8 @@ private fun LazyListScope.duplicatesTabContent(
 			onResetIgnoredPairs = viewModel::resetIgnoredDuplicatePairs,
 		)
 	}
-}
 
-private fun LazyListScope.repairTabContent(
-	uiState: EnhanceHubUiState,
-	viewModel: EnhanceHubViewModel,
-	onOpenBrokenSources: () -> Unit,
-	onOpenStats: () -> Unit,
-) {
-	item {
-		HubHealthHeaderRow(
-			title = "BROKEN SOURCES & SMART AUTO-REPAIR",
-			subtitle = "Detect missing or dead extensions and batch-migrate titles with full progress transfer",
-			isScanning = uiState.isScanningHealth,
-			onRefresh = viewModel::refreshDiagnostics,
-		)
-	}
-
+	// 3. Extension / Source Repair & Metadata Recovery
 	item {
 		BrokenSourceRepairStatusCard(
 			brokenSourcesCount = uiState.brokenSourcesCount,
@@ -419,88 +557,80 @@ private fun LazyListScope.repairTabContent(
 		)
 	}
 
+	// 4. 🔥 Back from Hiatus Monitor
 	item {
-		Button(
-			onClick = onOpenBrokenSources,
-			colors = ButtonDefaults.buttonColors(
-				containerColor = NemuriTheme.colors.cyan,
-				contentColor = NemuriTheme.colors.onCyan,
-			),
-			shape = NemuriTheme.shape(14.dp),
-			modifier = Modifier
-				.fillMaxWidth()
-				.height(50.dp),
-		) {
-			Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp))
-			Spacer(Modifier.width(8.dp))
-			Text(
-				text = "Launch Broken Sources & Smart Repair",
-				style = MaterialTheme.typography.titleSmall,
-				fontWeight = FontWeight.Bold,
+		SettingsGroupCard("🔥 Back from Hiatus Monitor") {
+			SettingsToggleRow(
+				title = "Priority Return-From-Hiatus Alerts",
+				subtitle = "Flag & send priority notifications on new chapters after ${NemuriTuningDefaults.HIATUS_DORMANT_DAYS}+ dormant days or Hiatus → Ongoing",
+				checked = uiState.isHiatusMonitorEnabled,
+				onCheckedChange = viewModel::setHiatusMonitorEnabled,
 			)
-		}
-	}
-
-	item {
-		SettingsGroupCard("Source Diagnostics") {
-			if (uiState.brokenSourceEntries.isEmpty()) {
+			SettingsRowDivider()
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(14.dp),
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
 				Row(
-					modifier = Modifier.padding(16.dp),
+					modifier = Modifier.fillMaxWidth(),
 					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(12.dp),
+					horizontalArrangement = Arrangement.SpaceBetween,
 				) {
-					Icon(
-						imageVector = Icons.Default.CheckCircle,
-						contentDescription = null,
-						tint = NemuriTheme.colors.healthy,
-						modifier = Modifier.size(22.dp),
-					)
-					Column(modifier = Modifier.weight(1f)) {
-						Text(
-							text = "All Library Sources Healthy",
-							style = MaterialTheme.typography.titleSmall,
-							color = NemuriTheme.colors.textPrimary,
+					Row(
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
+						modifier = Modifier.weight(1f),
+					) {
+						Icon(
+							imageVector = Icons.Default.Whatshot,
+							contentDescription = null,
+							tint = NemuriTheme.colors.amber,
+							modifier = Modifier.size(18.dp),
 						)
 						Text(
-							text = "Every source referenced by your ${uiState.libraryCount} saved title(s) is installed and enabled.",
+							text = "${uiState.dormantSeriesCount} dormant (90+ days) • ${uiState.pausedSeriesCount} Hiatus status",
 							style = MaterialTheme.typography.bodySmall,
-							color = NemuriTheme.colors.textMuted,
+							color = NemuriTheme.colors.textSecondary,
 						)
 					}
-				}
-			} else {
-				uiState.brokenSourceEntries.forEachIndexed { index, (sourceName, count) ->
-					if (index > 0) SettingsRowDivider()
-					Row(
-						modifier = Modifier
-							.fillMaxWidth()
-							.clickable(onClick = onOpenBrokenSources)
-							.padding(horizontal = 16.dp, vertical = 12.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.SpaceBetween,
+					OutlinedButton(
+						onClick = viewModel::scanDormantSeries,
+						shape = NemuriTheme.shape(10.dp),
+						border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.6f)),
+						contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
 					) {
-						Column(modifier = Modifier.weight(1f)) {
-							Text(
-								text = sourceName,
-								style = MaterialTheme.typography.titleSmall,
-								color = NemuriTheme.colors.textPrimary,
-							)
-							Text(
-								text = "Extension unavailable or disabled",
-								style = MaterialTheme.typography.bodySmall,
-								color = NemuriTheme.colors.textMuted,
-							)
-						}
+						Text("Scan", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.cyan)
+					}
+				}
+				if (uiState.hiatusReturns.isNotEmpty()) {
+					uiState.hiatusReturns.take(4).forEach { entry ->
 						Surface(
-							color = NemuriTheme.colors.amber.copy(alpha = 0.16f),
-							shape = NemuriTheme.pillShape(),
+							color = NemuriTheme.colors.amber.copy(alpha = 0.12f),
+							shape = NemuriTheme.shape(10.dp),
+							border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.45f)),
+							modifier = Modifier.fillMaxWidth(),
 						) {
-							Text(
-								text = "$count title(s)",
-								style = MaterialTheme.typography.labelSmall,
-								color = NemuriTheme.colors.amber,
-								modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-							)
+							Row(
+								modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.SpaceBetween,
+							) {
+								Text(
+									text = entry.title,
+									style = MaterialTheme.typography.labelMedium,
+									color = NemuriTheme.colors.textPrimary,
+									maxLines = 1,
+									overflow = TextOverflow.Ellipsis,
+									modifier = Modifier.weight(1f),
+								)
+								Text(
+									text = if (entry.dormantDays > 0) "+${entry.newChaptersCount} ch • ${entry.dormantDays}d" else "Ongoing • +${entry.newChaptersCount} ch",
+									style = MaterialTheme.typography.labelSmall,
+									color = NemuriTheme.colors.amber,
+								)
+							}
 						}
 					}
 				}
@@ -515,161 +645,6 @@ private fun LazyListScope.repairTabContent(
 			subtitle = "${formatHubDuration(uiState.totalReadingTimeMs)} total reading time • ${uiState.currentStreakDays} day streak",
 			onClick = onOpenStats,
 		)
-	}
-}
-
-private fun LazyListScope.upscalerTabContent(
-	uiState: EnhanceHubUiState,
-	viewModel: EnhanceHubViewModel,
-	onOpenReadingSettings: () -> Unit,
-	onOpenAiPreview: () -> Unit,
-) {
-	item {
-		SectionOverlineLabel("GPU SHADERS & NEURAL 2X SUPER-RESOLUTION")
-	}
-
-	item {
-		VisualReaderPipelineCard(
-			uiState = uiState,
-			onToggleSeamlessStitch = viewModel::setReaderSeamlessStitchEnabled,
-			onSelectShaderPreset = viewModel::setReaderShaderPreset,
-			onToggleNeuralUpscale = viewModel::setNeuralUpscaleEnabled,
-			onClearCache = viewModel::clearUpscaleCache,
-			onOpenReadingSettings = onOpenReadingSettings,
-			onOpenAiPreview = onOpenAiPreview,
-			showAdvancedToggles = true,
-			onToggleDescreen = viewModel::setReaderDescreenEnabled,
-			onToggleInkLevels = viewModel::setReaderInkLevelsEnabled,
-			onToggleNeuralPreload = viewModel::setNeuralPreloadEnabled,
-		)
-	}
-
-	item {
-		Button(
-			onClick = onOpenReadingSettings,
-			colors = ButtonDefaults.buttonColors(
-				containerColor = NemuriTheme.colors.cyan,
-				contentColor = NemuriTheme.colors.onCyan,
-			),
-			shape = NemuriTheme.shape(14.dp),
-			modifier = Modifier
-				.fillMaxWidth()
-				.height(50.dp),
-		) {
-			Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
-			Spacer(Modifier.width(8.dp))
-			Text(
-				text = "Open Full Reader & ONNX Model Studio",
-				style = MaterialTheme.typography.titleSmall,
-				fontWeight = FontWeight.Bold,
-			)
-		}
-	}
-
-	item {
-		OnDeviceSafetyBanner()
-	}
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-private fun LazyListScope.aiTabContent(
-	uiState: EnhanceHubUiState,
-	viewModel: EnhanceHubViewModel,
-	onOpenAiSettings: () -> Unit,
-) {
-	item {
-		SectionOverlineLabel("AI ENGINE, RECAPS & SYNOPSIS TRANSLATION")
-	}
-
-	item {
-		SettingsGroupCard("Active AI Routing") {
-			Column(
-				modifier = Modifier.padding(14.dp),
-				verticalArrangement = Arrangement.spacedBy(10.dp),
-			) {
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.SpaceBetween,
-				) {
-					Column(modifier = Modifier.weight(1f)) {
-						Text(
-							text = "Active Backend: ${uiState.activeAiEngineLabel}",
-							style = MaterialTheme.typography.titleSmall,
-							color = NemuriTheme.colors.textPrimary,
-						)
-						Text(
-							text = "Mode: ${uiState.aiModeLabel} • Gemini Nano • LiteRT Local • Ollama LAN • Gemini API",
-							style = MaterialTheme.typography.bodySmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-					}
-					if (uiState.isLocalModelLoadedInRam) {
-						val unloadShape = NemuriTheme.pillShape()
-						Surface(
-							color = NemuriTheme.colors.healthy.copy(alpha = 0.16f),
-							shape = unloadShape,
-							modifier = Modifier
-								.clip(unloadShape)
-								.clickable(onClick = viewModel::unloadLocalModelFromRam),
-						) {
-							Row(
-								modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-								verticalAlignment = Alignment.CenterVertically,
-								horizontalArrangement = Arrangement.spacedBy(4.dp),
-							) {
-								Icon(Icons.Default.Memory, contentDescription = null, tint = NemuriTheme.colors.healthy, modifier = Modifier.size(13.dp))
-								Text("Unload RAM", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.healthy)
-							}
-						}
-					}
-				}
-				FlowRow(
-					horizontalArrangement = Arrangement.spacedBy(6.dp),
-					verticalArrangement = Arrangement.spacedBy(6.dp),
-				) {
-					val chipShape = NemuriTheme.pillShape()
-					AiMode.entries.forEach { mode ->
-						val selected = uiState.aiMode == mode
-						Surface(
-							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = chipShape,
-							border = BorderStroke(
-								1.dp,
-								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-							),
-							modifier = Modifier
-								.clip(chipShape)
-								.clickable { viewModel.setAiMode(mode) },
-						) {
-							Text(
-								text = mode.label,
-								style = MaterialTheme.typography.labelSmall,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-								modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-							)
-						}
-					}
-				}
-			}
-		}
-	}
-
-	item {
-		AiBrainOverviewCard(
-			uiState = uiState,
-			onTestAiBackend = viewModel::testAiBackend,
-			onSelectRecapDepth = viewModel::setAiRecapDepth,
-			onOpenAiSettings = onOpenAiSettings,
-			showExtendedToggles = true,
-			showOpenStudioButton = true,
-			onToggleShowRecapCard = viewModel::setAiShowRecapCard,
-			onToggleIncludeNovelExcerpt = viewModel::setAiIncludeNovelExcerpt,
-		)
-	}
-
-	item {
-		OnDeviceSafetyBanner()
 	}
 }
 
@@ -742,17 +717,6 @@ private fun HubHealthHeaderRow(
 }
 
 @Composable
-private fun SectionOverlineLabel(text: String) {
-	Text(
-		text = text,
-		style = MaterialTheme.typography.labelSmall,
-		fontWeight = FontWeight.Bold,
-		color = NemuriTheme.colors.cyan,
-		modifier = Modifier.padding(top = 2.dp),
-	)
-}
-
-@Composable
 private fun DuplicateGuardPreferencesCard(
 	uiState: EnhanceHubUiState,
 	onToggleCheckOnAdd: (Boolean) -> Unit,
@@ -769,8 +733,8 @@ private fun DuplicateGuardPreferencesCard(
 		)
 		SettingsRowDivider()
 		SettingsToggleRow(
-			title = "Carry Progress on Duplicate Replace",
-			subtitle = "Transfer history, bookmarks & tracker links when replacing a duplicate",
+			title = "Carry Progress & Retain Sources on Replace",
+			subtitle = "Transfer history & bookmarks while retaining secondary sources under master crosswalk ID",
 			checked = uiState.isDuplicateProgressMigrated,
 			onCheckedChange = onToggleMigrateProgress,
 		)
@@ -901,13 +865,13 @@ private fun DuplicateGuardStatusCard(
 					}
 					Column(modifier = Modifier.weight(1f)) {
 						Text(
-							text = "Duplicate Guard Scanner",
+							text = "Duplicate Guard & Merge Scanner",
 							style = MaterialTheme.typography.titleSmall,
 							color = NemuriTheme.colors.textPrimary,
 						)
 						Text(
 							text = buildString {
-								append("Exact matches & Colored / Edition Variants")
+								append("Retains secondary & orphaned sources in Master Crosswalk")
 								if (reviewCount > 0) append(" • $reviewCount review")
 							},
 							style = MaterialTheme.typography.bodySmall,
@@ -937,9 +901,9 @@ private fun DuplicateGuardStatusCard(
 					modifier = Modifier.weight(1f),
 				)
 				InlineStatPill(
-					label = "Colored / Edition Variants",
+					label = "Edition Variants",
 					value = if (variantCount == 0) "0" else "$variantCount variant(s)",
-					accent = if (variantCount == 0) NemuriTheme.colors.textSecondary else NemuriTheme.colors.mergePurple,
+					accent = if (variantCount == 0) NemuriTheme.colors.textSecondary else MaterialTheme.colorScheme.secondary,
 					modifier = Modifier.weight(1f),
 				)
 			}
@@ -956,535 +920,16 @@ private fun BrokenSourceRepairStatusCard(
 	val healthy = brokenSourcesCount == 0
 	EnhanceToolCard(
 		icon = Icons.Default.Build,
-		title = "Broken Source Health & Smart Auto-Repair",
+		title = "Extension / Source Repair & Recovery",
 		subtitle = if (healthy) {
 			"All library extensions are active • Tap to inspect or batch-migrate sources"
 		} else {
-			"$brokenSourcesCount unavailable source(s) affecting $brokenTitlesCount library title(s) • 1-tap Smart Replace ready"
+			"$brokenSourcesCount unavailable source(s) affecting $brokenTitlesCount title(s) • 1-tap Smart Repair ready"
 		},
 		badge = if (healthy) "Healthy" else "$brokenTitlesCount affected",
 		badgeTint = if (healthy) NemuriTheme.colors.healthy else NemuriTheme.colors.amber,
 		onClick = onOpenBrokenSources,
 	)
-}
-
-@Composable
-private fun VisualReaderPipelineCard(
-	uiState: EnhanceHubUiState,
-	onToggleSeamlessStitch: (Boolean) -> Unit,
-	onSelectShaderPreset: (ReaderShaderPreset) -> Unit,
-	onToggleNeuralUpscale: (Boolean) -> Unit,
-	onClearCache: () -> Unit,
-	onOpenReadingSettings: () -> Unit,
-	onOpenAiPreview: () -> Unit,
-	showAdvancedToggles: Boolean,
-	onToggleDescreen: (Boolean) -> Unit = {},
-	onToggleInkLevels: (Boolean) -> Unit = {},
-	onToggleNeuralPreload: (Boolean) -> Unit = {},
-) {
-	Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-		HardwareTelemetryStrip(
-			activeDelegateOverride = when {
-				uiState.isNeuralUpscaleEnabled && uiState.activeNeuralDelegateLabel.isNotBlank() ->
-					uiState.activeNeuralDelegateLabel
-				uiState.activeShaderLabel != "Off" ->
-					"Active: GPU Shader (${uiState.activeShaderLabel})"
-				else -> null
-			},
-		)
-
-		SettingsGroupCard {
-			SettingsToggleRow(
-				title = "Smart Seamless Page Stitch",
-				subtitle = "Reassemble chopped webtoon/manga slivers cleanly before rendering",
-				checked = uiState.isReaderSeamlessStitchEnabled,
-				onCheckedChange = onToggleSeamlessStitch,
-			)
-			SettingsRowDivider()
-			Column(
-				modifier = Modifier
-					.fillMaxWidth()
-					.padding(horizontal = 14.dp, vertical = 12.dp),
-				verticalArrangement = Arrangement.spacedBy(8.dp),
-			) {
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.SpaceBetween,
-				) {
-					Column(modifier = Modifier.weight(1f)) {
-						Text(
-							text = "Upscaler / GPU Shader Preset",
-							style = MaterialTheme.typography.titleSmall,
-							color = NemuriTheme.colors.textPrimary,
-						)
-						Text(
-							text = if (UpscaleEffect.isSupported) {
-								"Active pipeline: ${uiState.activeShaderLabel}"
-							} else {
-								"Requires Android 13+ for AGSL RuntimeShader"
-							},
-							style = MaterialTheme.typography.bodySmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-					}
-					TextButton(onClick = onOpenReadingSettings) {
-						Text("Studio", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
-					}
-				}
-
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(6.dp),
-				) {
-					val presetShape = NemuriTheme.shape(10.dp)
-					listOf(
-						ReaderShaderPreset.OFF to "Off",
-						ReaderShaderPreset.ANIME4K to "Anime4K",
-						ReaderShaderPreset.ARTCNN to "ArtCNN",
-						ReaderShaderPreset.FSR_1 to "FSR 1.0",
-					).forEach { (preset, shortLabel) ->
-						val selected = uiState.readerShaderPreset == preset
-						Surface(
-							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = presetShape,
-							border = BorderStroke(
-								1.dp,
-								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-							),
-							modifier = Modifier
-								.weight(1f)
-								.clip(presetShape)
-								.clickable(enabled = UpscaleEffect.isSupported || preset == ReaderShaderPreset.OFF) {
-									onSelectShaderPreset(preset)
-								},
-						) {
-							Text(
-								text = shortLabel,
-								style = MaterialTheme.typography.labelMedium,
-								fontSize = 11.5.sp,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-								maxLines = 1,
-								overflow = TextOverflow.Ellipsis,
-								textAlign = TextAlign.Center,
-								modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-							)
-						}
-					}
-				}
-
-				val previewBtnShape = NemuriTheme.shape(12.dp)
-				Surface(
-					color = NemuriTheme.colors.tealContainer,
-					shape = previewBtnShape,
-					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.65f)),
-					modifier = Modifier
-						.fillMaxWidth()
-						.padding(top = 2.dp)
-						.clip(previewBtnShape)
-						.clickable(onClick = onOpenAiPreview),
-				) {
-					Row(
-						modifier = Modifier
-							.fillMaxWidth()
-							.padding(horizontal = 12.dp, vertical = 10.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.Center,
-					) {
-						Icon(
-							imageVector = Icons.Default.AutoAwesome,
-							contentDescription = null,
-							tint = NemuriTheme.colors.cyan,
-							modifier = Modifier.size(17.dp),
-						)
-						Spacer(Modifier.width(8.dp))
-						Text(
-							text = "Interactive AI Upscaling Preview",
-							style = MaterialTheme.typography.labelLarge,
-							fontWeight = FontWeight.Bold,
-							color = NemuriTheme.colors.cyan,
-						)
-					}
-				}
-			}
-
-			SettingsRowDivider()
-			SettingsToggleRow(
-				title = "Neural 2x Super-Resolution",
-				subtitle = if (uiState.isNeuralUpscaleSupported) {
-					if (uiState.activeNeuralDelegateLabel.isNotBlank()) {
-						"ONNX / LiteRT tiled 2x upscaler • ${uiState.activeNeuralDelegateLabel}"
-					} else {
-						"ONNX / LiteRT tiled 2x super-resolution; pauses on Battery Saver"
-					}
-				} else {
-					"Available in 64-bit builds with ONNX Runtime"
-				},
-				checked = uiState.isNeuralUpscaleEnabled,
-				enabled = uiState.isNeuralUpscaleSupported,
-				onCheckedChange = onToggleNeuralUpscale,
-			)
-
-			if (showAdvancedToggles) {
-				SettingsRowDivider()
-				SettingsToggleRow(
-					title = "Screentone Descreen",
-					subtitle = "Smooths halftone dot noise while preserving crisp line art",
-					checked = uiState.isReaderDescreenEnabled,
-					onCheckedChange = onToggleDescreen,
-				)
-				SettingsRowDivider()
-				SettingsToggleRow(
-					title = "Crisp Ink & Paper Levels",
-					subtitle = "Deepens faded blacks and cleans muddy scan backgrounds",
-					checked = uiState.isReaderInkLevelsEnabled,
-					onCheckedChange = onToggleInkLevels,
-				)
-				if (uiState.isNeuralUpscaleSupported) {
-					SettingsRowDivider()
-					SettingsToggleRow(
-						title = "Pre-Upscale Ahead",
-						subtitle = "Background-upscale 1–2 upcoming paged pages into WebP disk cache",
-						checked = uiState.isNeuralPreloadEnabled,
-						onCheckedChange = onToggleNeuralPreload,
-					)
-				}
-			}
-
-			SettingsRowDivider()
-			Row(
-				modifier = Modifier
-					.fillMaxWidth()
-					.padding(horizontal = 16.dp, vertical = 10.dp),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.SpaceBetween,
-			) {
-				Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-					Text(
-						text = "WebP Upscale Disk Cache",
-						style = MaterialTheme.typography.labelLarge,
-						color = NemuriTheme.colors.textPrimary,
-					)
-					Text(
-						text = "${String.format(Locale.US, "%.1f MB", uiState.neuralCacheBytes / (1024f * 1024f))} / 250.0 MB",
-						style = MaterialTheme.typography.bodySmall,
-						color = NemuriTheme.colors.textMuted,
-					)
-				}
-				TextButton(
-					onClick = onClearCache,
-					enabled = uiState.neuralCacheBytes > 0L,
-				) {
-					Text(
-						text = "Clear",
-						color = if (uiState.neuralCacheBytes > 0L) NemuriTheme.colors.cyan else NemuriTheme.colors.textDim,
-						fontWeight = FontWeight.SemiBold,
-					)
-				}
-			}
-		}
-	}
-}
-
-@Composable
-private fun AiBrainOverviewCard(
-	uiState: EnhanceHubUiState,
-	onTestAiBackend: () -> Unit,
-	onSelectRecapDepth: (RecapDepth) -> Unit,
-	onOpenAiSettings: () -> Unit,
-	showExtendedToggles: Boolean = false,
-	showOpenStudioButton: Boolean = true,
-	onToggleShowRecapCard: (Boolean) -> Unit = {},
-	onToggleIncludeNovelExcerpt: (Boolean) -> Unit = {},
-) {
-	SettingsGroupCard {
-		// 1. Active AI backend status + 1-tap Test AI Backend button
-		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(14.dp),
-			verticalArrangement = Arrangement.spacedBy(10.dp),
-		) {
-			Row(
-				modifier = Modifier.fillMaxWidth(),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.SpaceBetween,
-			) {
-				Row(
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(10.dp),
-					modifier = Modifier.weight(1f),
-				) {
-					Surface(
-						color = NemuriTheme.colors.mergePurple.copy(alpha = 0.16f),
-						shape = NemuriTheme.shape(10.dp),
-						modifier = Modifier.size(38.dp),
-					) {
-						Box(contentAlignment = Alignment.Center) {
-							Icon(
-								imageVector = Icons.Default.AutoAwesome,
-								contentDescription = null,
-								tint = NemuriTheme.colors.mergePurple,
-								modifier = Modifier.size(20.dp),
-							)
-						}
-					}
-					Column(modifier = Modifier.weight(1f)) {
-						Row(
-							verticalAlignment = Alignment.CenterVertically,
-							horizontalArrangement = Arrangement.spacedBy(6.dp),
-						) {
-							Text(
-								text = "Active AI Backend",
-								style = MaterialTheme.typography.titleSmall,
-								color = NemuriTheme.colors.textPrimary,
-							)
-							Surface(
-								color = NemuriTheme.colors.mergePurple.copy(alpha = 0.16f),
-								shape = NemuriTheme.pillShape(),
-							) {
-								Text(
-									text = uiState.activeAiEngineLabel,
-									style = MaterialTheme.typography.labelSmall,
-									color = NemuriTheme.colors.mergePurple,
-									maxLines = 1,
-									overflow = TextOverflow.Ellipsis,
-									modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-								)
-							}
-						}
-						Text(
-							text = "Spoiler-quarantined \"Where Was I?\" story recaps",
-							style = MaterialTheme.typography.bodySmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-					}
-				}
-
-				OutlinedButton(
-					onClick = onTestAiBackend,
-					enabled = !uiState.isTestingAi,
-					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.65f)),
-					shape = NemuriTheme.shape(10.dp),
-					contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-				) {
-					if (uiState.isTestingAi) {
-						CircularProgressIndicator(
-							color = NemuriTheme.colors.cyan,
-							strokeWidth = 2.dp,
-							modifier = Modifier.size(14.dp),
-						)
-						Spacer(Modifier.width(6.dp))
-						Text("Testing…", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.cyan)
-					} else {
-						Icon(
-							imageVector = Icons.Default.NetworkCheck,
-							contentDescription = null,
-							tint = NemuriTheme.colors.cyan,
-							modifier = Modifier.size(15.dp),
-						)
-						Spacer(Modifier.width(5.dp))
-						Text("Test AI Backend", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.cyan)
-					}
-				}
-			}
-
-			uiState.aiTestResult?.let { res ->
-				Surface(
-					color = if (res.ok) NemuriTheme.colors.healthy.copy(alpha = 0.14f) else NemuriTheme.colors.danger.copy(alpha = 0.14f),
-					shape = NemuriTheme.shape(10.dp),
-					border = BorderStroke(
-						1.dp,
-						if (res.ok) NemuriTheme.colors.healthy.copy(alpha = 0.5f) else NemuriTheme.colors.danger.copy(alpha = 0.5f),
-					),
-					modifier = Modifier.fillMaxWidth(),
-				) {
-					Row(
-						modifier = Modifier.padding(10.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.spacedBy(8.dp),
-					) {
-						Icon(
-							imageVector = if (res.ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
-							contentDescription = null,
-							tint = if (res.ok) NemuriTheme.colors.healthy else NemuriTheme.colors.danger,
-							modifier = Modifier.size(17.dp),
-						)
-						Column(modifier = Modifier.weight(1f)) {
-							Text(
-								text = res.engineName,
-								style = MaterialTheme.typography.labelLarge,
-								color = NemuriTheme.colors.textPrimary,
-							)
-							Text(
-								text = res.message,
-								style = MaterialTheme.typography.bodySmall,
-								color = NemuriTheme.colors.textSecondary,
-								maxLines = 2,
-								overflow = TextOverflow.Ellipsis,
-							)
-						}
-					}
-				}
-			}
-		}
-
-		SettingsRowDivider()
-
-		// 2. Default Recap Depth (Brief vs Detailed segmented pills)
-		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(horizontal = 14.dp, vertical = 12.dp),
-			verticalArrangement = Arrangement.spacedBy(8.dp),
-		) {
-			Text(
-				text = "Default Recap Depth",
-				style = MaterialTheme.typography.titleSmall,
-				color = NemuriTheme.colors.textPrimary,
-			)
-			Text(
-				text = uiState.aiRecapDepth.description,
-				style = MaterialTheme.typography.bodySmall,
-				color = NemuriTheme.colors.textMuted,
-			)
-			Row(
-				modifier = Modifier.fillMaxWidth(),
-				horizontalArrangement = Arrangement.spacedBy(8.dp),
-			) {
-				val depthShape = NemuriTheme.shape(10.dp)
-				RecapDepth.entries.forEach { depth ->
-					val selected = uiState.aiRecapDepth == depth
-					Surface(
-						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = depthShape,
-						border = BorderStroke(
-							1.dp,
-							if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-						),
-						modifier = Modifier
-							.weight(1f)
-							.clip(depthShape)
-							.clickable { onSelectRecapDepth(depth) },
-					) {
-						Row(
-							modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-							horizontalArrangement = Arrangement.Center,
-							verticalAlignment = Alignment.CenterVertically,
-						) {
-							if (selected) {
-								Icon(
-									imageVector = Icons.Default.Check,
-									contentDescription = null,
-									tint = NemuriTheme.colors.cyan,
-									modifier = Modifier.size(14.dp),
-								)
-								Spacer(Modifier.width(4.dp))
-							}
-							Text(
-								text = depth.shortLabel,
-								style = MaterialTheme.typography.labelLarge,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-							)
-						}
-					}
-				}
-			}
-		}
-
-		if (showExtendedToggles) {
-			SettingsRowDivider()
-			SettingsToggleRow(
-				title = "Show Recap Card on Details",
-				subtitle = "Strictly spoiler-quarantined up to your current read chapter",
-				checked = uiState.isAiShowRecapCard,
-				onCheckedChange = onToggleShowRecapCard,
-			)
-			SettingsRowDivider()
-			SettingsToggleRow(
-				title = "Include Read Novel Excerpt",
-				subtitle = "Pass a short snippet from your last read chapter for richer novel recaps",
-				checked = uiState.isAiIncludeNovelExcerpt,
-				onCheckedChange = onToggleIncludeNovelExcerpt,
-			)
-		}
-
-		SettingsRowDivider()
-
-		// 3. Inline Synopsis Translation (G -> 文 ML Kit / AI status row) + Open AI Engine Studio button
-		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(14.dp),
-			verticalArrangement = Arrangement.spacedBy(10.dp),
-		) {
-			Row(
-				modifier = Modifier.fillMaxWidth(),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.SpaceBetween,
-			) {
-				Row(
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(10.dp),
-					modifier = Modifier.weight(1f),
-				) {
-					Icon(
-						imageVector = Icons.Default.Translate,
-						contentDescription = null,
-						tint = NemuriTheme.colors.cyan,
-						modifier = Modifier.size(20.dp),
-					)
-					Column(modifier = Modifier.weight(1f)) {
-						Text(
-							text = "Inline Synopsis Translation",
-							style = MaterialTheme.typography.titleSmall,
-							color = NemuriTheme.colors.textPrimary,
-						)
-						Text(
-							text = "On-device ML Kit & AI fallback ready on Manga Details",
-							style = MaterialTheme.typography.bodySmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-					}
-				}
-				Surface(
-					color = NemuriTheme.colors.tealContainer,
-					shape = NemuriTheme.shape(8.dp),
-					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.5f)),
-				) {
-					Text(
-						text = "G → 文 Ready",
-						style = MaterialTheme.typography.labelSmall,
-						fontWeight = FontWeight.SemiBold,
-						color = NemuriTheme.colors.cyan,
-						modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-					)
-				}
-			}
-
-			if (showOpenStudioButton) {
-				OutlinedButton(
-					onClick = onOpenAiSettings,
-					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.6f)),
-					shape = NemuriTheme.shape(12.dp),
-					modifier = Modifier.fillMaxWidth(),
-				) {
-					Icon(
-						imageVector = Icons.Default.AutoAwesome,
-						contentDescription = null,
-						tint = NemuriTheme.colors.cyan,
-						modifier = Modifier.size(16.dp),
-					)
-					Spacer(Modifier.width(8.dp))
-					Text(
-						text = "Open AI Engine Studio",
-						color = NemuriTheme.colors.cyan,
-						fontWeight = FontWeight.SemiBold,
-					)
-				}
-			}
-		}
-	}
 }
 
 @Composable
@@ -1539,7 +984,7 @@ private fun OnDeviceSafetyBanner() {
 			Icon(
 				imageVector = Icons.Default.AutoAwesome,
 				contentDescription = null,
-				tint = NemuriTheme.colors.mergePurple,
+				tint = MaterialTheme.colorScheme.secondary,
 				modifier = Modifier.size(24.dp),
 			)
 			Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1549,7 +994,7 @@ private fun OnDeviceSafetyBanner() {
 					color = NemuriTheme.colors.textPrimary,
 				)
 				Text(
-					text = "API keys stay Keystore-encrypted, local LLM weights auto-unload after 60s idle, and Neural/GPU upscalers pause under Battery Saver.",
+					text = "API keys stay Keystore-encrypted, local LLM weights auto-unload when launching the Reader, and Neural/GPU upscalers pause under Battery Saver.",
 					style = MaterialTheme.typography.bodySmall,
 					color = NemuriTheme.colors.textMuted,
 				)

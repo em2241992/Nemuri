@@ -30,8 +30,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,12 +42,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -599,7 +598,7 @@ fun ExploreScreen(
 				val url = sheetTile.homeUrl
 				if (!url.isNullOrBlank()) {
 					SheetActionRow(
-						icon = Icons.Default.OpenInBrowser,
+						icon = Icons.Rounded.Public,
 						label = "Open Site in WebView",
 						onClick = {
 							runCatching {
@@ -645,17 +644,18 @@ fun ExploreScreen(
 				contentPadding = PaddingValues(bottom = 12.dp),
 			) {
 				items(variants, key = { it.languageCode }) { variant ->
+					val langShape = NemuriTheme.shapes.tileShape
 					Surface(
 						color = if (variant.isActive) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
+						shape = langShape,
 						modifier = Modifier
 							.fillMaxWidth()
 							.border(
 								1.dp,
 								if (variant.isActive) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								RoundedCornerShape(12.dp),
+								langShape,
 							)
-							.clip(RoundedCornerShape(12.dp))
+							.clip(langShape)
 							.clickable {
 								viewModel.selectTileLanguage(pickerTile, variant.languageCode)
 								languagePickerTile = null
@@ -823,120 +823,30 @@ private fun ExploreSegmentedTabs(
 	} else {
 		listOf(ExploreCatalogKind.MANGA, ExploreCatalogKind.NOVELS)
 	}
-	val containerShape = NemuriTheme.shape(16.dp)
-	val tabShape = NemuriTheme.shape(12.dp)
-	val badgePillShape = NemuriTheme.pillShape()
-
-	Surface(
-		color = NemuriTheme.colors.surfaceElevated.copy(alpha = 0.72f),
-		shape = containerShape,
-		border = BorderStroke(1.dp, NemuriTheme.colors.border),
-		modifier = modifier
-			.fillMaxWidth()
-			.yorhaTacticalBrackets(),
-	) {
-		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(4.dp),
-			horizontalArrangement = Arrangement.spacedBy(4.dp),
-			verticalAlignment = Alignment.CenterVertically,
-		) {
-			orderedKinds.forEach { kind ->
-				val selected = selectedKind == kind
-				val count = if (kind == ExploreCatalogKind.MANGA) mangaCount else novelCount
-				val bg by animateColorAsState(
-					targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
-					label = "exploreKindTabBg_${kind.name}",
-				)
-				val fg by animateColorAsState(
-					targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else NemuriTheme.colors.textSecondary,
-					label = "exploreKindTabFg_${kind.name}",
-				)
-				Surface(
-					onClick = { onSelectKind(kind) },
-					color = bg,
-					shape = tabShape,
-					border = if (selected) {
-						BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.5f))
-					} else {
-						null
-					},
-					modifier = Modifier
-						.weight(1f)
-						.height(38.dp),
-				) {
-					Row(
-						modifier = Modifier.padding(horizontal = 8.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.Center,
-					) {
-						Text(
-							text = if (count > 0) "${kind.label} ($count)" else kind.label,
-							style = MaterialTheme.typography.labelLarge,
-							fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-							color = fg,
-							maxLines = 1,
-							overflow = TextOverflow.Ellipsis,
-						)
-					}
-				}
+	val items = orderedKinds.map { kind ->
+		val count = if (kind == ExploreCatalogKind.MANGA) mangaCount else novelCount
+		org.nemuri.app.ui.components.NemuriSegmentedTabItem(
+			label = if (count > 0) "${kind.label} ($count)" else kind.label,
+			icon = if (kind == ExploreCatalogKind.MANGA) Icons.Default.Explore else Icons.AutoMirrored.Filled.MenuBook,
+		)
+	} + org.nemuri.app.ui.components.NemuriSegmentedTabItem(
+		label = "Manage",
+		icon = Icons.Default.Extension,
+		badgeCount = if (hasExtensionUpdates) 1 else 0,
+	)
+	val selectedIndex = orderedKinds.indexOf(selectedKind).coerceAtLeast(0)
+	org.nemuri.app.ui.components.NemuriSegmentedTabBar(
+		items = items,
+		selectedIndex = selectedIndex,
+		onSelect = { index ->
+			if (index < orderedKinds.size) {
+				onSelectKind(orderedKinds[index])
+			} else {
+				onOpenManage()
 			}
-
-			// 3rd Segmented Tab: Manage (opens Extensions Catalog + shows update badge)
-			Box(modifier = Modifier.weight(1f)) {
-				Surface(
-					onClick = onOpenManage,
-					color = androidx.compose.ui.graphics.Color.Transparent,
-					shape = tabShape,
-					modifier = Modifier
-						.fillMaxWidth()
-						.height(38.dp),
-				) {
-					Row(
-						modifier = Modifier.padding(horizontal = 8.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.Center,
-					) {
-						Icon(
-							imageVector = Icons.Default.Extension,
-							contentDescription = null,
-							tint = if (hasExtensionUpdates) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-							modifier = Modifier.size(15.dp),
-						)
-						Spacer(modifier = Modifier.width(5.dp))
-						Text(
-							text = "Manage",
-							style = MaterialTheme.typography.labelLarge,
-							fontWeight = FontWeight.Medium,
-							color = if (hasExtensionUpdates) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-							maxLines = 1,
-						)
-					}
-				}
-
-				if (hasExtensionUpdates) {
-					Surface(
-						color = NemuriTheme.colors.cyan,
-						shape = badgePillShape,
-						modifier = Modifier
-							.align(Alignment.TopEnd)
-							.offset(x = (-4).dp, y = (-2).dp)
-							.border(1.5.dp, NemuriTheme.colors.surfaceElevated, badgePillShape),
-					) {
-						Text(
-							text = "UPD",
-							style = MaterialTheme.typography.labelSmall,
-							fontSize = 8.5.sp,
-							fontWeight = FontWeight.ExtraBold,
-							color = NemuriTheme.colors.onCyan,
-							modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-						)
-					}
-				}
-			}
-		}
-	}
+		},
+		modifier = modifier,
+	)
 }
 
 @Composable
@@ -1041,20 +951,21 @@ private fun ExploreSourceSquircleGridCell(
 					modifier = Modifier
 						.fillMaxSize()
 						.padding(4.dp)
-						.clip(RoundedCornerShape(14.dp)),
+						.clip(NemuriTheme.shape(14.dp)),
 				)
 			}
 
 			// Top-right corner indicator for Home Source or Pin
 			if (tile.isHomeSource || tile.isPinned) {
+				val cornerPinShape = NemuriTheme.shapes.pillOrSquare
 				Surface(
 					color = NemuriTheme.colors.cyan,
-					shape = CircleShape,
+					shape = cornerPinShape,
 					modifier = Modifier
 						.align(Alignment.TopEnd)
 						.offset(x = 3.dp, y = (-3).dp)
 						.size(17.dp)
-						.border(1.5.dp, NemuriTheme.colors.background, CircleShape),
+						.border(1.5.dp, NemuriTheme.colors.background, cornerPinShape),
 				) {
 					Box(contentAlignment = Alignment.Center) {
 						Icon(
@@ -1068,13 +979,14 @@ private fun ExploreSourceSquircleGridCell(
 			}
 
 			if (tile.isNsfw) {
+				val nsfwBadgeShape = NemuriTheme.shape(4.dp)
 				Surface(
 					color = NemuriTheme.colors.danger,
-					shape = RoundedCornerShape(4.dp),
+					shape = nsfwBadgeShape,
 					modifier = Modifier
 						.align(Alignment.BottomEnd)
 						.offset(x = 2.dp, y = 2.dp)
-						.border(1.dp, NemuriTheme.colors.background, RoundedCornerShape(4.dp)),
+						.border(1.dp, NemuriTheme.colors.background, nsfwBadgeShape),
 				) {
 					NonWrappingBadgeText(
 						text = "18+",
@@ -1160,7 +1072,7 @@ private fun ExploreSourceListCard(
 					},
 					modifier = Modifier
 						.fillMaxSize()
-						.clip(RoundedCornerShape(12.dp)),
+						.clip(NemuriTheme.shapes.tileShape),
 				)
 			}
 			Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1176,10 +1088,11 @@ private fun ExploreSourceListCard(
 						overflow = TextOverflow.Ellipsis,
 						modifier = Modifier.weight(1f, fill = false),
 					)
+					val badgeShape = NemuriTheme.shape(5.dp)
 					if (tile.isHomeSource) {
 						Surface(
 							color = NemuriTheme.colors.tealContainer,
-							shape = RoundedCornerShape(5.dp),
+							shape = badgeShape,
 						) {
 							NonWrappingBadgeText(
 								text = "HUB",
@@ -1199,11 +1112,12 @@ private fun ExploreSourceListCard(
 					overflow = TextOverflow.Ellipsis,
 				)
 				if (tile.isNovel || tile.isNsfw) {
+					val tagBadgeShape = NemuriTheme.shape(5.dp)
 					Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
 						if (tile.isNovel) {
 							Surface(
 								color = NemuriTheme.colors.cyan.copy(alpha = 0.16f),
-								shape = RoundedCornerShape(5.dp),
+								shape = tagBadgeShape,
 							) {
 								NonWrappingBadgeText(
 									text = "NOVEL",
@@ -1216,7 +1130,7 @@ private fun ExploreSourceListCard(
 						if (tile.isNsfw) {
 							Surface(
 								color = NemuriTheme.colors.danger.copy(alpha = 0.18f),
-								shape = RoundedCornerShape(5.dp),
+								shape = tagBadgeShape,
 							) {
 								NonWrappingBadgeText(
 									text = "18+",
@@ -1247,10 +1161,12 @@ private fun ExploreSourceListCard(
 @Composable
 private fun SectionHeading(text: String) {
 	Text(
-		text = text,
-		style = MaterialTheme.typography.labelSmall,
-		fontWeight = FontWeight.Bold,
-		color = NemuriTheme.colors.cyan,
+		text = text.uppercase(),
+		style = MaterialTheme.typography.labelMedium,
+		fontSize = 12.sp,
+		fontWeight = FontWeight.SemiBold,
+		letterSpacing = 0.8.sp,
+		color = MaterialTheme.colorScheme.primary,
 		modifier = Modifier
 			.padding(top = 4.dp, bottom = 2.dp)
 			.yorhaTacticalBrackets()
@@ -1266,13 +1182,14 @@ private fun SheetActionRow(
 	onClick: () -> Unit,
 ) {
 	val color = if (isDestructive) NemuriTheme.colors.danger else NemuriTheme.colors.textPrimary
+	val rowShape = NemuriTheme.shapes.tileShape
 	Surface(
 		color = NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(12.dp),
+		shape = rowShape,
 		modifier = Modifier
 			.fillMaxWidth()
-			.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(12.dp))
-			.clip(RoundedCornerShape(12.dp))
+			.border(1.dp, NemuriTheme.colors.border, rowShape)
+			.clip(rowShape)
 			.clickable(onClick = onClick),
 	) {
 		Row(

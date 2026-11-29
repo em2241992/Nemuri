@@ -150,15 +150,20 @@ class LibraryDuplicateCache @Inject constructor(
 
 		val db = databaseProvider.get()
 		val novelSourceIds = settings.novelSourceIds
-		val (seeds, trackerByManga) = withContext(Dispatchers.IO) {
+		val (seeds, trackerByManga, masterByManga) = withContext(Dispatchers.IO) {
 			val favSeeds = db.getFavouritesDao().findDuplicateSeeds()
 			val scrobbleRows = db.getScrobblingDao().findAllKeys()
+			val crosswalkBridges = runCatching { db.getCrosswalkDao().findAllBridges() }.getOrDefault(emptyList())
 			val trackerMap = HashMap<Long, MutableSet<Long>>()
 			for (row in scrobbleRows) {
 				val key = (row.scrobbler.toLong() shl 48) xor row.targetId
 				trackerMap.getOrPut(row.mangaId) { HashSet(2) }.add(key)
 			}
-			favSeeds to trackerMap
+			val masterMap = HashMap<Long, Long>(crosswalkBridges.size)
+			for (b in crosswalkBridges) {
+				masterMap[b.mangaId] = b.masterWorkId
+			}
+			Triple(favSeeds, trackerMap, masterMap)
 		}
 
 		if (seeds.size < 2) {
@@ -185,6 +190,7 @@ class LibraryDuplicateCache @Inject constructor(
 			val allSigs: List<ParsedTitleSignature>,
 			val indexTokens: List<String>,
 			val trackers: Set<Long>,
+			val masterWorkId: Long?,
 		)
 
 		val prepared = withContext(Dispatchers.Default) {
@@ -232,6 +238,7 @@ class LibraryDuplicateCache @Inject constructor(
 					allSigs = allSigs,
 					indexTokens = tokenSet.toList(),
 					trackers = trackerByManga[seed.mangaId].orEmpty(),
+					masterWorkId = masterByManga[seed.mangaId],
 				)
 			}
 		}
@@ -248,11 +255,15 @@ class LibraryDuplicateCache @Inject constructor(
 
 		withContext(Dispatchers.Default) {
 			val trackerBuckets = HashMap<Long, MutableList<Int>>()
+			val masterBuckets = HashMap<Long, MutableList<Int>>()
 			val coreTitleBuckets = HashMap<String, MutableList<Int>>()
 
 			for (p in prepared) {
 				for (tKey in p.trackers) {
 					trackerBuckets.getOrPut(tKey) { ArrayList(2) }.add(p.index)
+				}
+				p.masterWorkId?.let { mWorkId ->
+					masterBuckets.getOrPut(mWorkId) { ArrayList(2) }.add(p.index)
 				}
 				val kind = if (p.isNovel) 'N' else 'M'
 				val seenCores = HashSet<String>(p.allSigs.size)
@@ -320,6 +331,7 @@ class LibraryDuplicateCache @Inject constructor(
 			}
 
 			for (group in trackerBuckets.values) evaluateTier1Group(group, isTrackerBucket = true)
+			for (group in masterBuckets.values) evaluateTier1Group(group, isTrackerBucket = true)
 			for (group in coreTitleBuckets.values) evaluateTier1Group(group, isTrackerBucket = false)
 		}
 

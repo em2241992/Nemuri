@@ -60,8 +60,9 @@ graphicsShapes = "1.1.0"
 mlkitGenAiPrompt = "1.0.0-beta5"
 mlkitGenAiSummarization = "1.0.0-beta1"
 litertlm = "0.20.0"
+litert = "2.4.0"
 onnxruntime = "1.32.0"
-qnn = "2.33.0"
+qnn = "2.52.0"
 
 [libraries]
 acra-dialog = { module = "ch.acra:acra-dialog", version.ref = "acra" }
@@ -152,6 +153,7 @@ androidx-graphics-shapes = { module = "androidx.graphics:graphics-shapes", versi
 mlkit-genai-prompt = { module = "com.google.mlkit:genai-prompt", version.ref = "mlkitGenAiPrompt" }
 mlkit-genai-summarization = { module = "com.google.mlkit:genai-summarization", version.ref = "mlkitGenAiSummarization" }
 litertlm-android = { module = "com.google.ai.edge.litertlm:litertlm-android", version.ref = "litertlm" }
+litert-npu-qualcomm = { module = "com.google.ai.edge.litert:litert-npu-runtime-qualcomm", version.ref = "litert" }
 onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime" }
 qnn-litert-delegate = { module = "com.qualcomm.qti:qnn-litert-delegate", version.ref = "qnn" }
 qnn-runtime = { module = "com.qualcomm.qti:qnn-runtime", version.ref = "qnn" }

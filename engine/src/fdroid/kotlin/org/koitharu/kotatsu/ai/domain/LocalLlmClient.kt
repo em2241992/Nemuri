@@ -17,9 +17,18 @@ class LocalLlmClient @Inject constructor() {
 	private val _isModelLoadedInRam = MutableStateFlow(false)
 	val isModelLoadedInRam: StateFlow<Boolean> = _isModelLoadedInRam.asStateFlow()
 
+	private val _activeDelegateStatus = MutableStateFlow("Local LLM runtime unavailable on F-Droid")
+	val activeDelegateStatus: StateFlow<String> = _activeDelegateStatus.asStateFlow()
+
 	fun hasReadyModel(): Boolean = false
 
 	fun activeModelLabel(): String = "Local LLM (Unavailable on F-Droid)"
+
+	fun computeDelegateStatusLabel(
+		accel: LocalLlmAccelerator = LocalLlmAccelerator.AUTO,
+	): String = "Local LLM runtime unavailable on F-Droid"
+
+	fun refreshDelegateStatus(): String = _activeDelegateStatus.value
 
 	suspend fun generate(
 		systemPrompt: String,

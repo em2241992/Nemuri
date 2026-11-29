@@ -31,18 +31,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.PlayArrow
@@ -187,42 +189,37 @@ fun FeedScreen(
 		}
 
 		// Row 1: 4 Equal-Width Persisted Mode Tabs (Hub | Updates | Gallery | For You)
-		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(horizontal = 14.dp, vertical = 4.dp),
-			horizontalArrangement = Arrangement.spacedBy(6.dp),
-			verticalAlignment = Alignment.CenterVertically,
-		) {
-			FeedModePill(
+		val feedTabs = listOf(
+			org.nemuri.app.ui.components.NemuriSegmentedTabItem(
 				label = "Hub",
-				badgeCount = 0,
-				selected = uiState.mode == FeedScreenMode.HUB,
-				onClick = { viewModel.setMode(FeedScreenMode.HUB) },
-				modifier = Modifier.weight(1f),
-			)
-			FeedModePill(
+				icon = Icons.Default.Dashboard,
+			),
+			org.nemuri.app.ui.components.NemuriSegmentedTabItem(
 				label = "Updates",
+				icon = Icons.Default.Bolt,
 				badgeCount = uiState.unreadCount,
-				selected = uiState.mode == FeedScreenMode.UPDATES,
-				onClick = { viewModel.setMode(FeedScreenMode.UPDATES) },
-				modifier = Modifier.weight(1f),
-			)
-			FeedModePill(
+			),
+			org.nemuri.app.ui.components.NemuriSegmentedTabItem(
 				label = "Gallery",
-				badgeCount = 0,
-				selected = uiState.mode == FeedScreenMode.GALLERY,
-				onClick = { viewModel.setMode(FeedScreenMode.GALLERY) },
-				modifier = Modifier.weight(1f),
-			)
-			FeedModePill(
+				icon = Icons.Default.GridView,
+			),
+			org.nemuri.app.ui.components.NemuriSegmentedTabItem(
 				label = "For You",
-				badgeCount = 0,
-				selected = uiState.mode == FeedScreenMode.FOR_YOU,
-				onClick = { viewModel.setMode(FeedScreenMode.FOR_YOU) },
-				modifier = Modifier.weight(1f),
-			)
-		}
+				icon = Icons.Default.AutoAwesome,
+			),
+		)
+		val modeOrder = listOf(
+			FeedScreenMode.HUB,
+			FeedScreenMode.UPDATES,
+			FeedScreenMode.GALLERY,
+			FeedScreenMode.FOR_YOU,
+		)
+		org.nemuri.app.ui.components.NemuriSegmentedTabBar(
+			items = feedTabs,
+			selectedIndex = modeOrder.indexOf(uiState.mode).coerceAtLeast(0),
+			onSelect = { idx -> viewModel.setMode(modeOrder[idx]) },
+			modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+		)
 
 		// Row 2: Decluttered Full-Width Secondary Filter Chips (All | Unread | Downloaded | Not in Library)
 		LazyRow(
@@ -402,16 +399,17 @@ fun FeedScreen(
 					color = NemuriTheme.colors.cyan,
 				)
 
+				val optionTileShape = NemuriTheme.shapes.tileShape
 				Surface(
 					color = if (isMatchingLibrary) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
+					shape = optionTileShape,
 					border = BorderStroke(
 						1.dp,
 						if (isMatchingLibrary) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 					),
 					modifier = Modifier
 						.fillMaxWidth()
-						.clip(RoundedCornerShape(12.dp))
+						.clip(optionTileShape)
 						.clickable { appSettings.feedGridColumnsOverride = 0 },
 				) {
 					Row(
@@ -450,14 +448,14 @@ fun FeedScreen(
 						val selected = layoutPrefs.feedGridColumnsOverride == cols
 						Surface(
 							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(12.dp),
+							shape = optionTileShape,
 							border = BorderStroke(
 								width = if (selected) 1.5.dp else 1.dp,
 								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 							),
 							modifier = Modifier
 								.weight(1f)
-								.clip(RoundedCornerShape(12.dp))
+								.clip(optionTileShape)
 								.clickable { appSettings.feedGridColumnsOverride = cols },
 						) {
 							Box(
@@ -486,18 +484,19 @@ fun FeedScreen(
 					modifier = Modifier.fillMaxWidth(),
 					horizontalArrangement = Arrangement.spacedBy(8.dp),
 				) {
+					val pillChipShape = NemuriTheme.shapes.pillOrSquare
 					CoverAspectRatio.entries.forEach { ratio ->
 						val selected = layoutPrefs.coverAspectRatio == ratio
 						Surface(
 							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(999.dp),
+							shape = pillChipShape,
 							border = BorderStroke(
 								1.dp,
 								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 							),
 							modifier = Modifier
 								.weight(1f)
-								.clip(RoundedCornerShape(999.dp))
+								.clip(pillChipShape)
 								.clickable { appSettings.coverAspectRatio = ratio },
 						) {
 							Box(
@@ -519,25 +518,29 @@ fun FeedScreen(
 
 				Text(
 					text = "GUTTER DENSITY",
-					style = MaterialTheme.typography.labelSmall,
-					color = NemuriTheme.colors.cyan,
+					style = MaterialTheme.typography.labelMedium,
+					fontSize = 12.sp,
+					fontWeight = FontWeight.SemiBold,
+					letterSpacing = 0.8.sp,
+					color = MaterialTheme.colorScheme.primary,
 				)
 				Row(
 					modifier = Modifier.fillMaxWidth(),
 					horizontalArrangement = Arrangement.spacedBy(8.dp),
 				) {
+					val densityShape = NemuriTheme.shapes.pillOrSquare
 					GridGutterDensity.entries.forEach { density ->
 						val selected = layoutPrefs.gutterDensity == density
 						Surface(
 							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(999.dp),
+							shape = densityShape,
 							border = BorderStroke(
 								1.dp,
 								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 							),
 							modifier = Modifier
 								.weight(1f)
-								.clip(RoundedCornerShape(999.dp))
+								.clip(densityShape)
 								.clickable { appSettings.gridGutterDensity = density },
 						) {
 							Box(
@@ -606,14 +609,15 @@ fun FeedScreen(
 					HorizontalDivider(color = NemuriTheme.colors.border)
 				}
 
+				val sheetTileShape = NemuriTheme.shapes.tileShape
 				if (uiState.enabledSources.isNotEmpty()) {
 					Surface(
 						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
+						shape = sheetTileShape,
 						border = BorderStroke(1.dp, NemuriTheme.colors.border),
 						modifier = Modifier
 							.fillMaxWidth()
-							.clip(RoundedCornerShape(12.dp))
+							.clip(sheetTileShape)
 							.clickable {
 								showFeedDisplaySheet = false
 								showHomeSourcePicker = true
@@ -639,11 +643,11 @@ fun FeedScreen(
 				if (uiState.totalCount > 0 || uiState.readFeedCount > 0) {
 					Surface(
 						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
+						shape = sheetTileShape,
 						border = BorderStroke(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.45f)),
 						modifier = Modifier
 							.fillMaxWidth()
-							.clip(RoundedCornerShape(12.dp))
+							.clip(sheetTileShape)
 							.clickable {
 								showFeedDisplaySheet = false
 								showClearDialog = true
@@ -693,17 +697,18 @@ fun FeedScreen(
 				) {
 					items(filteredSources, key = { "hub_pick:${it.sourceName}" }) { opt ->
 						val isSelected = opt.sourceName == uiState.homeSource?.sourceName
+						val pickShape = NemuriTheme.shapes.tileShape
 						Surface(
 							color = if (isSelected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(12.dp),
+							shape = pickShape,
 							modifier = Modifier
 								.fillMaxWidth()
 								.border(
 									1.dp,
 									if (isSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									RoundedCornerShape(12.dp),
+									pickShape,
 								)
-								.clip(RoundedCornerShape(12.dp))
+								.clip(pickShape)
 								.clickable {
 									viewModel.setHomeSource(opt.sourceName)
 									showHomeSourcePicker = false
@@ -1032,7 +1037,7 @@ private fun FeedHubView(
 					}
 				}
 
-				// 2. Compact Updates Preview ("See all ->" jumps to Updates)
+				// 2. Compact Updates Horizontal Cover Carousel ("See all ->" jumps to Updates)
 				if (uiState.hubUpdates.isNotEmpty()) {
 					item(key = "hub_updates_header") {
 						HubSectionHeader(
@@ -1041,41 +1046,17 @@ private fun FeedHubView(
 							onAction = onSeeAllUpdates,
 						)
 					}
-					items(uiState.hubUpdates, key = { "hub_upd:${it.logId}" }) { entry ->
-						val shareKey = "feed-hub-${entry.logId}"
-						Box(
-							modifier = Modifier
-								.animateItem()
-								.padding(horizontal = 16.dp),
+					item(key = "hub_updates_row") {
+						LazyRow(
+							contentPadding = PaddingValues(horizontal = 16.dp),
+							horizontalArrangement = Arrangement.spacedBy(10.dp),
 						) {
-							if (swipeEnabled) {
-								SnappingSwipeRow(
-									rightLabel = if (entry.logItem.isNew) "Mark Read" else "Dismiss",
-									rightIcon = Icons.Default.MarkEmailRead,
-									onSwipeRight = { onMarkOrDismissEntry(entry) },
-									leftLabel = "Download",
-									onSwipeLeft = { onDownloadEntry(entry) },
-								) {
-									FeedEntryCard(
-										entry = entry,
-										sharedCoverKey = shareKey,
-										onOpenDetails = {
-											MangaTransferCache.put(entry.logItem.manga)
-											onOpenDetails(entry.logItem.manga, shareKey)
-										},
-										onOpenLatestChapter = {
-											val chId = entry.firstChapterId
-											MangaTransferCache.put(entry.logItem.manga)
-											if (chId != null) onOpenChapter(entry.logItem.manga, chId)
-											else onOpenDetails(entry.logItem.manga, shareKey)
-										},
-										onDownload = { onDownloadEntry(entry) },
-										onMarkRead = { onMarkOrDismissEntry(entry) },
-									)
-								}
-							} else {
-								FeedEntryCard(
+							items(uiState.hubUpdates, key = { "hub_upd:${it.logId}" }) { entry ->
+								val shareKey = "feed-hub-${entry.logId}"
+								HubUpdatePosterCard(
 									entry = entry,
+									cornerRadiusDp = cornerRadiusDp,
+									aspectRatio = aspectRatio,
 									sharedCoverKey = shareKey,
 									onOpenDetails = {
 										MangaTransferCache.put(entry.logItem.manga)
@@ -1087,8 +1068,6 @@ private fun FeedHubView(
 										if (chId != null) onOpenChapter(entry.logItem.manga, chId)
 										else onOpenDetails(entry.logItem.manga, shareKey)
 									},
-									onDownload = { onDownloadEntry(entry) },
-									onMarkRead = { onMarkOrDismissEntry(entry) },
 								)
 							}
 						}
@@ -1156,21 +1135,22 @@ private fun FeedHubView(
 					}
 				}
 
-				// 4. Pinned Home Source (Popular & Latest Updates) Carousels
+				// 4. Pinned Home Source (Popular & Latest Updates) Carousels with inline Source Dropdown + Refresh
 				if (uiState.homeSource != null) {
 					val home = uiState.homeSource
-					item(key = "hub_home_source_bar") {
-						HubHomeSourceBar(
-							homeSource = home,
-							isExplicitlyPinned = uiState.isHomeSourceExplicitlyPinned,
-							isLoading = uiState.isHomeSourceLoading,
-							canSwitch = uiState.enabledSources.size > 1,
-							onPickHomeSource = onPickHomeSource,
-							onRefresh = onRefreshHomeSource,
-						)
-					}
-
+					val canSwitchHome = uiState.enabledSources.size > 1
 					if (uiState.isHomeSourceLoading && uiState.homeCarousels.isEmpty()) {
+						item(key = "hub_home_loading_hdr") {
+							HubSectionHeader(
+								title = "POPULAR ON ${home.title.uppercase()}",
+								showTitleDropdownArrow = canSwitchHome,
+								onTitleClick = if (canSwitchHome) onPickHomeSource else null,
+								onRefreshClick = onRefreshHomeSource,
+								isRefreshing = true,
+								actionLabel = "Browse →",
+								onAction = { onOpenSourceBrowse(home.sourceName) },
+							)
+						}
 						item(key = "hub_home_loading") {
 							Row(
 								modifier = Modifier
@@ -1193,14 +1173,24 @@ private fun FeedHubView(
 							}
 						}
 					} else if (!uiState.homeSourceError.isNullOrBlank() && uiState.homeCarousels.isEmpty()) {
+						item(key = "hub_home_error_hdr") {
+							HubSectionHeader(
+								title = "POPULAR ON ${home.title.uppercase()}",
+								showTitleDropdownArrow = canSwitchHome,
+								onTitleClick = if (canSwitchHome) onPickHomeSource else null,
+								onRefreshClick = onRefreshHomeSource,
+								isRefreshing = uiState.isHomeSourceLoading,
+							)
+						}
 						item(key = "hub_home_error") {
+							val errCardShape = NemuriTheme.shape(14.dp)
 							Surface(
 								color = NemuriTheme.colors.card,
-								shape = RoundedCornerShape(14.dp),
+								shape = errCardShape,
 								modifier = Modifier
 									.padding(horizontal = 16.dp)
 									.fillMaxWidth()
-									.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp)),
+									.border(1.dp, NemuriTheme.colors.border, errCardShape),
 							) {
 								Column(
 									modifier = Modifier.padding(12.dp),
@@ -1219,12 +1209,13 @@ private fun FeedHubView(
 											uiState.homeSourceInteractive != null ||
 											!uiState.homeSourceBrowserUrl.isNullOrBlank() ||
 											!home.homeUrl.isNullOrBlank()
+										val smallActionShape = NemuriTheme.shape(8.dp)
 										if (hasChallenge) {
 											Surface(
 												color = NemuriTheme.colors.tealContainer,
-												shape = RoundedCornerShape(8.dp),
+												shape = smallActionShape,
 												modifier = Modifier
-													.clip(RoundedCornerShape(8.dp))
+													.clip(smallActionShape)
 													.clickable(onClick = onSolveChallenge),
 											) {
 												Text(
@@ -1240,7 +1231,7 @@ private fun FeedHubView(
 											style = MaterialTheme.typography.labelMedium,
 											color = NemuriTheme.colors.cyan,
 											modifier = Modifier
-												.clip(RoundedCornerShape(8.dp))
+												.clip(smallActionShape)
 												.clickable(onClick = onRefreshHomeSource)
 												.padding(horizontal = 8.dp, vertical = 5.dp),
 										)
@@ -1250,7 +1241,7 @@ private fun FeedHubView(
 												style = MaterialTheme.typography.labelMedium,
 												color = NemuriTheme.colors.textSecondary,
 												modifier = Modifier
-													.clip(RoundedCornerShape(8.dp))
+													.clip(smallActionShape)
 													.clickable(onClick = onPickHomeSource)
 													.padding(horizontal = 8.dp, vertical = 5.dp),
 											)
@@ -1260,10 +1251,15 @@ private fun FeedHubView(
 							}
 						}
 					} else {
-						uiState.homeCarousels.forEach { carousel ->
+						uiState.homeCarousels.forEachIndexed { index, carousel ->
 							item(key = "hub_carousel_hdr_${carousel.id}") {
+								val isPrimaryHomeHeader = index == 0
 								HubSectionHeader(
 									title = carousel.title.uppercase(),
+									showTitleDropdownArrow = isPrimaryHomeHeader && canSwitchHome,
+									onTitleClick = if (isPrimaryHomeHeader && canSwitchHome) onPickHomeSource else null,
+									onRefreshClick = if (isPrimaryHomeHeader) onRefreshHomeSource else null,
+									isRefreshing = isPrimaryHomeHeader && uiState.isHomeSourceLoading,
 									actionLabel = "Browse →",
 									onAction = { onOpenSourceBrowse(home.sourceName) },
 								)
@@ -1618,7 +1614,7 @@ private fun FeedGalleryStreamView(
 		return
 	}
 
-	val safeCorner = layoutPrefs.cardCornerRadiusDp.coerceIn(0, 24)
+	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else layoutPrefs.cardCornerRadiusDp.coerceIn(0, 24)
 	val aspectRatio = layoutPrefs.coverAspectRatio.ratio
 	val outerPad = layoutPrefs.gutterDensity.outerPaddingDp.dp
 	val gridGap = layoutPrefs.gutterDensity.spacingDp.dp
@@ -1689,18 +1685,19 @@ private fun FeedGalleryStreamView(
 						verticalAlignment = Alignment.CenterVertically,
 						horizontalArrangement = Arrangement.spacedBy(4.dp),
 					) {
+						val dotShape = NemuriTheme.shapes.pillOrSquare
 						if (isNew) {
 							Box(
 								modifier = Modifier
 									.size(8.dp)
-									.background(NemuriTheme.colors.cyan, CircleShape)
-									.border(1.dp, NemuriTheme.colors.dock, CircleShape),
+									.background(NemuriTheme.colors.cyan, dotShape)
+									.border(1.dp, NemuriTheme.colors.dock, dotShape),
 							)
 						}
 						if (entry.newChaptersCount > 0) {
 							Surface(
 								color = if (isNew) NemuriTheme.colors.cyan else NemuriTheme.colors.dock.copy(alpha = 0.88f),
-								shape = RoundedCornerShape(6.dp),
+								shape = NemuriTheme.shape(6.dp),
 							) {
 								NonWrappingBadgeText(
 									text = "+${entry.newChaptersCount}",
@@ -1903,12 +1900,13 @@ private fun FeedForYouView(
 							)
 						}
 
+						val refreshShape = NemuriTheme.shapes.pillOrSquare
 						Surface(
 							color = NemuriTheme.colors.surfaceElevated,
-							shape = CircleShape,
+							shape = refreshShape,
 							border = BorderStroke(1.dp, NemuriTheme.colors.border),
 							modifier = Modifier
-								.clip(CircleShape)
+								.clip(refreshShape)
 								.clickable(enabled = !uiState.isDiscoveryLoading, onClick = onRefresh),
 						) {
 							Row(
@@ -2116,6 +2114,10 @@ private fun TasteGenreFilterChip(
 private fun HubSectionHeader(
 	title: String,
 	subtitle: String? = null,
+	showTitleDropdownArrow: Boolean = false,
+	onTitleClick: (() -> Unit)? = null,
+	onRefreshClick: (() -> Unit)? = null,
+	isRefreshing: Boolean = false,
 	actionLabel: String? = null,
 	onAction: (() -> Unit)? = null,
 ) {
@@ -2127,15 +2129,41 @@ private fun HubSectionHeader(
 		horizontalArrangement = Arrangement.SpaceBetween,
 	) {
 		Column(modifier = Modifier.weight(1f)) {
-			Text(
-				text = title,
-				style = MaterialTheme.typography.labelSmall,
-				fontWeight = FontWeight.Bold,
-				color = NemuriTheme.colors.cyan,
+			Row(
 				modifier = Modifier
+					.then(
+						if (onTitleClick != null) {
+							Modifier
+								.clip(NemuriTheme.shape(6.dp))
+								.clickable(onClick = onTitleClick)
+						} else {
+							Modifier
+						},
+					)
 					.yorhaTacticalBrackets()
-					.padding(horizontal = 3.dp, vertical = 1.dp),
-			)
+					.padding(horizontal = 3.dp, vertical = 2.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(2.dp),
+			) {
+				Text(
+					text = title.uppercase(),
+					style = MaterialTheme.typography.labelMedium,
+					fontSize = 12.sp,
+					fontWeight = FontWeight.SemiBold,
+					letterSpacing = 0.8.sp,
+					color = MaterialTheme.colorScheme.primary,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+				)
+				if (showTitleDropdownArrow) {
+					Icon(
+						imageVector = Icons.Default.ArrowDropDown,
+						contentDescription = "Choose Home Source",
+						tint = MaterialTheme.colorScheme.primary,
+						modifier = Modifier.size(16.dp),
+					)
+				}
+			}
 			if (!subtitle.isNullOrBlank()) {
 				Text(
 					text = subtitle,
@@ -2144,15 +2172,138 @@ private fun HubSectionHeader(
 				)
 			}
 		}
-		if (!actionLabel.isNullOrBlank() && onAction != null) {
-			Text(
-				text = actionLabel,
-				style = MaterialTheme.typography.labelMedium,
-				color = NemuriTheme.colors.cyan,
+		Row(
+			verticalAlignment = Alignment.CenterVertically,
+			horizontalArrangement = Arrangement.spacedBy(4.dp),
+		) {
+			if (onRefreshClick != null) {
+				IconButton(
+					onClick = onRefreshClick,
+					enabled = !isRefreshing,
+					modifier = Modifier.size(28.dp),
+				) {
+					if (isRefreshing) {
+						CircularProgressIndicator(
+							color = MaterialTheme.colorScheme.primary,
+							strokeWidth = 2.dp,
+							modifier = Modifier.size(14.dp),
+						)
+					} else {
+						Icon(
+							imageVector = Icons.Default.Refresh,
+							contentDescription = "Reload Home Source",
+							tint = NemuriTheme.colors.textSecondary,
+							modifier = Modifier.size(16.dp),
+						)
+					}
+				}
+			}
+			if (!actionLabel.isNullOrBlank() && onAction != null) {
+				Text(
+					text = actionLabel,
+					style = MaterialTheme.typography.labelMedium,
+					color = MaterialTheme.colorScheme.primary,
+					modifier = Modifier
+						.clip(NemuriTheme.shape(8.dp))
+						.clickable(onClick = onAction)
+						.padding(horizontal = 6.dp, vertical = 4.dp),
+				)
+			}
+		}
+	}
+}
+
+@Composable
+private fun HubUpdatePosterCard(
+	entry: FeedEntryItem,
+	cornerRadiusDp: Int,
+	aspectRatio: Float,
+	sharedCoverKey: String,
+	onOpenDetails: () -> Unit,
+	onOpenLatestChapter: () -> Unit,
+) {
+	val manga = entry.logItem.manga
+	val isNew = entry.logItem.isNew
+	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
+	val coverShape = RoundedCornerShape(safeCorner.dp)
+	Column(
+		modifier = Modifier.width(112.dp),
+		verticalArrangement = Arrangement.spacedBy(5.dp),
+	) {
+		Box(
+			modifier = Modifier
+				.fillMaxWidth()
+				.aspectRatio(aspectRatio)
+				.clip(coverShape)
+				.border(
+					width = if (isNew) 1.2.dp else 1.dp,
+					color = if (isNew) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else NemuriTheme.colors.border,
+					shape = coverShape,
+				)
+				.clickable(onClick = onOpenDetails),
+		) {
+			MangaCoverImage(
+				manga = manga,
+				coverUrl = manga.coverUrl,
 				modifier = Modifier
-					.clip(RoundedCornerShape(8.dp))
-					.clickable(onClick = onAction)
-					.padding(horizontal = 6.dp, vertical = 4.dp),
+					.fillMaxSize()
+					.nemuriSharedCover(sharedCoverKey, safeCorner.dp),
+			)
+			if (isNew || entry.newChaptersCount > 0) {
+				Row(
+					modifier = Modifier
+						.align(Alignment.TopStart)
+						.padding(cornerSafeBadgeInset(safeCorner)),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(4.dp),
+				) {
+					val dotShape = NemuriTheme.shapes.pillOrSquare
+					if (isNew) {
+						Box(
+							modifier = Modifier
+								.size(7.dp)
+								.background(MaterialTheme.colorScheme.primary, dotShape)
+								.border(1.dp, NemuriTheme.colors.dock, dotShape),
+						)
+					}
+					if (entry.newChaptersCount > 0) {
+						Surface(
+							color = if (isNew) MaterialTheme.colorScheme.primary else NemuriTheme.colors.dock.copy(alpha = 0.88f),
+							shape = NemuriTheme.shape(6.dp),
+						) {
+							NonWrappingBadgeText(
+								text = "+${entry.newChaptersCount}",
+								color = if (isNew) MaterialTheme.colorScheme.onPrimary else NemuriTheme.colors.textPrimary,
+								fontSizeSp = 9f,
+								modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+							)
+						}
+					}
+				}
+			}
+		}
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.clip(NemuriTheme.shape(6.dp))
+				.clickable(onClick = onOpenLatestChapter)
+				.padding(horizontal = 2.dp),
+			verticalArrangement = Arrangement.spacedBy(2.dp),
+		) {
+			Text(
+				text = manga.title,
+				style = MaterialTheme.typography.labelMedium,
+				color = NemuriTheme.colors.textPrimary,
+				minLines = 2,
+				maxLines = 2,
+				overflow = TextOverflow.Ellipsis,
+			)
+			Text(
+				text = entry.shortChapterLabel.ifBlank { entry.sourceTitle },
+				style = MaterialTheme.typography.labelSmall,
+				color = if (isNew) MaterialTheme.colorScheme.primary else NemuriTheme.colors.textDim,
+				maxLines = 1,
+				overflow = TextOverflow.Ellipsis,
 			)
 		}
 	}
@@ -2167,7 +2318,7 @@ private fun ContinueReadingCard(
 	onResume: () -> Unit,
 	onOpenDetails: () -> Unit,
 ) {
-	val safeCorner = cornerRadiusDp.coerceIn(0, 24)
+	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
 	val coverShape = RoundedCornerShape(safeCorner.dp)
 	Column(
 		modifier = Modifier
@@ -2231,7 +2382,7 @@ private fun ContinueReadingCard(
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
-				.clip(RoundedCornerShape(8.dp))
+				.clip(NemuriTheme.shape(8.dp))
 				.clickable(onClick = onOpenDetails)
 				.padding(horizontal = 2.dp),
 			verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -2265,7 +2416,7 @@ private fun HubDiscoveryPosterCard(
 	sharedCoverKey: String,
 	onClick: () -> Unit,
 ) {
-	val safeCorner = cornerRadiusDp.coerceIn(0, 24)
+	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
 	val coverShape = RoundedCornerShape(safeCorner.dp)
 	Column(
 		modifier = Modifier
@@ -2294,7 +2445,7 @@ private fun HubDiscoveryPosterCard(
 			if (inLibrary) {
 				Surface(
 					color = NemuriTheme.colors.healthy.copy(alpha = 0.92f),
-					shape = RoundedCornerShape(6.dp),
+					shape = NemuriTheme.shape(6.dp),
 					modifier = Modifier
 						.align(Alignment.TopEnd)
 						.padding(cornerSafeBadgeInset(safeCorner)),
@@ -2465,13 +2616,14 @@ private fun FeedEntryCard(
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(12.dp),
 		) {
+			val thumbRadius = if (NemuriTheme.isSharpTacticalGeometry) 0.dp else 10.dp
 			MangaCoverImage(
 				manga = manga,
 				coverUrl = manga.coverUrl,
 				modifier = Modifier
 					.size(width = 52.dp, height = 74.dp)
-					.clip(RoundedCornerShape(10.dp))
-					.nemuriSharedCover(sharedCoverKey, 10.dp)
+					.clip(RoundedCornerShape(thumbRadius))
+					.nemuriSharedCover(sharedCoverKey, thumbRadius)
 					.clickable(onClick = onOpenDetails),
 			)
 
@@ -2494,7 +2646,7 @@ private fun FeedEntryCard(
 					if (isNew && entry.newChaptersCount > 0) {
 						Surface(
 							color = NemuriTheme.colors.cyan,
-							shape = RoundedCornerShape(6.dp),
+							shape = NemuriTheme.shape(6.dp),
 						) {
 							NonWrappingBadgeText(
 								text = "+${entry.newChaptersCount}",

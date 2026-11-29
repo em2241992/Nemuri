@@ -107,6 +107,12 @@ android {
 		}
 		jniLibs {
 			useLegacyPackaging = true
+			// QNN & LiteRT dispatch binaries are pre-stripped; skipping llvm-strip prevents OOMs and speeds up packaging.
+			keepDebugSymbols += [
+				"**/libQnn*.so",
+				"**/libLiteRt*.so",
+				"**/liblitertlm_jni.so",
+			]
 		}
 	}
 

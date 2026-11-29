@@ -12,9 +12,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
-import okhttp3.Request
+import org.koitharu.kotatsu.ai.data.AiSecretStore
+import org.koitharu.kotatsu.ai.data.HuggingFaceDownloadHelper
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.nemuri.app.core.ai.AiModelRegistry
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -33,84 +35,13 @@ class NeuralUpscaleModelManager @Inject constructor(
 	@ApplicationContext private val context: Context,
 	@BaseHttpClient private val okHttpClientProvider: Provider<OkHttpClient>,
 	private val settings: AppSettings,
+	private val secretStore: AiSecretStore,
 ) {
 
 	private val modelsDir: File
 		get() = File(context.filesDir, "upscale_models").apply { mkdirs() }
 
-	val catalog: List<NeuralUpscaleModelEntry> = listOf(
-		NeuralUpscaleModelEntry(
-			id = "span_2x_manga",
-			title = "SPAN 2x Manga & Line-Art",
-			subtitle = "Recommended fast SPAN halftone & ink restoration • ~1.6 MB",
-			fileName = "2xHFA2k_LUDVAE_SPAN_fp32_opset17.onnx",
-			downloadUrl = "https://huggingface.co/nesaorg/2xHFA2k_LUDVAE_SPAN_fp32_opset17/resolve/main/2xHFA2k_LUDVAE_SPAN_fp32_opset17.onnx",
-			approxSizeBytes = 1_655_053L,
-			nativeScale = 2,
-			isRecommended = true,
-			formatBadge = "ONNX",
-		),
-		NeuralUpscaleModelEntry(
-			id = "quicksr_small_int8_tflite",
-			title = "QuickSRNet Compact INT8",
-			subtitle = "Hardware-quantized LiteRT .tflite for NPU/GPU • ~44 KB",
-			fileName = "quicksrnetsmall_w8a8.tflite",
-			downloadUrl = "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/quicksrnetsmall/releases/v0.67.0/quicksrnetsmall-tflite-w8a8.zip",
-			approxSizeBytes = 43_672L,
-			nativeScale = 4,
-			formatBadge = "TFLite INT8",
-		),
-		NeuralUpscaleModelEntry(
-			id = "quicksr_small_fp_tflite",
-			title = "QuickSRNet Compact FP16",
-			subtitle = "Fast LiteRT .tflite NPU/GPU super-resolution • ~134 KB",
-			fileName = "quicksrnetsmall_float.tflite",
-			downloadUrl = "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/quicksrnetsmall/releases/v0.67.0/quicksrnetsmall-tflite-float.zip",
-			approxSizeBytes = 136_904L,
-			nativeScale = 4,
-			formatBadge = "TFLite FP16",
-		),
-		NeuralUpscaleModelEntry(
-			id = "waifu2x_upconv7_2x",
-			title = "Waifu2x UpConv-7 Anime 2x",
-			subtitle = "Fast 2x manga line restoration + denoise • ~2.1 MB",
-			fileName = "waifu2x_upconv7_anime_noise1_2x.onnx",
-			downloadUrl = "https://huggingface.co/lookx2/waifu2x_upconv7/resolve/main/waifu2x_upconv7_anime_noise1_2x.onnx",
-			approxSizeBytes = 2_212_306L,
-			nativeScale = 2,
-			formatBadge = "ONNX",
-		),
-		NeuralUpscaleModelEntry(
-			id = "realesr_animevideov3",
-			title = "Real-ESRGAN AnimeVideo v3",
-			subtitle = "Compact SRVGGNet restoration (clean 2x downsample) • ~2.4 MB",
-			fileName = "realesr_animevideov3_fp32.onnx",
-			downloadUrl = "https://huggingface.co/skillsafe-ai/realesr-animevideov3/resolve/main/model.onnx",
-			approxSizeBytes = 2_492_908L,
-			nativeScale = 4,
-			formatBadge = "ONNX",
-		),
-		NeuralUpscaleModelEntry(
-			id = "waifu2x_cunet_art_2x",
-			title = "Waifu2x CUNet Art 2x",
-			subtitle = "High-detail illustration & screentone cleanup • ~4.9 MB",
-			fileName = "waifu2x_cunet_art_noise1_scale2x.onnx",
-			downloadUrl = "https://huggingface.co/deepghs/waifu2x_onnx/resolve/main/20250502/onnx_models/cunet/art/noise1_scale2x.onnx",
-			approxSizeBytes = 5_178_591L,
-			nativeScale = 2,
-			formatBadge = "ONNX",
-		),
-		NeuralUpscaleModelEntry(
-			id = CUSTOM_MODEL_ID,
-			title = "Custom Imported Model (.onnx / .tflite)",
-			subtitle = "Import a custom RGB super-resolution .onnx or .tflite model",
-			fileName = "custom_upscaler.onnx",
-			downloadUrl = null,
-			approxSizeBytes = 0L,
-			nativeScale = 2,
-			formatBadge = "Custom",
-		),
-	)
+	val catalog: List<NeuralUpscaleModelEntry> = AiModelRegistry.upscalerModels
 
 	private val _downloadState = MutableStateFlow(NeuralModelDownloadState())
 	val downloadState: StateFlow<NeuralModelDownloadState> = _downloadState.asStateFlow()
@@ -138,21 +69,30 @@ class NeuralUpscaleModelManager @Inject constructor(
 		catalog.firstOrNull { it.id == modelId }
 
 	fun isModelDownloaded(modelId: String): Boolean =
-		getModelFile(modelId) != null
+		getModelFile(normalizeModelId(modelId)) != null
 
 	fun getModelFile(modelId: String): File? {
-		if (modelId == CUSTOM_MODEL_ID) {
+		val canonicalId = normalizeModelId(modelId)
+		if (canonicalId == CUSTOM_MODEL_ID) {
 			val customOnnx = File(modelsDir, "custom_upscaler.onnx").takeIf { it.isFile && it.length() > MIN_VALID_MODEL_BYTES }
 			val customTflite = File(modelsDir, CUSTOM_TFLITE_FILE_NAME).takeIf { it.isFile && it.length() > MIN_VALID_MODEL_BYTES }
 			return listOfNotNull(customOnnx, customTflite).maxByOrNull { it.lastModified() }
 		}
-		val entry = findEntry(modelId) ?: return null
+		val entry = findEntry(canonicalId) ?: return null
 		val file = File(modelsDir, entry.fileName)
 		return file.takeIf { it.isFile && it.length() > MIN_VALID_MODEL_BYTES }
 	}
 
-	fun resolveActiveReadyModel(): Pair<NeuralUpscaleModelEntry, File>? {
-		val selectedId = settings.neuralUpscaleModelId
+	fun resolveActiveReadyModel(isWebtoon: Boolean? = null): Pair<NeuralUpscaleModelEntry, File>? {
+		if (isWebtoon != null) {
+			val routeId = normalizeModelId(
+				if (isWebtoon) settings.neuralWebtoonDefaultModelId else settings.neuralMangaDefaultModelId,
+			)
+			getModelFile(routeId)?.let { file ->
+				findEntry(routeId)?.let { return it to file }
+			}
+		}
+		val selectedId = normalizeModelId(settings.neuralUpscaleModelId)
 		getModelFile(selectedId)?.let { file ->
 			findEntry(selectedId)?.let { return it to file }
 		}
@@ -191,13 +131,20 @@ class NeuralUpscaleModelManager @Inject constructor(
 			error = null,
 		)
 
-		val call = downloadHttpClient.newCall(Request.Builder().url(url).get().build())
-		activeCall = call
-
 		runCatching {
-			call.execute().use { resp ->
+			HuggingFaceDownloadHelper.executeGet(
+				client = downloadHttpClient,
+				initialUrl = url,
+				hfToken = secretStore.getHuggingFaceToken(),
+				onCallCreated = { activeCall = it },
+			).use { resp ->
 				if (!resp.isSuccessful) {
-					error("HTTP ${resp.code} while downloading ${entry.title}")
+					val authHint = if (resp.code == 401 || resp.code == 403) {
+						" (authentication required — add a HuggingFace token in AI Settings)"
+					} else {
+						""
+					}
+					error("HTTP ${resp.code} while downloading ${entry.title}$authHint")
 				}
 				val body = resp.body
 				val total = body.contentLength().takeIf { it > 0L } ?: entry.approxSizeBytes
@@ -356,8 +303,15 @@ class NeuralUpscaleModelManager @Inject constructor(
 	}
 
 	companion object {
-		const val CUSTOM_MODEL_ID = "custom_upscale_onnx"
+		const val CUSTOM_MODEL_ID = AiModelRegistry.CUSTOM_UPSCALER_MODEL_ID
 		private const val CUSTOM_TFLITE_FILE_NAME = "custom_upscaler.tflite"
 		private const val MIN_VALID_MODEL_BYTES = 16_384L
+
+		fun normalizeModelId(modelId: String): String = when (modelId.trim()) {
+			"realcugan_2x_conservative" -> "real_cugan_2x_conservative"
+			"quicksrnet_medium_fp16", "quicksrnet_large_fp16" -> "quicksr_small_fp_tflite"
+			"quicksrnet_medium_int8", "quicksrnet_small_int8" -> "quicksr_small_int8_tflite"
+			else -> modelId
+		}
 	}
 }

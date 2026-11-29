@@ -1,6 +1,7 @@
 package org.nemuri.app.ui.details
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.text.format.DateUtils
 import androidx.compose.runtime.Immutable
@@ -27,13 +28,19 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.koitharu.kotatsu.ai.data.MangaAiRecapEntity
 import org.koitharu.kotatsu.ai.domain.AiMode
+import org.koitharu.kotatsu.ai.domain.CharacterCodexAnswer
+import org.koitharu.kotatsu.ai.domain.CharacterCodexUseCase
+import org.koitharu.kotatsu.ai.domain.CodexContextSlice
 import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.RecapDepth
+import org.koitharu.kotatsu.ai.domain.StoryResonanceResult
+import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
 import org.koitharu.kotatsu.ai.domain.WhereWasIRecapUseCase
 import org.koitharu.kotatsu.alternatives.domain.MigrateUseCase
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
@@ -80,10 +87,20 @@ import org.koitharu.kotatsu.local.domain.model.LocalManga
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import org.koitharu.kotatsu.scrobbling.common.domain.Scrobbler
+import org.koitharu.kotatsu.scrobbling.common.domain.SyncProgressFromScrobblersUseCase
+import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerManga
+import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerMangaType
+import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
+import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblingInfo
+import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblingStatus
 import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
+import org.nemuri.app.core.cover.CoverRestoreResult
+import org.nemuri.app.core.cover.CoverVaultManager
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.NemuriToastManager
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Provider
 import kotlin.math.roundToInt
@@ -125,6 +142,19 @@ data class MangaTitleStats(
 	val activeDays: Int = 0,
 	val firstReadAt: Long = 0L,
 	val recentDailyPages: List<Pair<Long, Int>> = emptyList(),
+)
+
+@Immutable
+data class DetailsResonanceModalState(
+	val isLoading: Boolean = false,
+	val result: StoryResonanceResult? = null,
+)
+
+@Immutable
+data class DetailsCodexModalState(
+	val isLoading: Boolean = false,
+	val context: CodexContextSlice? = null,
+	val answer: CharacterCodexAnswer? = null,
 )
 
 @Immutable
@@ -175,6 +205,8 @@ data class MangaDetailsUiState(
 	val aiRecap: MangaAiRecapEntity? = null,
 	val isGeneratingRecap: Boolean = false,
 	val isRecapCardEnabled: Boolean = true,
+	val isResonanceEnabled: Boolean = true,
+	val isCharacterCodexEnabled: Boolean = true,
 	val aiModeLabel: String = "Auto",
 	val activeAiEngineLabel: String = "Auto",
 	val recapEngineBadgeLabel: String = "Auto",
@@ -189,6 +221,10 @@ data class MangaDetailsUiState(
 	val duplicateWinnerStrategy: DuplicateWinnerStrategy = DuplicateWinnerStrategy.MOST_CHAPTERS,
 	val detailsUiMode: DetailsUiMode = DetailsUiMode.COMPACT,
 	val quickScrollButtonsEnabled: Boolean = false,
+	val isFavouritesQuickAddEnabled: Boolean = false,
+	val connectedTrackers: List<ScrobblerService> = emptyList(),
+	val linkedTrackers: List<ScrobblingInfo> = emptyList(),
+	val isSyncingTrackers: Boolean = false,
 	val currentChapterPosition: Int = 0,
 	val unreadChaptersCount: Int = 0,
 	val primaryChapterShortLabel: String? = null,
@@ -234,7 +270,12 @@ class MangaDetailsViewModel @Inject constructor(
 	private val statsRepository: StatsRepository,
 	private val databaseProvider: Provider<MangaDatabase>,
 	private val recapUseCaseProvider: Provider<WhereWasIRecapUseCase>,
+	private val storyResonanceUseCaseProvider: Provider<StoryResonanceUseCase>,
+	private val characterCodexUseCaseProvider: Provider<CharacterCodexUseCase>,
 	private val aiRouterProvider: Provider<NemuriAiRouter>,
+	private val syncProgressFromScrobblersProvider: Provider<SyncProgressFromScrobblersUseCase>,
+	private val scrobblersProvider: Provider<Set<@JvmSuppressWildcards Scrobbler>>,
+	private val coverVaultManager: CoverVaultManager,
 	@BaseHttpClient private val httpClient: OkHttpClient,
 	@LocalStorageChanges private val localStorageChanges: SharedFlow<LocalManga?>,
 	private val settings: AppSettings,
@@ -264,10 +305,12 @@ class MangaDetailsViewModel @Inject constructor(
 	private val hasReadyLocalModelFlow = MutableStateFlow(false)
 	private val translationStateFlow = MutableStateFlow(SynopsisTranslationState())
 	private val sessionIncognitoFlow = MutableStateFlow(false)
+	private val syncingTrackersFlow = MutableStateFlow(false)
 	private var recapJob: Job? = null
 	private var translateJob: Job? = null
 	private var aiLabelJob: Job? = null
 	private var autoSanitizedStaleRecapMangaId: Long = 0L
+	private var autoReverseSyncedMangaId: Long = 0L
 
 	private val _uiState = MutableStateFlow(
 		MangaDetailsUiState(
@@ -278,6 +321,12 @@ class MangaDetailsViewModel @Inject constructor(
 		),
 	)
 	val uiState: StateFlow<MangaDetailsUiState> = _uiState.asStateFlow()
+
+	private val _resonanceUiState = MutableStateFlow(DetailsResonanceModalState())
+	val resonanceUiState: StateFlow<DetailsResonanceModalState> = _resonanceUiState.asStateFlow()
+
+	private val _codexUiState = MutableStateFlow(DetailsCodexModalState())
+	val codexUiState: StateFlow<DetailsCodexModalState> = _codexUiState.asStateFlow()
 
 	init {
 		refreshActiveAiEngineLabel()
@@ -334,6 +383,109 @@ class MangaDetailsViewModel @Inject constructor(
 		}
 	}
 
+	fun setFavouritesQuickAddEnabled(enabled: Boolean) {
+		settings.isFavouritesQuickAddEnabled = enabled
+	}
+
+	fun syncProgressFromTrackers(silent: Boolean = false) {
+		val manga = rawDetailsFlow.value?.toManga() ?: return
+		val branch = controlsFlow.value.branch
+		if (syncingTrackersFlow.value) return
+		viewModelScope.launch(Dispatchers.IO) {
+			syncingTrackersFlow.value = true
+			try {
+				val syncedChapter = runCatchingCancellable {
+					syncProgressFromScrobblersProvider.get().invoke(manga, branch)
+				}.getOrNull()
+				if (!silent) {
+					if (syncedChapter != null) {
+						toastManager.show("Synced progress to Ch. $syncedChapter from tracker")
+					} else {
+						toastManager.show("Progress is already up to date with trackers")
+					}
+				}
+			} finally {
+				syncingTrackersFlow.value = false
+			}
+		}
+	}
+
+	suspend fun searchTracker(service: ScrobblerService, query: String): List<ScrobblerManga> =
+		withContext(Dispatchers.IO) {
+			val scrobbler = scrobblersProvider.get().firstOrNull { it.scrobblerService == service && it.isEnabled }
+				?: return@withContext emptyList()
+			val isNovel = rawDetailsFlow.value?.toManga()?.let { it.source.isNovelSource || it.isEpub } == true
+			val type = if (isNovel) ScrobblerMangaType.NOVEL else ScrobblerMangaType.MANGA
+			runCatchingCancellable { scrobbler.findManga(query, 0, type) }.getOrDefault(emptyList())
+		}
+
+	fun linkTracker(service: ScrobblerService, targetId: Long) {
+		val manga = rawDetailsFlow.value?.toManga() ?: return
+		viewModelScope.launch(Dispatchers.IO) {
+			val scrobbler = scrobblersProvider.get().firstOrNull { it.scrobblerService == service && it.isEnabled }
+				?: return@launch
+			val fallbackStatus = if (uiState.value.history != null) ScrobblingStatus.READING else ScrobblingStatus.PLANNED
+			runCatchingCancellable {
+				val shouldPushLocal = scrobbler.linkManga(manga.id, targetId, fallbackStatus)
+				if (shouldPushLocal) {
+					val chId = uiState.value.history?.chapterId
+					if (chId != null) {
+						scrobbler.scrobble(manga, chId)
+					}
+				} else {
+					syncProgressFromScrobblersProvider.get().invoke(manga, controlsFlow.value.branch)
+				}
+			}.onSuccess {
+				toastManager.show("Linked tracker")
+			}.onFailure { err ->
+				toastManager.show(err.getDisplayMessage(context.resources))
+			}
+		}
+	}
+
+	fun updateTrackerProgress(
+		service: ScrobblerService,
+		chapter: Int,
+		rating: Float,
+		status: ScrobblingStatus?,
+		comment: String?,
+	) {
+		val mangaId = boundMangaId
+		if (mangaId == 0L) return
+		viewModelScope.launch(Dispatchers.IO) {
+			val scrobbler = scrobblersProvider.get().firstOrNull { it.scrobblerService == service && it.isEnabled }
+				?: return@launch
+			runCatchingCancellable {
+				val existing = scrobbler.getScrobblingInfoOrNull(mangaId)
+				if (existing != null && existing.chapter != chapter) {
+					scrobbler.updateChapterProgress(mangaId, chapter)
+				}
+				scrobbler.updateScrobblingInfo(
+					mangaId = mangaId,
+					rating = rating.coerceIn(0f, 1f),
+					status = status,
+					comment = comment,
+				)
+			}.onFailure { err ->
+				toastManager.show(err.getDisplayMessage(context.resources))
+			}
+		}
+	}
+
+	fun unlinkTracker(service: ScrobblerService) {
+		val mangaId = boundMangaId
+		if (mangaId == 0L) return
+		viewModelScope.launch(Dispatchers.IO) {
+			val scrobbler = scrobblersProvider.get().firstOrNull { it.scrobblerService == service }
+				?: return@launch
+			runCatchingCancellable {
+				scrobbler.unregisterScrobbling(mangaId)
+			}.onSuccess {
+				toastManager.show("Unlinked tracker")
+			}
+		}
+	}
+
 	fun bind(mangaId: Long, sourceName: String?) {
 		if (boundMangaId == mangaId && rawDetailsFlow.value != null) {
 			refreshActiveAiEngineLabel()
@@ -350,6 +502,8 @@ class MangaDetailsViewModel @Inject constructor(
 		autoSanitizedStaleRecapMangaId = 0L
 		translationStateFlow.value = SynopsisTranslationState()
 		sessionIncognitoFlow.value = false
+		autoReverseSyncedMangaId = 0L
+		syncingTrackersFlow.value = false
 		selectedChaptersFlow.value = emptySet()
 		relatedFlow.value = emptyList()
 		refreshActiveAiEngineLabel()
@@ -718,43 +872,74 @@ class MangaDetailsViewModel @Inject constructor(
 		}
 	}
 
-	fun setRecapDepth(depth: RecapDepth) {
+	fun setRecapDepth(
+		depth: RecapDepth,
+		quarantineLocked: Boolean = true,
+		focusQuery: String = "",
+		forceRefresh: Boolean = false,
+	) {
 		selectedRecapDepthFlow.value = depth
 		settings.aiRecapDepth = depth.key
 		val details = rawDetailsFlow.value
 		val state = uiState.value
 		if (details != null && state.history != null) {
-			val branchChapters = details.chapters[state.selectedBranch] ?: details.allChapters
-			val orderedAscending = if (branchChapters.size >= 2 && branchChapters.first().number > branchChapters.last().number) {
-				branchChapters.asReversed()
-			} else {
-				branchChapters
+			if (quarantineLocked && focusQuery.isBlank()) {
+				val branchChapters = details.chapters[state.selectedBranch] ?: details.allChapters
+				val orderedAscending = if (branchChapters.size >= 2 && branchChapters.first().number > branchChapters.last().number) {
+					branchChapters.asReversed()
+				} else {
+					branchChapters
+				}
+				val currentChapterId = state.history.chapterId
+				val rawIndex = orderedAscending.indexOfFirst { it.id == currentChapterId }
+				val effectiveIndex = when {
+					orderedAscending.isEmpty() -> -1
+					rawIndex >= 0 -> rawIndex
+					else -> 0
+				}
+				val readCount = if (effectiveIndex >= 0) effectiveIndex + 1 else 0
+				val targetChapterId = if (rawIndex >= 0) orderedAscending[rawIndex].id else currentChapterId
+				val cachedForDepth = recapUseCaseProvider.get().getCachedForDepth(
+					mangaId = details.toManga().id,
+					chapterId = targetChapterId,
+					readCount = readCount,
+					depth = depth,
+				)
+				if (cachedForDepth != null) {
+					depthPreviewRecapFlow.value = cachedForDepth
+				}
 			}
-			val currentChapterId = state.history.chapterId
-			val rawIndex = orderedAscending.indexOfFirst { it.id == currentChapterId }
-			val effectiveIndex = when {
-				orderedAscending.isEmpty() -> -1
-				rawIndex >= 0 -> rawIndex
-				else -> 0
-			}
-			val readCount = if (effectiveIndex >= 0) effectiveIndex + 1 else 0
-			val targetChapterId = if (rawIndex >= 0) orderedAscending[rawIndex].id else currentChapterId
-			val cachedForDepth = recapUseCaseProvider.get().getCachedForDepth(
-				mangaId = details.toManga().id,
-				chapterId = targetChapterId,
-				readCount = readCount,
-				depth = depth,
+			generateRecap(
+				forceRefresh = forceRefresh,
+				depthOverride = depth,
+				quarantineLocked = quarantineLocked,
+				focusQuery = focusQuery,
 			)
-			if (cachedForDepth != null) {
-				depthPreviewRecapFlow.value = cachedForDepth
-			}
-			generateRecap(forceRefresh = false, depthOverride = depth)
+		} else if (details != null) {
+			generateRecap(
+				forceRefresh = forceRefresh,
+				depthOverride = depth,
+				quarantineLocked = quarantineLocked,
+				focusQuery = focusQuery,
+			)
 		}
 	}
 
 	fun selectRecapDepth(depth: RecapDepth) = setRecapDepth(depth)
 
-	fun generateRecap(forceRefresh: Boolean = false, depthOverride: RecapDepth? = null) {
+	fun openWhereWasIDialog() {
+		openCharacterCodex(quarantineLocked = true)
+		if (uiState.value.aiRecap == null && !uiState.value.isGeneratingRecap) {
+			generateRecap(forceRefresh = false, depthOverride = uiState.value.recapDepth)
+		}
+	}
+
+	fun generateRecap(
+		forceRefresh: Boolean = false,
+		depthOverride: RecapDepth? = null,
+		quarantineLocked: Boolean = true,
+		focusQuery: String = "",
+	) {
 		val details = rawDetailsFlow.value ?: return
 		val state = uiState.value
 		val manga = details.toManga()
@@ -783,6 +968,8 @@ class MangaDetailsViewModel @Inject constructor(
 					descriptionText = details.description,
 					forceRefresh = forceRefresh,
 					depthOverride = requestedDepth,
+					quarantineLocked = quarantineLocked,
+					focusQuery = focusQuery,
 				)
 			}.onSuccess { generated ->
 				depthPreviewRecapFlow.value = generated
@@ -1007,9 +1194,23 @@ class MangaDetailsViewModel @Inject constructor(
 					it == AppSettings.KEY_INCOGNITO_NSFW ||
 					it == AppSettings.KEY_DUPLICATE_WINNER_STRATEGY ||
 					it == AppSettings.KEY_DETAILS_UI ||
-					it == AppSettings.KEY_QUICK_SCROLL_BUTTONS
+					it == AppSettings.KEY_QUICK_SCROLL_BUTTONS ||
+					it == AppSettings.KEY_FAVOURITES_QUICK_ADD
 			}
 			.onStart { emit(null) }
+
+		val scrobblersList = scrobblersProvider.get().sortedBy { it.scrobblerService.id }
+		val trackerInfosFlow = if (scrobblersList.isEmpty()) {
+			flowOf(emptyList())
+		} else {
+			combine(
+				scrobblersList.map { scrobbler ->
+					scrobbler.observeScrobblingInfo(mangaId).catch { emit(null) }
+				},
+			) { array ->
+				array.filterNotNull()
+			}
+		}
 
 		val bookmarksFlow = rawDetailsFlow.flatMapLatest { details ->
 			if (details != null) {
@@ -1047,7 +1248,10 @@ class MangaDetailsViewModel @Inject constructor(
 					it == AppSettings.KEY_AI_LOCAL_MODEL_ID ||
 					it == AppSettings.KEY_AI_GEMINI_MODEL ||
 					it == AppSettings.KEY_AI_REMOTE_URL ||
-					it == AppSettings.KEY_AI_REMOTE_MODEL
+					it == AppSettings.KEY_AI_REMOTE_MODEL ||
+					it == AppSettings.KEY_AI_REMOTE_ENABLED ||
+					it == AppSettings.KEY_AI_RESONANCE_ENABLED ||
+					it == AppSettings.KEY_AI_CHARACTER_CODEX_ENABLED
 			}
 			.onStart { emit(null) }
 
@@ -1143,6 +1347,18 @@ class MangaDetailsViewModel @Inject constructor(
 			meta.copy(translationState = trans)
 		}.combine(sessionIncognitoFlow) { meta, sessionIncog ->
 			meta.copy(isSessionIncognito = sessionIncog)
+		}.combine(trackerInfosFlow) { meta, linked ->
+			val connected = scrobblersList.filter { it.isEnabled }.map { it.scrobblerService }
+			if (linked.isNotEmpty() && autoReverseSyncedMangaId != mangaId && rawDetailsFlow.value != null) {
+				autoReverseSyncedMangaId = mangaId
+				syncProgressFromTrackers(silent = true)
+			}
+			meta.copy(
+				connectedTrackers = connected,
+				linkedTrackers = linked,
+			)
+		}.combine(syncingTrackersFlow) { meta, syncing ->
+			meta.copy(isSyncingTrackers = syncing)
 		}.combine(settingsPrefFlow) { meta, _ ->
 			meta.copy(
 				isGlobalIncognito = settings.isIncognitoModeEnabled,
@@ -1150,6 +1366,7 @@ class MangaDetailsViewModel @Inject constructor(
 				winnerStrategy = settings.duplicateWinnerStrategy,
 				detailsUiMode = settings.detailsUiMode,
 				quickScrollButtonsEnabled = settings.quickScrollButtonsMode != QuickScrollButtonsMode.OFF,
+				isFavouritesQuickAddEnabled = settings.isFavouritesQuickAddEnabled,
 			)
 		}
 
@@ -1348,6 +1565,8 @@ class MangaDetailsViewModel @Inject constructor(
 					aiRecap = meta.aiRecap,
 					isGeneratingRecap = meta.isGeneratingRecap,
 					isRecapCardEnabled = meta.isRecapCardEnabled,
+					isResonanceEnabled = settings.isResonanceEnabled,
+					isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
 					aiModeLabel = meta.aiModeLabel,
 					activeAiEngineLabel = meta.activeAiEngineLabel,
 					recapEngineBadgeLabel = meta.recapEngineBadgeLabel,
@@ -1362,6 +1581,10 @@ class MangaDetailsViewModel @Inject constructor(
 					duplicateWinnerStrategy = meta.winnerStrategy,
 					detailsUiMode = meta.detailsUiMode,
 					quickScrollButtonsEnabled = meta.quickScrollButtonsEnabled,
+					isFavouritesQuickAddEnabled = meta.isFavouritesQuickAddEnabled,
+					connectedTrackers = meta.connectedTrackers,
+					linkedTrackers = meta.linkedTrackers,
+					isSyncingTrackers = meta.isSyncingTrackers,
 					currentChapterPosition = currentChapterPosition,
 					unreadChaptersCount = unreadChaptersCount,
 					primaryChapterShortLabel = primaryChapterShortLabel,
@@ -1371,6 +1594,139 @@ class MangaDetailsViewModel @Inject constructor(
 					_uiState.value = state
 				}
 		}
+	}
+
+	suspend fun loadHeroCover(): File? {
+		val manga = _uiState.value.manga ?: return null
+		val targetUrl = _uiState.value.backdropUrl ?: _uiState.value.coverUrl
+		return coverVaultManager.loadHeroCover(manga, targetUrl)
+	}
+
+	suspend fun restoreCover2x(sourceFile: File): CoverRestoreResult? {
+		val res = coverVaultManager.restoreCover2x(sourceFile)
+		if (res != null) {
+			toastManager.show("${res.tierLabel} (${res.backendLabel})")
+		} else {
+			toastManager.show("Cover restore failed")
+		}
+		return res
+	}
+
+	fun saveCoverToGallery(bitmap: Bitmap) {
+		if (bitmap.isRecycled) return
+		val snapshot = bitmap.copy(bitmap.config ?: Bitmap.Config.ARGB_8888, false) ?: return
+		val title = _uiState.value.title
+		viewModelScope.launch {
+			try {
+				coverVaultManager.saveBitmapToGallery(snapshot, title)
+					.onSuccess { toastManager.show("Saved cover to Pictures/Nemuri") }
+					.onFailure { err -> toastManager.show(err.localizedMessage ?: "Failed to save cover") }
+			} finally {
+				if (!snapshot.isRecycled) snapshot.recycle()
+			}
+		}
+	}
+
+	fun setCoverAsLibraryCover(bitmap: Bitmap) {
+		if (bitmap.isRecycled) return
+		val manga = _uiState.value.manga ?: return
+		val snapshot = bitmap.copy(bitmap.config ?: Bitmap.Config.ARGB_8888, false) ?: return
+		viewModelScope.launch {
+			try {
+				coverVaultManager.setBitmapAsLibraryCover(manga, snapshot)
+					.onSuccess { newUri ->
+						rawDetailsFlow.update { details ->
+							details?.copy(
+								manga = details.toManga().copy(
+									coverUrl = newUri,
+									largeCoverUrl = newUri,
+								),
+							)
+						}
+						toastManager.show("Updated library cover")
+					}
+					.onFailure { err ->
+						toastManager.show(err.localizedMessage ?: "Failed to update library cover")
+					}
+			} finally {
+				if (!snapshot.isRecycled) snapshot.recycle()
+			}
+		}
+	}
+
+	fun loadStoryResonance(forceRefresh: Boolean = false) {
+		val manga = _uiState.value.manga ?: return
+		if (!forceRefresh && _resonanceUiState.value.result != null) return
+		if (_resonanceUiState.value.isLoading) return
+		viewModelScope.launch(Dispatchers.IO) {
+			_resonanceUiState.update { it.copy(isLoading = true) }
+			val res = runCatchingCancellable {
+				storyResonanceUseCaseProvider.get().analyzeResonance(
+					targetManga = manga,
+					targetDescription = _uiState.value.descriptionText.ifBlank { manga.description },
+				)
+			}
+			res.onSuccess { result ->
+				_resonanceUiState.value = DetailsResonanceModalState(isLoading = false, result = result)
+			}.onFailure { err ->
+				_resonanceUiState.update { it.copy(isLoading = false) }
+				toastManager.show(err.localizedMessage ?: "Resonance analysis failed")
+			}
+		}
+	}
+
+	fun openCharacterCodex(quarantineLocked: Boolean = true) {
+		val details = rawDetailsFlow.value ?: return
+		val manga = details.toManga()
+		val branch = _uiState.value.selectedBranch
+		val chapters = details.chapters[branch].orEmpty()
+		val currentId = _uiState.value.history?.chapterId
+		val desc = _uiState.value.descriptionText.ifBlank { manga.description }
+		viewModelScope.launch(Dispatchers.IO) {
+			val slice = runCatchingCancellable {
+				characterCodexUseCaseProvider.get().prepareContext(
+					manga = manga,
+					orderedChapters = chapters,
+					currentChapterId = currentId,
+					descriptionText = desc,
+					quarantineLocked = quarantineLocked,
+				)
+			}.getOrNull()
+			_codexUiState.update { it.copy(context = slice) }
+		}
+	}
+
+	fun askCharacterCodex(query: String, quarantineLocked: Boolean = true) {
+		val details = rawDetailsFlow.value ?: return
+		val manga = details.toManga()
+		val branch = _uiState.value.selectedBranch
+		val chapters = details.chapters[branch].orEmpty()
+		val currentId = _uiState.value.history?.chapterId
+		val desc = _uiState.value.descriptionText.ifBlank { manga.description }
+		if (_codexUiState.value.isLoading) return
+		viewModelScope.launch(Dispatchers.IO) {
+			_codexUiState.update { it.copy(isLoading = true) }
+			val res = runCatchingCancellable {
+				characterCodexUseCaseProvider.get().lookupEntity(
+					manga = manga,
+					query = query,
+					orderedChapters = chapters,
+					currentChapterId = currentId,
+					descriptionText = desc,
+					quarantineLocked = quarantineLocked,
+				)
+			}
+			res.onSuccess { answer ->
+				_codexUiState.update { it.copy(isLoading = false, answer = answer) }
+			}.onFailure { err ->
+				_codexUiState.update { it.copy(isLoading = false) }
+				toastManager.show(err.localizedMessage ?: "Character Codex lookup failed")
+			}
+		}
+	}
+
+	fun clearCodexAnswer() {
+		_codexUiState.update { it.copy(answer = null) }
 	}
 
 	private fun chapterDisplayName(chapter: MangaChapter): String =
@@ -1402,6 +1758,10 @@ class MangaDetailsViewModel @Inject constructor(
 		val winnerStrategy: DuplicateWinnerStrategy = DuplicateWinnerStrategy.MOST_CHAPTERS,
 		val detailsUiMode: DetailsUiMode = DetailsUiMode.COMPACT,
 		val quickScrollButtonsEnabled: Boolean = false,
+		val isFavouritesQuickAddEnabled: Boolean = false,
+		val connectedTrackers: List<ScrobblerService> = emptyList(),
+		val linkedTrackers: List<ScrobblingInfo> = emptyList(),
+		val isSyncingTrackers: Boolean = false,
 	)
 
 	private data class RecapMetaBundle(

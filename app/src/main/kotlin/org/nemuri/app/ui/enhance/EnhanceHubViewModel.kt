@@ -1,5 +1,6 @@
 package org.nemuri.app.ui.enhance
 
+import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,10 +12,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.koitharu.kotatsu.ai.data.AiSecretStore
+import org.koitharu.kotatsu.ai.data.LocalModelManager
 import org.koitharu.kotatsu.ai.domain.AiConnectionTestResult
 import org.koitharu.kotatsu.ai.domain.AiMode
+import org.koitharu.kotatsu.ai.domain.LocalLlmAccelerator
 import org.koitharu.kotatsu.ai.domain.LocalLlmClient
+import org.koitharu.kotatsu.ai.domain.LocalModelDownloadState
+import org.koitharu.kotatsu.ai.domain.NanoAvailability
 import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.RecapDepth
 import org.koitharu.kotatsu.core.db.MangaDatabase
@@ -25,6 +32,7 @@ import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
+import org.koitharu.kotatsu.reader.domain.NeuralModelDownloadState
 import org.koitharu.kotatsu.reader.domain.NeuralUpscaleModelManager
 import org.koitharu.kotatsu.reader.domain.PageUpscaleEngine
 import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
@@ -33,9 +41,28 @@ import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
 import org.koitharu.kotatsu.reader.domain.UpscaleEffect
 import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.stats.domain.StatsPeriod
+import org.nemuri.app.core.cover.CoverVaultManager
+import org.nemuri.app.core.cover.CoverVaultStats
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.tracker.HiatusMonitor
+import org.nemuri.app.core.tracker.HiatusReturnEntry
+import org.nemuri.app.reader.WideSplitMode
 import org.nemuri.app.ui.components.NemuriToastManager
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Provider
+
+@Immutable
+data class EnhanceNeuralModelItem(
+	val id: String,
+	val title: String,
+	val subtitle: String,
+	val isRecommended: Boolean,
+	val isDownloadable: Boolean,
+	val isDownloaded: Boolean,
+	val isSelected: Boolean,
+	val sizeLabel: String,
+)
 
 @Immutable
 data class EnhanceHubUiState(
@@ -48,33 +75,75 @@ data class EnhanceHubUiState(
 	val needsReviewPairsCount: Int = 0,
 	val totalReadingTimeMs: Long = 0L,
 	val currentStreakDays: Int = 0,
-	val isReaderSeamlessStitchEnabled: Boolean = true,
-	val readerShaderPreset: ReaderShaderPreset = ReaderShaderPreset.OFF,
-	val isReaderDescreenEnabled: Boolean = false,
-	val isReaderInkLevelsEnabled: Boolean = false,
-	val activeShaderLabel: String = "Off",
-	val isNeuralUpscaleSupported: Boolean = false,
-	val activeNeuralDelegateLabel: String = "",
-	val neuralAccelerator: NeuralAccelerator = NeuralAccelerator.AUTO,
-	val hasReadyNeuralModel: Boolean = false,
-	val isWarmBedtimePresetActive: Boolean = false,
-	val sampleCoverUrl: String? = null,
-	val isNeuralUpscaleEnabled: Boolean = false,
-	val isNeuralPreloadEnabled: Boolean = true,
+	// Overview: Storage & Memory
 	val neuralCacheBytes: Long = 0L,
-	val aiMode: AiMode = AiMode.AUTO,
-	val aiModeLabel: String = "Auto",
-	val activeAiEngineLabel: String = "Auto",
-	val aiRecapDepth: RecapDepth = RecapDepth.DETAILED,
-	val isAiShowRecapCard: Boolean = true,
-	val isAiIncludeNovelExcerpt: Boolean = true,
+	val coverShelfBytes: Long = 0L,
+	val coverShelfCount: Int = 0,
+	val coverHeroBytes: Long = 0L,
+	val isOptimizingCovers: Boolean = false,
 	val isLocalModelLoadedInRam: Boolean = false,
-	val isTestingAi: Boolean = false,
-	val aiTestResult: AiConnectionTestResult? = null,
+	val isAutoUnloadLlmOnReaderLaunch: Boolean = true,
+	// Library Care: Crosswalk & Hiatus
+	val crosswalkMasterCount: Int = 0,
+	val crosswalkBridgeCount: Int = 0,
+	val isSyncingCrosswalk: Boolean = false,
+	val isHiatusMonitorEnabled: Boolean = true,
+	val dormantSeriesCount: Int = 0,
+	val pausedSeriesCount: Int = 0,
+	val hiatusReturns: List<HiatusReturnEntry> = emptyList(),
 	val isDuplicateCheckOnAdd: Boolean = true,
 	val isDuplicateProgressMigrated: Boolean = true,
 	val duplicateWinnerStrategy: DuplicateWinnerStrategy = DuplicateWinnerStrategy.MOST_CHAPTERS,
 	val ignoredDuplicatePairsCount: Int = 0,
+	// Shaders & Page
+	val isReaderSeamlessStitchEnabled: Boolean = true,
+	val wideSplitMode: WideSplitMode = WideSplitMode.MANUAL,
+	val readerShaderPreset: ReaderShaderPreset = ReaderShaderPreset.OFF,
+	val readerShaderStrength: Float = 0.75f,
+	val isReaderDescreenEnabled: Boolean = false,
+	val isReaderInkLevelsEnabled: Boolean = false,
+	val isReaderAmoledNightMode: Boolean = false,
+	val isReaderAmbientGlowEnabled: Boolean = false,
+	val activeShaderLabel: String = "Off",
+	val isWarmBedtimePresetActive: Boolean = false,
+	val sampleCoverUrl: String? = null,
+	// NPU Upscaler Studio (inline 7-model catalog)
+	val isNeuralUpscaleSupported: Boolean = false,
+	val isNeuralUpscaleEnabled: Boolean = false,
+	val activeNeuralDelegateLabel: String = "",
+	val neuralAccelerator: NeuralAccelerator = NeuralAccelerator.AUTO,
+	val hasReadyNeuralModel: Boolean = false,
+	val isNeuralPreloadEnabled: Boolean = true,
+	val selectedNeuralModelId: String = "",
+	val neuralMangaDefaultModelId: String = "span_2x_manga",
+	val neuralWebtoonDefaultModelId: String = "real_cugan_2x_conservative",
+	val neuralCatalog: List<EnhanceNeuralModelItem> = emptyList(),
+	val neuralDownloadState: NeuralModelDownloadState = NeuralModelDownloadState(),
+	// Text & Vision AI
+	val aiMode: AiMode = AiMode.AUTO,
+	val aiModeLabel: String = "Auto",
+	val activeAiEngineLabel: String = "Auto",
+	val hasGeminiKey: Boolean = false,
+	val hasHuggingFaceToken: Boolean = false,
+	val isLocalRuntimeSupported: Boolean = false,
+	val localLlmAccelerator: LocalLlmAccelerator = LocalLlmAccelerator.AUTO,
+	val localDelegateStatus: String = "",
+	val localTotalDiskMb: Long = 0L,
+	val localCatalog: List<LocalModelUiItem> = emptyList(),
+	val localDownloadState: LocalModelDownloadState = LocalModelDownloadState(),
+	val aiRecapDepth: RecapDepth = RecapDepth.DETAILED,
+	val isAiShowRecapCard: Boolean = true,
+	val isAiIncludeNovelExcerpt: Boolean = true,
+	val isResonanceEnabled: Boolean = true,
+	val isCharacterCodexEnabled: Boolean = true,
+	val isOcrLensEnabled: Boolean = true,
+	val isTestingAi: Boolean = false,
+	val aiTestResult: AiConnectionTestResult? = null,
+	val nanoAvailability: NanoAvailability = NanoAvailability.UNAVAILABLE,
+	val nanoStatusMessage: String = "",
+	val isCheckingNano: Boolean = false,
+	val isDownloadingNano: Boolean = false,
+	val nanoDownloadedMb: Long = 0L,
 	val isStatsEnabled: Boolean = true,
 	val isScanningHealth: Boolean = true,
 )
@@ -90,11 +159,46 @@ private data class EnhanceAiTestState(
 	val result: AiConnectionTestResult? = null,
 )
 
+private data class EnhanceNanoState(
+	val availability: NanoAvailability = NanoAvailability.UNAVAILABLE,
+	val detailMessage: String = "",
+	val isChecking: Boolean = false,
+	val isDownloading: Boolean = false,
+	val downloadedMb: Long = 0L,
+)
+
+private data class EnhanceLocalLlmState(
+	val isLoadedInRam: Boolean = false,
+	val delegateStatus: String = "",
+	val downloadState: LocalModelDownloadState = LocalModelDownloadState(),
+	val inventoryVersion: Int = 0,
+)
+
 private data class EnhanceExtraRuntimeState(
 	val aiTestState: EnhanceAiTestState = EnhanceAiTestState(),
-	val isLocalLoaded: Boolean = false,
+	val localLlmState: EnhanceLocalLlmState = EnhanceLocalLlmState(),
 	val activeAiEngineLabel: String = "Auto",
 	val sampleCoverUrl: String? = null,
+	val hasHuggingFaceToken: Boolean = false,
+	val nanoState: EnhanceNanoState = EnhanceNanoState(),
+)
+
+private data class EnhanceVaultAndCrosswalkState(
+	val coverStats: CoverVaultStats = CoverVaultStats(),
+	val isOptimizingCovers: Boolean = false,
+	val masterCount: Int = 0,
+	val bridgeCount: Int = 0,
+	val isSyncingCrosswalk: Boolean = false,
+	val dormantCount: Int = 0,
+	val pausedCount: Int = 0,
+	val hiatusReturns: List<HiatusReturnEntry> = emptyList(),
+)
+
+private data class EnhanceNeuralState(
+	val delegateLabel: String = "",
+	val cacheBytes: Long = 0L,
+	val dlState: NeuralModelDownloadState = NeuralModelDownloadState(),
+	val inventoryVersion: Int = 0,
 )
 
 @HiltViewModel
@@ -107,8 +211,13 @@ class EnhanceHubViewModel @Inject constructor(
 	private val duplicateCache: LibraryDuplicateCache,
 	private val pageUpscaleEngine: PageUpscaleEngine,
 	private val upscaleModelManager: NeuralUpscaleModelManager,
+	private val coverVaultManager: CoverVaultManager,
+	private val crosswalkResolver: CrosswalkResolver,
+	private val hiatusMonitor: HiatusMonitor,
 	private val aiRouterProvider: Provider<NemuriAiRouter>,
+	private val localModelManager: LocalModelManager,
 	private val localLlmClientProvider: Provider<LocalLlmClient>,
+	private val secretStore: AiSecretStore,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -117,21 +226,95 @@ class EnhanceHubViewModel @Inject constructor(
 	private val aiTestStateFlow = MutableStateFlow(EnhanceAiTestState())
 	private val sampleCoverUrlFlow = MutableStateFlow<String?>(null)
 	private val activeAiEngineLabelFlow = MutableStateFlow("Auto")
+	private val isOptimizingCoversFlow = MutableStateFlow(false)
+	private val isSyncingCrosswalkFlow = MutableStateFlow(false)
+	private val dormantCountsFlow = MutableStateFlow(0 to 0)
+	private val hasHfTokenFlow = MutableStateFlow(secretStore.hasHuggingFaceToken())
+	private val nanoStateFlow = MutableStateFlow(EnhanceNanoState())
 
 	init {
 		refreshDiagnostics()
+		refreshNanoStatus(forceRefresh = false)
 		viewModelScope.launch(Dispatchers.IO) {
 			settings.observe(
 				AppSettings.KEY_AI_MODE,
 				AppSettings.KEY_AI_LOCAL_MODEL_ID,
+				AppSettings.KEY_AI_LOCAL_ACCELERATOR,
 				AppSettings.KEY_AI_GEMINI_MODEL,
 				AppSettings.KEY_AI_REMOTE_URL,
 				AppSettings.KEY_AI_REMOTE_MODEL,
 				AppSettings.KEY_AI_REMOTE_ENABLED,
 			).collect {
+				localLlmClientProvider.get().refreshDelegateStatus()
 				refreshActiveAiEngineLabel()
 			}
 		}
+	}
+
+	private val neuralCombinedFlow = combine(
+		pageUpscaleEngine.activeDelegateLabel,
+		pageUpscaleEngine.cacheBytesFlow,
+		upscaleModelManager.downloadState,
+		upscaleModelManager.inventoryVersion,
+	) { label, bytes, dlState, inv ->
+		EnhanceNeuralState(
+			delegateLabel = label,
+			cacheBytes = bytes,
+			dlState = dlState,
+			inventoryVersion = inv,
+		)
+	}
+
+	private val localLlmCombinedFlow = combine(
+		localLlmClientProvider.get().isModelLoadedInRam,
+		localLlmClientProvider.get().activeDelegateStatus,
+		localModelManager.downloadState,
+		localModelManager.inventoryVersion,
+	) { loadedInRam, delegateStatus, dlState, inv ->
+		EnhanceLocalLlmState(
+			isLoadedInRam = loadedInRam,
+			delegateStatus = delegateStatus,
+			downloadState = dlState,
+			inventoryVersion = inv,
+		)
+	}
+
+	private val extraRuntimeFlow = combine(
+		aiTestStateFlow,
+		localLlmCombinedFlow,
+		activeAiEngineLabelFlow,
+		combine(sampleCoverUrlFlow, hasHfTokenFlow) { url, hf -> url to hf },
+		nanoStateFlow,
+	) { testState, localLlmState, engineLabel, coverAndHf, nano ->
+		EnhanceExtraRuntimeState(
+			aiTestState = testState,
+			localLlmState = localLlmState,
+			activeAiEngineLabel = engineLabel,
+			sampleCoverUrl = coverAndHf.first,
+			hasHuggingFaceToken = coverAndHf.second,
+			nanoState = nano,
+		)
+	}
+
+	private val vaultAndCrosswalkFlow = combine(
+		combine(coverVaultManager.stats, isOptimizingCoversFlow) { s, opt -> s to opt },
+		combine(
+			crosswalkResolver.observeMasterCount(),
+			crosswalkResolver.observeBridgeCount(),
+			isSyncingCrosswalkFlow,
+		) { m, b, syncing -> Triple(m, b, syncing) },
+		combine(dormantCountsFlow, hiatusMonitor.recentReturns) { d, ret -> d to ret },
+	) { coverPair, cwTriple, hiatusPair ->
+		EnhanceVaultAndCrosswalkState(
+			coverStats = coverPair.first,
+			isOptimizingCovers = coverPair.second,
+			masterCount = cwTriple.first,
+			bridgeCount = cwTriple.second,
+			isSyncingCrosswalk = cwTriple.third,
+			dormantCount = hiatusPair.first.first,
+			pausedCount = hiatusPair.first.second,
+			hiatusReturns = hiatusPair.second,
+		)
 	}
 
 	val uiState: StateFlow<EnhanceHubUiState> = combine(
@@ -140,24 +323,9 @@ class EnhanceHubViewModel @Inject constructor(
 		sourcesRepository.observeEnabledSources(),
 		statsResultFlow,
 		duplicateCache.snapshot,
-		combine(
-			pageUpscaleEngine.activeDelegateLabel,
-			pageUpscaleEngine.cacheBytesFlow,
-			upscaleModelManager.inventoryVersion,
-		) { label, bytes, _ -> label to bytes },
-		combine(
-			aiTestStateFlow,
-			localLlmClientProvider.get().isModelLoadedInRam,
-			activeAiEngineLabelFlow,
-			sampleCoverUrlFlow,
-		) { testState, loadedInRam, engineLabel, sampleCover ->
-			EnhanceExtraRuntimeState(
-				aiTestState = testState,
-				isLocalLoaded = loadedInRam,
-				activeAiEngineLabel = engineLabel,
-				sampleCoverUrl = sampleCover,
-			)
-		},
+		neuralCombinedFlow,
+		extraRuntimeFlow,
+		vaultAndCrosswalkFlow,
 		settings.observeChanges().onStart { emit(null) },
 	) { values ->
 		@Suppress("UNCHECKED_CAST")
@@ -168,13 +336,9 @@ class EnhanceHubViewModel @Inject constructor(
 		val enabledSources = values[2] as List<org.koitharu.kotatsu.parsers.model.MangaSource>
 		val stats = values[3] as EnhanceStatsResult
 		val dupSnap = values[4] as DuplicateScanSnapshot
-		@Suppress("UNCHECKED_CAST")
-		val neuralPair = values[5] as Pair<String, Long>
-		val delegateLabel = neuralPair.first
-		val neuralCacheBytes = neuralPair.second
+		val neural = values[5] as EnhanceNeuralState
 		val extra = values[6] as EnhanceExtraRuntimeState
-		val aiTestState = extra.aiTestState
-		val isLocalLoaded = extra.isLocalLoaded
+		val vaultCw = values[7] as EnhanceVaultAndCrosswalkState
 
 		val enabledNames = enabledSources.mapTo(HashSet(enabledSources.size)) { it.name }
 		val broken = usages.filter { it.source !in enabledNames }
@@ -195,7 +359,47 @@ class EnhanceHubViewModel @Inject constructor(
 		val currentAiMode = aiRouterProvider.get().sanitizeDeletedLocalModel()
 		val effectiveAiLabel = extra.activeAiEngineLabel.ifBlank { currentAiMode.label }
 		val hasReadyNeuralModel = upscaleModelManager.resolveActiveReadyModel() != null
-		val isWarmBedtimeActive = settings.readerColorFilter?.isBookBackground == true
+		val selectedModelId = settings.neuralUpscaleModelId
+		val neuralItems = upscaleModelManager.catalog.map { entry ->
+			val file = upscaleModelManager.getModelFile(entry.id)
+			val bytes = file?.length() ?: entry.approxSizeBytes
+			EnhanceNeuralModelItem(
+				id = entry.id,
+				title = entry.title,
+				subtitle = entry.subtitle,
+				isRecommended = entry.isRecommended,
+				isDownloadable = entry.downloadUrl != null,
+				isDownloaded = file != null,
+				isSelected = selectedModelId == entry.id,
+				sizeLabel = formatCompactBytes(bytes),
+			)
+		}
+		val selectedLocalModelId = settings.aiLocalModelId
+		val localCatalogItems = localModelManager.catalog.map { entry ->
+			val downloadedBytes = localModelManager.getDownloadedSizeBytes(entry.id)
+			val downloaded = downloadedBytes > 0L
+			val mb = (if (downloaded) downloadedBytes else entry.approxSizeBytes) / (1024L * 1024L)
+			LocalModelUiItem(
+				id = entry.id,
+				title = entry.title,
+				subtitle = entry.subtitle,
+				isDownloadable = entry.downloadUrl != null,
+				isDownloaded = downloaded,
+				isSelected = selectedLocalModelId == entry.id,
+				sizeMb = mb,
+				isRecommended = entry.isRecommended,
+				hardwareBadge = entry.hardwareBadge,
+			)
+		}
+		val currentLocalAccel = LocalLlmAccelerator.fromKey(settings.localLlmComputeDelegate)
+		val localDelegateLabel = extra.localLlmState.delegateStatus.ifBlank {
+			localLlmClientProvider.get().computeDelegateStatusLabel(currentLocalAccel)
+		}
+		val wideMode = when {
+			!settings.isReaderWideSplit -> WideSplitMode.OFF
+			settings.isReaderWideSplitManual -> WideSplitMode.MANUAL
+			else -> WideSplitMode.AUTO
+		}
 		EnhanceHubUiState(
 			libraryCount = libraryCount,
 			brokenSourcesCount = broken.size,
@@ -206,33 +410,70 @@ class EnhanceHubViewModel @Inject constructor(
 			needsReviewPairsCount = dupSnap.needsReviewCount,
 			totalReadingTimeMs = stats.totalReadingTimeMs,
 			currentStreakDays = stats.currentStreakDays,
-			isReaderSeamlessStitchEnabled = settings.isReaderSeamlessStitchEnabled,
-			readerShaderPreset = shaderPreset,
-			isReaderDescreenEnabled = settings.isReaderDescreenEnabled,
-			isReaderInkLevelsEnabled = settings.isReaderInkLevelsEnabled,
-			activeShaderLabel = activeUpscalerLabel,
-			isNeuralUpscaleSupported = pageUpscaleEngine.isSupported,
-			activeNeuralDelegateLabel = delegateLabel,
-			neuralAccelerator = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator),
-			hasReadyNeuralModel = hasReadyNeuralModel,
-			isWarmBedtimePresetActive = isWarmBedtimeActive,
-			sampleCoverUrl = extra.sampleCoverUrl,
-			isNeuralUpscaleEnabled = neuralActive,
-			isNeuralPreloadEnabled = settings.isNeuralPreloadEnabled,
-			neuralCacheBytes = neuralCacheBytes,
-			aiMode = currentAiMode,
-			aiModeLabel = currentAiMode.label,
-			activeAiEngineLabel = effectiveAiLabel,
-			aiRecapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
-			isAiShowRecapCard = settings.isAiShowRecapCard,
-			isAiIncludeNovelExcerpt = settings.isAiIncludeNovelExcerpt,
-			isLocalModelLoadedInRam = isLocalLoaded,
-			isTestingAi = aiTestState.isTesting,
-			aiTestResult = aiTestState.result,
+			neuralCacheBytes = neural.cacheBytes,
+			coverShelfBytes = vaultCw.coverStats.shelfThumbBytes,
+			coverShelfCount = vaultCw.coverStats.shelfThumbCount,
+			coverHeroBytes = vaultCw.coverStats.heroCacheBytes,
+			isOptimizingCovers = vaultCw.isOptimizingCovers,
+			isLocalModelLoadedInRam = extra.localLlmState.isLoadedInRam,
+			isAutoUnloadLlmOnReaderLaunch = settings.isAutoUnloadLlmOnReaderLaunch,
+			crosswalkMasterCount = vaultCw.masterCount,
+			crosswalkBridgeCount = vaultCw.bridgeCount,
+			isSyncingCrosswalk = vaultCw.isSyncingCrosswalk,
+			isHiatusMonitorEnabled = settings.isHiatusMonitorEnabled,
+			dormantSeriesCount = vaultCw.dormantCount,
+			pausedSeriesCount = vaultCw.pausedCount,
+			hiatusReturns = vaultCw.hiatusReturns,
 			isDuplicateCheckOnAdd = settings.isDuplicateCheckEnabled,
 			isDuplicateProgressMigrated = settings.isDuplicateProgressMigrated,
 			duplicateWinnerStrategy = settings.duplicateWinnerStrategy,
 			ignoredDuplicatePairsCount = settings.ignoredDuplicatePairs.size,
+			isReaderSeamlessStitchEnabled = settings.isReaderSeamlessStitchEnabled,
+			wideSplitMode = wideMode,
+			readerShaderPreset = shaderPreset,
+			readerShaderStrength = settings.readerShaderStrength,
+			isReaderDescreenEnabled = settings.isReaderDescreenEnabled,
+			isReaderInkLevelsEnabled = settings.isReaderInkLevelsEnabled,
+			isReaderAmoledNightMode = settings.isReaderAmoledNightMode,
+			isReaderAmbientGlowEnabled = settings.isReaderAmbientGlowEnabled,
+			activeShaderLabel = activeUpscalerLabel,
+			isWarmBedtimePresetActive = settings.readerColorFilter?.isBookBackground == true,
+			sampleCoverUrl = extra.sampleCoverUrl,
+			isNeuralUpscaleSupported = pageUpscaleEngine.isSupported,
+			isNeuralUpscaleEnabled = neuralActive,
+			activeNeuralDelegateLabel = neural.delegateLabel,
+			neuralAccelerator = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator),
+			hasReadyNeuralModel = hasReadyNeuralModel,
+			isNeuralPreloadEnabled = settings.isNeuralPreloadEnabled,
+			selectedNeuralModelId = selectedModelId,
+			neuralMangaDefaultModelId = NeuralUpscaleModelManager.normalizeModelId(settings.neuralMangaDefaultModelId),
+			neuralWebtoonDefaultModelId = NeuralUpscaleModelManager.normalizeModelId(settings.neuralWebtoonDefaultModelId),
+			neuralCatalog = neuralItems,
+			neuralDownloadState = neural.dlState,
+			aiMode = currentAiMode,
+			aiModeLabel = currentAiMode.label,
+			activeAiEngineLabel = effectiveAiLabel,
+			hasGeminiKey = secretStore.hasGeminiApiKey(),
+			hasHuggingFaceToken = extra.hasHuggingFaceToken,
+			isLocalRuntimeSupported = localLlmClientProvider.get().isRuntimeSupported,
+			localLlmAccelerator = currentLocalAccel,
+			localDelegateStatus = localDelegateLabel,
+			localTotalDiskMb = localModelManager.totalDiskUsageBytes() / (1024L * 1024L),
+			localCatalog = localCatalogItems,
+			localDownloadState = extra.localLlmState.downloadState,
+			aiRecapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
+			isAiShowRecapCard = settings.isAiShowRecapCard,
+			isAiIncludeNovelExcerpt = settings.isAiIncludeNovelExcerpt,
+			isResonanceEnabled = settings.isResonanceEnabled,
+			isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
+			isOcrLensEnabled = settings.isOcrLensEnabled,
+			isTestingAi = extra.aiTestState.isTesting,
+			aiTestResult = extra.aiTestState.result,
+			nanoAvailability = extra.nanoState.availability,
+			nanoStatusMessage = extra.nanoState.detailMessage,
+			isCheckingNano = extra.nanoState.isChecking,
+			isDownloadingNano = extra.nanoState.isDownloading,
+			nanoDownloadedMb = extra.nanoState.downloadedMb,
 			isStatsEnabled = settings.isStatsEnabled,
 			isScanningHealth = stats.isScanning || dupSnap.isScanningTier1,
 		)
@@ -257,6 +498,11 @@ class EnhanceHubViewModel @Inject constructor(
 					?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
 			}.getOrNull()
 			sampleCoverUrlFlow.value = sampleCover
+			runCatchingCancellable {
+				val hiatusSummary = hiatusMonitor.scanDormantLibrarySeries()
+				dormantCountsFlow.value = hiatusSummary.dormantCount to hiatusSummary.pausedCount
+			}
+			coverVaultManager.refreshStats()
 			refreshActiveAiEngineLabel()
 			statsResultFlow.value = EnhanceStatsResult(
 				isScanning = false,
@@ -273,6 +519,51 @@ class EnhanceHubViewModel @Inject constructor(
 			router.resolveActiveEngineDisplayLabel()
 		}.getOrElse { sanitizedMode.label }
 		activeAiEngineLabelFlow.value = label
+	}
+
+	// Overview Storage & Memory
+	fun optimizeAndDedupeCovers() {
+		if (isOptimizingCoversFlow.value) return
+		viewModelScope.launch(Dispatchers.IO) {
+			isOptimizingCoversFlow.value = true
+			val result = runCatchingCancellable { coverVaultManager.optimizeAndDedupeLibraryCovers() }.getOrNull()
+			isOptimizingCoversFlow.value = false
+			if (result != null) {
+				toastManager.show("Cover Vault: ${result.createdCount} built, ${result.dedupedRemovedCount} deduped")
+			}
+		}
+	}
+
+	fun setAutoUnloadLlmOnReaderLaunch(enabled: Boolean) {
+		settings.isAutoUnloadLlmOnReaderLaunch = enabled
+	}
+
+	// Library Care: Crosswalk, Duplicates & Hiatus
+	fun syncAndNormalizeCrosswalk() {
+		if (isSyncingCrosswalkFlow.value) return
+		viewModelScope.launch(Dispatchers.IO) {
+			isSyncingCrosswalkFlow.value = true
+			val res = runCatchingCancellable { crosswalkResolver.syncAndNormalizeLibrary(fetchRemoteMetadata = true) }
+			isSyncingCrosswalkFlow.value = false
+			res.onSuccess { summary ->
+				duplicateCache.ensureScanned(forceRefresh = true)
+				toastManager.show("Crosswalk synced: ${summary.masterCount} canonical works (${summary.remoteEnrichedCount} remote enriched)")
+			}.onFailure { err ->
+				toastManager.show(err.localizedMessage ?: "Crosswalk sync failed")
+			}
+		}
+	}
+
+	fun setHiatusMonitorEnabled(enabled: Boolean) {
+		settings.isHiatusMonitorEnabled = enabled
+	}
+
+	fun scanDormantSeries() {
+		viewModelScope.launch(Dispatchers.IO) {
+			val summary = runCatchingCancellable { hiatusMonitor.scanDormantLibrarySeries() }.getOrNull() ?: return@launch
+			dormantCountsFlow.value = summary.dormantCount to summary.pausedCount
+			toastManager.show("Hiatus Monitor: ${summary.dormantCount} dormant 90+ days • ${summary.pausedCount} on hiatus")
+		}
 	}
 
 	fun setDuplicateCheckOnAdd(enabled: Boolean) {
@@ -293,12 +584,34 @@ class EnhanceHubViewModel @Inject constructor(
 		toastManager.show("Ignored duplicate pairs reset")
 	}
 
+	// Shaders & Page
 	fun setReaderSeamlessStitchEnabled(enabled: Boolean) {
 		settings.isReaderSeamlessStitchEnabled = enabled
 	}
 
+	fun setWideSplitMode(mode: WideSplitMode) {
+		when (mode) {
+			WideSplitMode.OFF -> {
+				settings.isReaderWideSplit = false
+				settings.isReaderWideSplitManual = false
+			}
+			WideSplitMode.AUTO -> {
+				settings.isReaderWideSplit = true
+				settings.isReaderWideSplitManual = false
+			}
+			WideSplitMode.MANUAL -> {
+				settings.isReaderWideSplit = true
+				settings.isReaderWideSplitManual = true
+			}
+		}
+	}
+
 	fun setReaderShaderPreset(preset: ReaderShaderPreset) {
 		settings.readerShaderMode = preset.key
+	}
+
+	fun setReaderShaderStrength(strength: Float) {
+		settings.readerShaderStrength = strength.coerceIn(0.3f, 1.0f)
 	}
 
 	fun setReaderDescreenEnabled(enabled: Boolean) {
@@ -309,12 +622,12 @@ class EnhanceHubViewModel @Inject constructor(
 		settings.isReaderInkLevelsEnabled = enabled
 	}
 
-	fun setNeuralUpscaleEnabled(enabled: Boolean) {
-		settings.isNeuralUpscaleEnabled = enabled
+	fun setReaderAmoledNightMode(enabled: Boolean) {
+		settings.isReaderAmoledNightMode = enabled
 	}
 
-	fun setNeuralAccelerator(accelerator: NeuralAccelerator) {
-		settings.neuralUpscaleAccelerator = accelerator.key
+	fun setReaderAmbientGlowEnabled(enabled: Boolean) {
+		settings.isReaderAmbientGlowEnabled = enabled
 	}
 
 	fun applyBedtimeWarmPreset(enabled: Boolean) {
@@ -329,17 +642,85 @@ class EnhanceHubViewModel @Inject constructor(
 				settings.isReaderInkLevelsEnabled = true
 				settings.isReaderDescreenEnabled = false
 			}
-		} else {
-			if (current.isBookBackground) {
-				val nextContrast = if (kotlin.math.abs(current.contrast - 0.14f) < 0.02f) 0f else current.contrast
-				val updated = current.copy(contrast = nextContrast, isBookBackground = false)
-				settings.readerColorFilter = updated.takeUnless { it.isEmpty }
-			}
+		} else if (current.isBookBackground) {
+			val nextContrast = if (kotlin.math.abs(current.contrast - 0.14f) < 0.02f) 0f else current.contrast
+			val updated = current.copy(contrast = nextContrast, isBookBackground = false)
+			settings.readerColorFilter = updated.takeUnless { it.isEmpty }
 		}
+	}
+
+	// Inline 7-Model NPU Upscaler Studio
+	fun setNeuralUpscaleEnabled(enabled: Boolean) {
+		settings.isNeuralUpscaleEnabled = enabled
+	}
+
+	fun setNeuralAccelerator(accelerator: NeuralAccelerator) {
+		settings.neuralUpscaleAccelerator = accelerator.key
 	}
 
 	fun setNeuralPreloadEnabled(enabled: Boolean) {
 		settings.isNeuralPreloadEnabled = enabled
+	}
+
+	fun selectNeuralModel(modelId: String) {
+		settings.neuralUpscaleModelId = modelId
+	}
+
+	fun setNeuralMangaDefaultModelId(modelId: String) {
+		settings.neuralMangaDefaultModelId = NeuralUpscaleModelManager.normalizeModelId(modelId)
+	}
+
+	fun setNeuralWebtoonDefaultModelId(modelId: String) {
+		settings.neuralWebtoonDefaultModelId = NeuralUpscaleModelManager.normalizeModelId(modelId)
+	}
+
+	fun importCustomNeuralModel(uri: Uri) {
+		viewModelScope.launch(Dispatchers.IO) {
+			upscaleModelManager.importModelFromUri(uri)
+				.onSuccess {
+					if (!settings.isNeuralUpscaleEnabled) {
+						settings.isNeuralUpscaleEnabled = true
+					}
+					pageUpscaleEngine.releaseSession()
+					toastManager.show("Imported custom neural upscaler")
+				}
+				.onFailure { err ->
+					toastManager.show(err.localizedMessage ?: "Failed to import custom model")
+				}
+		}
+	}
+
+	fun downloadNeuralModel(modelId: String) {
+		if (upscaleModelManager.downloadState.value.activeModelId != null) return
+		viewModelScope.launch(Dispatchers.IO) {
+			upscaleModelManager.downloadModel(modelId)
+				.onSuccess {
+					if (!settings.isNeuralUpscaleEnabled) {
+						settings.isNeuralUpscaleEnabled = true
+					}
+					toastManager.show("Neural 2x model ready")
+				}
+				.onFailure { err ->
+					val msg = err.localizedMessage
+					if (!msg.isNullOrBlank() && !msg.contains("cancel", ignoreCase = true)) {
+						toastManager.show(msg)
+					}
+				}
+		}
+	}
+
+	fun cancelNeuralDownload() {
+		upscaleModelManager.cancelDownload()
+		toastManager.show("Download cancelled")
+	}
+
+	fun deleteNeuralModel(modelId: String) {
+		viewModelScope.launch(Dispatchers.IO) {
+			if (upscaleModelManager.deleteModel(modelId)) {
+				pageUpscaleEngine.releaseSession()
+				toastManager.show("Deleted neural model")
+			}
+		}
 	}
 
 	fun clearUpscaleCache() {
@@ -349,11 +730,84 @@ class EnhanceHubViewModel @Inject constructor(
 		}
 	}
 
+	// Text & Vision AI
 	fun setAiMode(mode: AiMode) {
 		settings.aiMode = mode.key
 		aiTestStateFlow.value = EnhanceAiTestState()
 		viewModelScope.launch(Dispatchers.IO) {
 			refreshActiveAiEngineLabel()
+		}
+	}
+
+	fun setCloudOrLanMode() {
+		val target = if (secretStore.hasGeminiApiKey()) AiMode.GEMINI_API else AiMode.REMOTE_OPENAI
+		setAiMode(target)
+	}
+
+	fun setLocalLlmAccelerator(accel: LocalLlmAccelerator) {
+		settings.localLlmComputeDelegate = accel.key
+		localLlmClientProvider.get().refreshDelegateStatus()
+		aiTestStateFlow.value = EnhanceAiTestState()
+		viewModelScope.launch(Dispatchers.IO) {
+			refreshActiveAiEngineLabel()
+		}
+	}
+
+	fun selectLocalModel(modelId: String) {
+		settings.aiLocalModelId = modelId
+		localLlmClientProvider.get().refreshDelegateStatus()
+		aiTestStateFlow.value = EnhanceAiTestState()
+		viewModelScope.launch(Dispatchers.IO) {
+			refreshActiveAiEngineLabel()
+		}
+	}
+
+	fun downloadLocalModel(modelId: String) {
+		if (localModelManager.downloadState.value.activeModelId != null) return
+		viewModelScope.launch(Dispatchers.IO) {
+			localModelManager.downloadModel(modelId)
+				.onSuccess {
+					localLlmClientProvider.get().refreshDelegateStatus()
+					refreshActiveAiEngineLabel()
+					toastManager.show("Local LLM weights ready")
+				}
+				.onFailure { err ->
+					val msg = err.localizedMessage
+					if (!msg.isNullOrBlank() && !msg.contains("cancel", ignoreCase = true)) {
+						toastManager.show(msg)
+					}
+				}
+		}
+	}
+
+	fun cancelLocalDownload() {
+		localModelManager.cancelDownload()
+		toastManager.show("Local model download cancelled")
+	}
+
+	fun importLocalModelUri(uri: Uri) {
+		viewModelScope.launch(Dispatchers.IO) {
+			toastManager.show("Importing local model (.litertlm / .task / .gguf)…")
+			localModelManager.importModelFromUri(uri)
+				.onSuccess {
+					localLlmClientProvider.get().refreshDelegateStatus()
+					refreshActiveAiEngineLabel()
+					toastManager.show("Custom local LLM imported and selected")
+				}
+				.onFailure { err ->
+					toastManager.show(err.localizedMessage ?: "Failed to import local LLM")
+				}
+		}
+	}
+
+	fun deleteLocalModel(modelId: String) {
+		viewModelScope.launch(Dispatchers.IO) {
+			localLlmClientProvider.get().unloadNow()
+			if (localModelManager.deleteModel(modelId)) {
+				localLlmClientProvider.get().refreshDelegateStatus()
+				refreshActiveAiEngineLabel()
+				toastManager.show("Deleted local LLM weights")
+			}
 		}
 	}
 
@@ -367,6 +821,33 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun setAiIncludeNovelExcerpt(enabled: Boolean) {
 		settings.isAiIncludeNovelExcerpt = enabled
+	}
+
+	fun setResonanceEnabled(enabled: Boolean) {
+		settings.isResonanceEnabled = enabled
+	}
+
+	fun setCharacterCodexEnabled(enabled: Boolean) {
+		settings.isCharacterCodexEnabled = enabled
+	}
+
+	fun setOcrLensEnabled(enabled: Boolean) {
+		settings.isOcrLensEnabled = enabled
+	}
+
+	fun setHuggingFaceToken(token: String) {
+		secretStore.setHuggingFaceToken(token)
+		val saved = secretStore.hasHuggingFaceToken()
+		hasHfTokenFlow.value = saved
+		toastManager.show(
+			if (saved) "HuggingFace token saved (encrypted)" else "HuggingFace token cleared",
+		)
+	}
+
+	fun clearHuggingFaceToken() {
+		secretStore.setHuggingFaceToken("")
+		hasHfTokenFlow.value = false
+		toastManager.show("HuggingFace token cleared from Keystore")
 	}
 
 	fun unloadLocalModelFromRam() {
@@ -395,5 +876,56 @@ class EnhanceHubViewModel @Inject constructor(
 				if (res.ok) "AI Ready: ${res.engineName} (${res.latencyMs}ms)" else res.message,
 			)
 		}
+	}
+
+	fun refreshNanoStatus(forceRefresh: Boolean = true) {
+		viewModelScope.launch(Dispatchers.IO) {
+			nanoStateFlow.update { it.copy(isChecking = true) }
+			val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = forceRefresh)
+			nanoStateFlow.update {
+				it.copy(
+					availability = diag.availability,
+					detailMessage = diag.detailMessage,
+					isChecking = false,
+				)
+			}
+			refreshActiveAiEngineLabel()
+		}
+	}
+
+	fun downloadNanoModel() {
+		if (nanoStateFlow.value.isDownloading) return
+		viewModelScope.launch(Dispatchers.IO) {
+			nanoStateFlow.update {
+				it.copy(
+					isDownloading = true,
+					availability = NanoAvailability.DOWNLOADING,
+					downloadedMb = 0L,
+				)
+			}
+			val result = aiRouterProvider.get().downloadNanoModel { bytes ->
+				nanoStateFlow.update { it.copy(downloadedMb = bytes / (1024L * 1024L)) }
+			}
+			val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = true)
+			nanoStateFlow.update {
+				it.copy(
+					isDownloading = false,
+					availability = diag.availability,
+					detailMessage = diag.detailMessage,
+				)
+			}
+			refreshActiveAiEngineLabel()
+			result.onSuccess {
+				toastManager.show("Gemini Nano model ready")
+			}.onFailure { err ->
+				toastManager.show(err.localizedMessage ?: "Gemini Nano download failed")
+			}
+		}
+	}
+
+	private fun formatCompactBytes(bytes: Long): String {
+		if (bytes <= 0L) return "Custom"
+		val mb = bytes.toFloat() / (1024f * 1024f)
+		return if (mb >= 10f) "${mb.toInt()} MB" else String.format(Locale.US, "%.1f MB", mb)
 	}
 }

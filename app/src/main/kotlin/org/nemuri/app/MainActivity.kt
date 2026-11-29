@@ -604,6 +604,9 @@ private fun NemuriAppRoot(
 											onOpenAiSettings = {
 												navController.navigate(AppDestination.AiSettings)
 											},
+											onOpenTrackerSettings = {
+												navController.navigate(AppDestination.Settings(SettingsSection.TRACKERS))
+											},
 										)
 
 										is AppDestination.Reader -> {

@@ -186,6 +186,18 @@ abstract class Scrobbler(
 		repository.unregister(mangaId)
 	}
 
+	/** Directly updates the tracked chapter count for [mangaId] and auto-promotes PLANNED entries to READING. */
+	suspend fun updateChapterProgress(mangaId: Long, chapter: Int) {
+		val entity = requireNotNull(db.getScrobblingDao().find(scrobblerService.id, mangaId)) {
+			"Scrobbling info for manga $mangaId not found"
+		}
+		val safeChapter = chapter.coerceAtLeast(0)
+		repository.updateRate(entity.id, entity.mangaId, safeChapter)
+		if (safeChapter > 0 && isNotStarted(entity.status)) {
+			updateScrobblingInfo(mangaId, entity.rating, ScrobblingStatus.READING, entity.comment)
+		}
+	}
+
 	protected suspend fun getMangaInfo(id: Long): ScrobblerMangaInfo {
 		return repository.getMangaInfo(id)
 	}

@@ -2101,6 +2101,7 @@ fun UpdatesSettingsScreen(
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
 	var showFreqDialog by remember { mutableStateOf(false) }
 	var showDownloadStrategyDialog by remember { mutableStateOf(false) }
+	var showHomeSourceDialog by remember { mutableStateOf(false) }
 
 	SettingsLazyPage(
 		title = SettingsSection.UPDATES.title,
@@ -2215,8 +2216,33 @@ fun UpdatesSettingsScreen(
 						onClick = viewModel::refreshSuggestionsNow,
 					)
 				}
+				if (state.availableHubHomeSources.isNotEmpty()) {
+					SettingsRowDivider()
+					val currentHomeLabel = state.availableHubHomeSources
+						.firstOrNull { it.first == state.hubHomeSourceName }
+						?.second
+						?: "Automatic"
+					SettingsChoiceRow(
+						title = "Default Hub Home Source",
+						subtitle = "Source featured in Feed Hub carousels",
+						currentLabel = currentHomeLabel,
+						onClick = { showHomeSourceDialog = true },
+					)
+				}
 			}
 		}
+	}
+
+	if (showHomeSourceDialog) {
+		val options = listOf<Pair<String?, String>>(null to "Automatic (First Enabled Source)") +
+			state.availableHubHomeSources.map { (name, title) -> name as String? to title }
+		SettingsOptionDialog(
+			title = "Default Hub Home Source",
+			options = options,
+			selected = state.hubHomeSourceName,
+			onSelect = { chosen -> viewModel.setHubHomeSource(chosen) },
+			onDismiss = { showHomeSourceDialog = false },
+		)
 	}
 
 	if (showFreqDialog) {

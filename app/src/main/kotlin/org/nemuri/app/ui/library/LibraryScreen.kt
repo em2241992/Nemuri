@@ -216,7 +216,7 @@ fun LibraryScreen(
 				NemuriTopSearchHeader(
 					query = uiState.query,
 					onQueryChange = viewModel::setQuery,
-					placeholder = "Search library…",
+					placeholder = "Search titles, tags, or ask by Resonance…",
 					pillTrailingIcon = Icons.Default.Refresh,
 					pillTrailingContentDescription = if (uiState.isTrackerRunning) "Stop check" else "Check updates",
 					onPillTrailingClick = viewModel::checkForUpdatesNow,
@@ -403,6 +403,24 @@ fun LibraryScreen(
 							)
 						}
 					}
+				}
+			}
+
+			if (uiState.isResonanceSearchActive && uiState.items.isNotEmpty()) {
+				Surface(
+					color = NemuriTheme.colors.tealContainer,
+					shape = NemuriTheme.pillShape(),
+					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f)),
+					modifier = Modifier
+						.padding(horizontal = 16.dp, vertical = 4.dp),
+				) {
+					Text(
+						text = "〰️ Resonance Matches (${uiState.items.size})",
+						style = MaterialTheme.typography.labelSmall,
+						fontWeight = FontWeight.Bold,
+						color = NemuriTheme.colors.cyan,
+						modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+					)
 				}
 			}
 

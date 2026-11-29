@@ -612,12 +612,14 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	val isReaderRotateWideInverted: Boolean
 		get() = prefs.getBoolean(KEY_READER_ROTATE_WIDE_INVERT, false)
 
-	val isReaderWideSplit: Boolean
+	var isReaderWideSplit: Boolean
 		get() = prefs.getBoolean(KEY_READER_WIDE_SPLIT, true)
+		set(value) = prefs.edit { putBoolean(KEY_READER_WIDE_SPLIT, value) }
 
 	/** Wide pages open whole and only split from the reader's spread button. */
-	val isReaderWideSplitManual: Boolean
+	var isReaderWideSplitManual: Boolean
 		get() = prefs.getBoolean(KEY_READER_WIDE_SPLIT_MANUAL, true)
+		set(value) = prefs.edit { putBoolean(KEY_READER_WIDE_SPLIT_MANUAL, value) }
 
 	var isReaderDoubleTapFill: Boolean
 		get() = prefs.getBoolean(KEY_READER_DOUBLE_TAP_FILL, true)
@@ -1733,8 +1735,14 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putString(KEY_AI_LOCAL_MODEL_ID, value) }
 
 	var aiLocalAccelerator: String
-		get() = prefs.getString(KEY_AI_LOCAL_ACCELERATOR, "GPU")?.takeIf { it.isNotBlank() } ?: "GPU"
+		get() = prefs.getString(KEY_AI_LOCAL_ACCELERATOR, "AUTO")?.takeIf { it.isNotBlank() } ?: "AUTO"
 		set(value) = prefs.edit { putString(KEY_AI_LOCAL_ACCELERATOR, value) }
+
+	var localLlmComputeDelegate: String
+		get() = aiLocalAccelerator
+		set(value) {
+			aiLocalAccelerator = value
+		}
 
 	var isNeuralUpscaleEnabled: Boolean
 		get() = prefs.getBoolean(KEY_NEURAL_UPSCALE_ENABLED, false)
@@ -1752,6 +1760,64 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	var isNeuralPreloadEnabled: Boolean
 		get() = prefs.getBoolean(KEY_NEURAL_UPSCALE_PRELOAD, true)
 		set(value) = prefs.edit { putBoolean(KEY_NEURAL_UPSCALE_PRELOAD, value) }
+
+	var isHapticFeedbackEnabled: Boolean
+		get() = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true)
+		set(value) = prefs.edit { putBoolean(KEY_HAPTIC_FEEDBACK, value) }
+
+	var isAutoUnloadLlmOnReaderLaunch: Boolean
+		get() = prefs.getBoolean(KEY_AI_AUTO_UNLOAD_ON_READER, true)
+		set(value) = prefs.edit { putBoolean(KEY_AI_AUTO_UNLOAD_ON_READER, value) }
+
+	var neuralMangaDefaultModelId: String
+		get() = prefs.getString(KEY_NEURAL_MANGA_MODEL_ID, "span_2x_manga")?.takeIf { it.isNotBlank() }
+			?: "span_2x_manga"
+		set(value) = prefs.edit { putString(KEY_NEURAL_MANGA_MODEL_ID, value) }
+
+	var neuralWebtoonDefaultModelId: String
+		get() = prefs.getString(KEY_NEURAL_WEBTOON_MODEL_ID, "real_cugan_2x_conservative")
+			?.takeIf { it.isNotBlank() } ?: "real_cugan_2x_conservative"
+		set(value) = prefs.edit { putString(KEY_NEURAL_WEBTOON_MODEL_ID, value) }
+
+	var readerColorWarmth: Float
+		get() = prefs.getFloat(KEY_CF_WARMTH, 0.45f).coerceIn(0f, 1f)
+		set(value) = prefs.edit { putFloat(KEY_CF_WARMTH, value.coerceIn(0f, 1f)) }
+
+	var isReaderAmoledNightMode: Boolean
+		get() = prefs.getBoolean(KEY_READER_AMOLED_NIGHT, false)
+		set(value) = prefs.edit { putBoolean(KEY_READER_AMOLED_NIGHT, value) }
+
+	var isReaderAmbientGlowEnabled: Boolean
+		get() = prefs.getBoolean(KEY_READER_AMBIENT_GLOW, false)
+		set(value) = prefs.edit { putBoolean(KEY_READER_AMBIENT_GLOW, value) }
+
+	var isReaderStatusHudEnabled: Boolean
+		get() = prefs.getBoolean(KEY_READER_STATUS_HUD_ENABLED, true)
+		set(value) = prefs.edit { putBoolean(KEY_READER_STATUS_HUD_ENABLED, value) }
+
+	var isReaderStatusHudPinned: Boolean
+		get() = prefs.getBoolean(KEY_READER_STATUS_HUD_PINNED, false)
+		set(value) = prefs.edit { putBoolean(KEY_READER_STATUS_HUD_PINNED, value) }
+
+	var isHiatusMonitorEnabled: Boolean
+		get() = prefs.getBoolean(KEY_HIATUS_MONITOR_ENABLED, true)
+		set(value) = prefs.edit { putBoolean(KEY_HIATUS_MONITOR_ENABLED, value) }
+
+	var hiatusReturnsJson: String
+		get() = prefs.getString(KEY_HIATUS_RETURNS_JSON, "").orEmpty()
+		set(value) = prefs.edit { putString(KEY_HIATUS_RETURNS_JSON, value) }
+
+	var isResonanceEnabled: Boolean
+		get() = prefs.getBoolean(KEY_AI_RESONANCE_ENABLED, true)
+		set(value) = prefs.edit { putBoolean(KEY_AI_RESONANCE_ENABLED, value) }
+
+	var isCharacterCodexEnabled: Boolean
+		get() = prefs.getBoolean(KEY_AI_CHARACTER_CODEX_ENABLED, true)
+		set(value) = prefs.edit { putBoolean(KEY_AI_CHARACTER_CODEX_ENABLED, value) }
+
+	var isOcrLensEnabled: Boolean
+		get() = prefs.getBoolean(KEY_AI_OCR_LENS_ENABLED, true)
+		set(value) = prefs.edit { putBoolean(KEY_AI_OCR_LENS_ENABLED, value) }
 
 	fun getMangaListBadges(): Int {
 		val raw = prefs.getStringSet(KEY_MANGA_LIST_BADGES, mangaListBadgesDefault).orEmpty()
@@ -2078,6 +2144,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_CF_INVERTED = "cf_inverted"
 		const val KEY_CF_GRAYSCALE = "cf_grayscale"
 		const val KEY_CF_BOOK = "cf_book"
+		const val KEY_CF_WARMTH = "reader_cf_warmth"
 		const val KEY_PAGES_TAB = "pages_tab"
 		const val KEY_DETAILS_TAB = "details_tab"
 		const val KEY_DETAILS_LAST_TAB = "details_last_tab"
@@ -2128,6 +2195,18 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_DISMISSED_UPDATE_ID = "dismissed_github_update_id"
 		const val KEY_LAST_UPDATE_CHECK_AT = "last_github_update_check_at"
 		const val KEY_VISIBLE_NAV_TABS = "ui_visible_nav_tabs"
+		const val KEY_AI_AUTO_UNLOAD_ON_READER = "ai_auto_unload_on_reader"
+		const val KEY_NEURAL_MANGA_MODEL_ID = "neural_manga_default_model"
+		const val KEY_NEURAL_WEBTOON_MODEL_ID = "neural_webtoon_default_model"
+		const val KEY_READER_AMOLED_NIGHT = "reader_amoled_night"
+		const val KEY_READER_AMBIENT_GLOW = "reader_ambient_glow"
+		const val KEY_READER_STATUS_HUD_ENABLED = "reader_status_hud_enabled"
+		const val KEY_READER_STATUS_HUD_PINNED = "reader_status_hud_pinned"
+		const val KEY_HIATUS_MONITOR_ENABLED = "hiatus_monitor_enabled"
+		const val KEY_HIATUS_RETURNS_JSON = "hiatus_returns_json"
+		const val KEY_AI_RESONANCE_ENABLED = "ai_resonance_enabled"
+		const val KEY_AI_CHARACTER_CODEX_ENABLED = "ai_character_codex_enabled"
+		const val KEY_AI_OCR_LENS_ENABLED = "ai_ocr_lens_enabled"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")
 

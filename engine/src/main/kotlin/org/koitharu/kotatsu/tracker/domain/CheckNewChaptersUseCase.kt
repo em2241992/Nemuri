@@ -24,6 +24,8 @@ import org.koitharu.kotatsu.parsers.util.findById
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.tracker.domain.model.MangaTracking
 import org.koitharu.kotatsu.tracker.domain.model.MangaUpdates
+import org.nemuri.app.core.tracker.HiatusMonitor
+import org.nemuri.app.core.tracker.HiatusReturnEntry
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -37,6 +39,7 @@ class CheckNewChaptersUseCase @Inject constructor(
 	private val settings: AppSettings,
 	private val mangaDataRepository: MangaDataRepository,
 	private val coil: ImageLoader,
+	private val hiatusMonitor: HiatusMonitor,
 	@ApplicationContext private val context: Context,
 ) {
 
@@ -99,7 +102,32 @@ class CheckNewChaptersUseCase @Inject constructor(
 		val merge = mangaDataRepository.getScanlatorMerge(track.manga.id)
 		val details = getFullManga(track.manga).withMergedBranches(merge)
 		val branch = if (merge == ScanlatorMerge.All) null else getBranch(details, track.lastChapterId)
-		compare(track, details, branch)
+		val result = compare(track, details, branch)
+		if (result is MangaUpdates.Success && result.isValid && result.isNotEmpty() && settings.isHiatusMonitorEnabled) {
+			val dormantDays = hiatusMonitor.evaluateReturnFromHiatus(
+				previousState = track.manga.state,
+				newState = details.state,
+				lastChapterInstant = track.lastChapterDate,
+				newChaptersCount = result.newChapters.size,
+			)
+			if (dormantDays != null) {
+				hiatusMonitor.recordReturn(
+					HiatusReturnEntry(
+						mangaId = details.id,
+						title = details.title,
+						sourceName = details.source.name,
+						dormantDays = dormantDays,
+						newChaptersCount = result.newChapters.size,
+						detectedAtMs = System.currentTimeMillis(),
+					),
+				)
+				result.copy(isBackFromHiatus = true, dormantDays = dormantDays)
+			} else {
+				result
+			}
+		} else {
+			result
+		}
 	}.getOrElse { error ->
 		MangaUpdates.Failure(
 			manga = track.manga,

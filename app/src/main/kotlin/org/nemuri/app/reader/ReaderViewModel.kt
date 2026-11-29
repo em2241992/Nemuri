@@ -23,6 +23,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,9 +43,23 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import org.koitharu.kotatsu.ai.data.MangaAiRecapEntity
+import org.koitharu.kotatsu.ai.domain.AiMode
+import org.koitharu.kotatsu.ai.domain.CharacterCodexAnswer
+import org.koitharu.kotatsu.ai.domain.CharacterCodexUseCase
+import org.koitharu.kotatsu.ai.domain.CodexContextSlice
+import org.koitharu.kotatsu.ai.domain.FullPageOcrResult
 import org.koitharu.kotatsu.ai.domain.LocalLlmClient
+import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
+import org.koitharu.kotatsu.ai.domain.NormalizedRectF
+import org.koitharu.kotatsu.ai.domain.PageOcrTranslationEngine
+import org.koitharu.kotatsu.ai.domain.RecapDepth
+import org.koitharu.kotatsu.ai.domain.SpotOcrTranslation
+import org.koitharu.kotatsu.ai.domain.WhereWasIRecapUseCase
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
 import org.koitharu.kotatsu.bookmarks.domain.BookmarksRepository
+import org.nemuri.app.core.config.NemuriTuningDefaults
+import org.nemuri.app.core.cover.CoverVaultManager
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.core.model.getLocalizedTitle
@@ -168,6 +183,9 @@ data class ReaderUiState(
 	val volumeButtonsEnabled: Boolean = false,
 	val is32BitColors: Boolean = false,
 	val shaderConfig: ReaderShaderConfig = ReaderShaderConfig(),
+	val isAmoledNightMode: Boolean = false,
+	val isAmbientGlowEnabled: Boolean = false,
+	val coverGradientColors: Pair<Int, Int>? = null,
 	val isNeuralUpscaleSupported: Boolean = false,
 	val isNeuralUpscaleEnabled: Boolean = false,
 	val neuralAccelerator: NeuralAccelerator = NeuralAccelerator.AUTO,
@@ -190,6 +208,29 @@ data class ReaderUiState(
 	val isDoubleOnLandscape: Boolean = true,
 	val isDoubleOnFoldable: Boolean = true,
 	val doublePagesSensitivity: Float = 0.5f,
+	val wideSplitMode: WideSplitMode = WideSplitMode.MANUAL,
+	val manualSplitPageIds: Set<Long> = emptySet(),
+	val manualWholePageIds: Set<Long> = emptySet(),
+	val isHapticsEnabled: Boolean = true,
+	val chapterCrossoverTitle: String? = null,
+	val chapterCrossoverToken: Int = 0,
+	val isCharacterCodexEnabled: Boolean = true,
+	val isOcrLensEnabled: Boolean = true,
+	val codexContext: CodexContextSlice? = null,
+	val codexAnswer: CharacterCodexAnswer? = null,
+	val isLoadingCodex: Boolean = false,
+	val aiRecap: MangaAiRecapEntity? = null,
+	val recapDepth: RecapDepth = RecapDepth.BRIEF,
+	val recapEngineBadgeLabel: String = "Auto",
+	val isGeneratingRecap: Boolean = false,
+	val isStatusHudEnabled: Boolean = true,
+	val isStatusHudPinned: Boolean = false,
+	val isOcrLensActive: Boolean = false,
+	val isFullPageTranslateVisible: Boolean = false,
+	val isTranslatingSpot: Boolean = false,
+	val isTranslatingFullPage: Boolean = false,
+	val spotOcrTranslation: SpotOcrTranslation? = null,
+	val fullPageOcrResult: FullPageOcrResult? = null,
 	val boundsRevision: Int = 0,
 	val showPageNumbers: Boolean = false,
 	val isZoomButtonsEnabled: Boolean = false,
@@ -228,6 +269,11 @@ class ReaderViewModel @Inject constructor(
 	private val mangaRepositoryFactory: MangaRepository.Factory,
 	private val statsCollector: StatsCollector,
 	private val localLlmClient: LocalLlmClient,
+	private val aiRouter: NemuriAiRouter,
+	private val recapUseCase: WhereWasIRecapUseCase,
+	private val characterCodexUseCase: CharacterCodexUseCase,
+	private val pageOcrTranslationEngine: PageOcrTranslationEngine,
+	private val coverVaultManager: CoverVaultManager,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -248,7 +294,7 @@ class ReaderViewModel @Inject constructor(
 				isChaptersReversed = settings.isChaptersReverse,
 				pagesGridColumns = settings.readerPagesGridColumns,
 				colorFilter = initialCf,
-				colorWarmth = if (initialCf.isBookBackground) DEFAULT_WARMTH_LEVEL else 0f,
+				colorWarmth = if (initialCf.isBookBackground) settings.readerColorWarmth else 0f,
 				autoScrollSpeed = settings.readerAutoscrollSpeed,
 				autoScrollPageDelaySec = settings.readerAutoscrollPageDelay,
 				shaderConfig = ReaderShaderConfig(
@@ -257,6 +303,8 @@ class ReaderViewModel @Inject constructor(
 					inkLevels = settings.isReaderInkLevelsEnabled,
 					strength = settings.readerShaderStrength,
 				),
+				isAmoledNightMode = settings.isReaderAmoledNightMode,
+				isAmbientGlowEnabled = settings.isReaderAmbientGlowEnabled,
 				isNeuralUpscaleSupported = pageUpscaleEngine.isSupported,
 				isNeuralUpscaleEnabled = settings.isNeuralUpscaleEnabled,
 				isNeuralPreloadEnabled = settings.isNeuralPreloadEnabled,
@@ -272,6 +320,17 @@ class ReaderViewModel @Inject constructor(
 				isDoubleOnLandscape = settings.isReaderDoubleOnLandscape,
 				isDoubleOnFoldable = settings.isReaderDoubleOnFoldable,
 				doublePagesSensitivity = settings.readerDoublePagesSensitivity,
+				wideSplitMode = when {
+					!settings.isReaderWideSplit -> WideSplitMode.OFF
+					settings.isReaderWideSplitManual -> WideSplitMode.MANUAL
+					else -> WideSplitMode.AUTO
+				},
+				isHapticsEnabled = settings.isHapticFeedbackEnabled,
+				isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
+				isOcrLensEnabled = settings.isOcrLensEnabled,
+				recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
+				isStatusHudEnabled = settings.isReaderStatusHudEnabled,
+				isStatusHudPinned = settings.isReaderStatusHudPinned,
 				showPageNumbers = settings.isPagesNumbersEnabled,
 				isZoomButtonsEnabled = settings.isReaderZoomButtonsEnabled,
 				epubTheme = settings.epubTheme,
@@ -296,6 +355,8 @@ class ReaderViewModel @Inject constructor(
 	private var chapterLoadJob: Job? = null
 	private var autosaveJob: Job? = null
 	private var neuralPreloadJob: Job? = null
+	private var spotOcrJob: Job? = null
+	private var fullPageOcrJob: Job? = null
 	private val bookmarkTargetFlow = MutableStateFlow<Triple<Manga, Long, Int>?>(null)
 	private val activeMangaFlow = MutableStateFlow<Manga?>(null)
 	private var effectiveIncognito: Boolean = extraIncognito || settings.isIncognitoModeEnabled
@@ -306,11 +367,14 @@ class ReaderViewModel @Inject constructor(
 	private var isProgressDirty: Boolean = false
 	private val rawPagesByChapter = java.util.concurrent.ConcurrentHashMap<Long, List<MangaPage>>()
 	private val pageBoundsCache = java.util.concurrent.ConcurrentHashMap<Long, Size>()
+	private val prebufferedChapterIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
 	init {
 		// RAM/GPU Mutex Handoff: release any resident ~1.5 GB LiteRT-LM model immediately on Reader start.
-		viewModelScope.launch(Dispatchers.IO) {
-			runCatching { localLlmClient.unloadNow() }
+		if (settings.isAutoUnloadLlmOnReaderLaunch) {
+			viewModelScope.launch(Dispatchers.IO) {
+				runCatching { localLlmClient.unloadNow() }
+			}
 		}
 		viewModelScope.launch {
 			pageUpscaleEngine.activeDelegateLabel.collect { label ->
@@ -328,6 +392,35 @@ class ReaderViewModel @Inject constructor(
 				upscaleModelManager.inventoryVersion,
 			) { dlState, _ -> dlState }.collect { dlState ->
 				refreshNeuralUiState(dlState)
+			}
+		}
+		viewModelScope.launch {
+			settings.observeChanges().collect { key ->
+				when (key) {
+					AppSettings.KEY_READER_SHADER_MODE,
+					AppSettings.KEY_READER_SHADER_DESCREEN,
+					AppSettings.KEY_READER_SHADER_INK_LEVELS,
+					AppSettings.KEY_READER_SHADER_STRENGTH,
+					AppSettings.KEY_READER_AMOLED_NIGHT,
+					AppSettings.KEY_READER_AMBIENT_GLOW,
+					AppSettings.KEY_READER_SEAMLESS_STITCH,
+					AppSettings.KEY_READER_WIDE_SPLIT,
+					AppSettings.KEY_READER_WIDE_SPLIT_MANUAL,
+					AppSettings.KEY_HAPTIC_FEEDBACK,
+					AppSettings.KEY_AI_CHARACTER_CODEX_ENABLED,
+					AppSettings.KEY_AI_OCR_LENS_ENABLED,
+					AppSettings.KEY_READER_SCREEN_ON,
+					AppSettings.KEY_READER_VOLUME_BUTTONS,
+					AppSettings.KEY_PAGES_NUMBERS,
+					AppSettings.KEY_READER_ZOOM_BUTTONS -> syncGlobalReaderSettingsFromPrefs()
+
+					AppSettings.KEY_NEURAL_UPSCALE_ENABLED,
+					AppSettings.KEY_NEURAL_UPSCALE_ACCELERATOR,
+					AppSettings.KEY_NEURAL_UPSCALE_PRELOAD,
+					AppSettings.KEY_NEURAL_UPSCALE_MODEL_ID,
+					AppSettings.KEY_NEURAL_MANGA_MODEL_ID,
+					AppSettings.KEY_NEURAL_WEBTOON_MODEL_ID -> refreshNeuralUiState(bumpRevision = true)
+				}
 			}
 		}
 		viewModelScope.launch {
@@ -460,6 +553,41 @@ class ReaderViewModel @Inject constructor(
 		_uiState.update { it.copy(doublePagesSensitivity = clamped) }
 	}
 
+	fun setWideSplitMode(mode: WideSplitMode) {
+		when (mode) {
+			WideSplitMode.OFF -> {
+				settings.isReaderWideSplit = false
+			}
+			WideSplitMode.AUTO -> {
+				settings.isReaderWideSplit = true
+				settings.isReaderWideSplitManual = false
+			}
+			WideSplitMode.MANUAL -> {
+				settings.isReaderWideSplit = true
+				settings.isReaderWideSplitManual = true
+			}
+		}
+		_uiState.update { it.copy(wideSplitMode = mode) }
+	}
+
+	fun toggleWidePageSplit(pageId: Long, currentlySplit: Boolean) {
+		_uiState.update { state ->
+			val nextSplit = state.manualSplitPageIds.toMutableSet()
+			val nextWhole = state.manualWholePageIds.toMutableSet()
+			if (currentlySplit) {
+				nextSplit.remove(pageId)
+				nextWhole.add(pageId)
+			} else {
+				nextWhole.remove(pageId)
+				nextSplit.add(pageId)
+			}
+			state.copy(
+				manualSplitPageIds = nextSplit,
+				manualWholePageIds = nextWhole,
+			)
+		}
+	}
+
 	fun setKeepScreenOn(enabled: Boolean) {
 		settings.setReaderKeepScreenOn(enabled)
 		_uiState.update { it.copy(keepScreenOn = enabled) }
@@ -473,6 +601,47 @@ class ReaderViewModel @Inject constructor(
 	fun setZoomButtonsEnabled(enabled: Boolean) {
 		settings.isReaderZoomButtonsEnabled = enabled
 		_uiState.update { it.copy(isZoomButtonsEnabled = enabled) }
+	}
+
+	fun setAmoledNightMode(enabled: Boolean) {
+		settings.isReaderAmoledNightMode = enabled
+		_uiState.update { it.copy(isAmoledNightMode = enabled) }
+	}
+
+	fun setAmbientGlowEnabled(enabled: Boolean) {
+		settings.isReaderAmbientGlowEnabled = enabled
+		_uiState.update { it.copy(isAmbientGlowEnabled = enabled) }
+	}
+
+	private fun syncGlobalReaderSettingsFromPrefs() {
+		_uiState.update { state ->
+			state.copy(
+				keepScreenOn = settings.isReaderKeepScreenOn,
+				volumeButtonsEnabled = settings.isReaderVolumeButtonsEnabled,
+				shaderConfig = ReaderShaderConfig(
+					preset = ReaderShaderPreset.fromKey(settings.readerShaderMode),
+					descreen = settings.isReaderDescreenEnabled,
+					inkLevels = settings.isReaderInkLevelsEnabled,
+					strength = settings.readerShaderStrength,
+				),
+				isAmoledNightMode = settings.isReaderAmoledNightMode,
+				isAmbientGlowEnabled = settings.isReaderAmbientGlowEnabled,
+				isSeamlessStitchEnabled = settings.isReaderSeamlessStitchEnabled,
+				wideSplitMode = when {
+					!settings.isReaderWideSplit -> WideSplitMode.OFF
+					settings.isReaderWideSplitManual -> WideSplitMode.MANUAL
+					else -> WideSplitMode.AUTO
+				},
+				isHapticsEnabled = settings.isHapticFeedbackEnabled,
+				isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
+				isOcrLensEnabled = settings.isOcrLensEnabled,
+				recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
+				isStatusHudEnabled = settings.isReaderStatusHudEnabled,
+				isStatusHudPinned = settings.isReaderStatusHudPinned,
+				showPageNumbers = settings.isPagesNumbersEnabled,
+				isZoomButtonsEnabled = settings.isReaderZoomButtonsEnabled,
+			)
+		}
 	}
 
 	fun applyBedtimeWarmPreset(enabled: Boolean) {
@@ -498,6 +667,11 @@ class ReaderViewModel @Inject constructor(
 	fun setVolumeButtonsEnabled(enabled: Boolean) {
 		settings.setReaderVolumeButtonsEnabled(enabled)
 		_uiState.update { it.copy(volumeButtonsEnabled = enabled) }
+	}
+
+	fun setHapticFeedbackEnabled(enabled: Boolean) {
+		settings.isHapticFeedbackEnabled = enabled
+		_uiState.update { it.copy(isHapticsEnabled = enabled) }
 	}
 
 	fun setPagesGridColumns(columns: Int) {
@@ -624,7 +798,11 @@ class ReaderViewModel @Inject constructor(
 	fun setColorWarmth(warmth: Float) {
 		val clamped = warmth.coerceIn(0f, 1f)
 		val current = _uiState.value.colorFilter
-		val updated = current.copy(isBookBackground = clamped > WARMTH_SYNC_THRESHOLD)
+		val isWarm = clamped > WARMTH_SYNC_THRESHOLD
+		if (isWarm) {
+			settings.readerColorWarmth = clamped
+		}
+		val updated = current.copy(isBookBackground = isWarm)
 		val toPersist = updated.takeUnless { it.isEmpty }
 		settings.readerColorFilter = toPersist
 		_uiState.update { it.copy(colorFilter = updated, colorWarmth = clamped) }
@@ -671,13 +849,17 @@ class ReaderViewModel @Inject constructor(
 			keepRange = (globalIndex - 1)..(globalIndex + 2),
 		)
 
+		spotOcrJob?.cancel()
+		fullPageOcrJob?.cancel()
+
 		val chIdx = activeBranchChapters.indexOfFirst { it.id == page.chapterId }
+		val chapterDisplay = activeChapter?.let { chapterDisplayName(it) }
+		val cachedFullPage = pageOcrTranslationEngine.getCachedFullPage(page.chapterId, page.index)
 		_uiState.update { state ->
-			val chapter = activeChapter
 			state.copy(
 				currentPageIndex = globalIndex,
 				currentChapterId = page.chapterId,
-				chapterTitle = chapter?.let { chapterDisplayName(it) } ?: state.chapterTitle,
+				chapterTitle = chapterDisplay ?: state.chapterTitle,
 				chapters = activeBranchChapters.map { c ->
 					ReaderChapterItem(c, chapterDisplayName(c), c.id == page.chapterId)
 				},
@@ -688,6 +870,13 @@ class ReaderViewModel @Inject constructor(
 				chapterTotalPages = rawTotal,
 				chapterStartGlobalIndex = chFirstGlobal,
 				chapterLogicalCount = chapterPages.size,
+				chapterCrossoverTitle = if (switchedChapter) chapterDisplay else state.chapterCrossoverTitle,
+				chapterCrossoverToken = if (switchedChapter) state.chapterCrossoverToken + 1 else state.chapterCrossoverToken,
+				isTranslatingSpot = false,
+				isTranslatingFullPage = false,
+				isFullPageTranslateVisible = state.isFullPageTranslateVisible && cachedFullPage != null,
+				spotOcrTranslation = null,
+				fullPageOcrResult = cachedFullPage,
 			)
 		}
 		observeCurrentBookmark()
@@ -697,20 +886,33 @@ class ReaderViewModel @Inject constructor(
 		}
 		scheduleNeuralPreloadAhead(pages, globalIndex)
 
-		if (!stateHasChapterAfter(pages, globalIndex) && chIdx in 0 until activeBranchChapters.lastIndex) {
-			viewModelScope.launch(Dispatchers.IO) {
-				if (chaptersLoader.loadPrevNextChapter(details, page.chapterId, isNext = true)) {
-					val rawNext = chaptersLoader.snapshot().distinctBy { it.id }
-					val isWebtoonNow = _uiState.value.readerMode == ReaderMode.WEBTOON
-					val grouped = buildAllLoadedChaptersGrouped(rawNext, isWebtoonNow)
-					_uiState.update { cur ->
-						val curChId = cur.currentChapterId
-						val curChCount = grouped.count { it.chapterId == curChId }
-						val curChStart = grouped.indexOfFirst { it.chapterId == curChId }.coerceAtLeast(0)
-						cur.copy(
-							pages = grouped,
-							chapterStartGlobalIndex = curChStart,
-							chapterLogicalCount = curChCount,
+		val remainingInChapter = (chFirstGlobal + chapterPages.size - 1) - globalIndex
+		if (remainingInChapter <= NemuriTuningDefaults.CHAPTER_PREBUFFER_PAGE_OFFSET &&
+			chIdx in 0 until activeBranchChapters.lastIndex
+		) {
+			val nextChapter = activeBranchChapters[chIdx + 1]
+			val existingNextHead = pages.filter { it.chapterId == nextChapter.id }.take(2)
+			if (existingNextHead.isNotEmpty()) {
+				prebufferChapterHead(nextChapter.id, existingNextHead)
+			} else if (!stateHasChapterAfter(pages, globalIndex)) {
+				viewModelScope.launch(Dispatchers.IO) {
+					if (chaptersLoader.loadPrevNextChapter(details, page.chapterId, isNext = true)) {
+						val rawNext = chaptersLoader.snapshot().distinctBy { it.id }
+						val isWebtoonNow = _uiState.value.readerMode == ReaderMode.WEBTOON
+						val grouped = buildAllLoadedChaptersGrouped(rawNext, isWebtoonNow)
+						_uiState.update { cur ->
+							val curChId = cur.currentChapterId
+							val curChCount = grouped.count { it.chapterId == curChId }
+							val curChStart = grouped.indexOfFirst { it.chapterId == curChId }.coerceAtLeast(0)
+							cur.copy(
+								pages = grouped,
+								chapterStartGlobalIndex = curChStart,
+								chapterLogicalCount = curChCount,
+							)
+						}
+						prebufferChapterHead(
+							nextChapter.id,
+							grouped.filter { it.chapterId == nextChapter.id }.take(2),
 						)
 					}
 				}
@@ -924,35 +1126,61 @@ class ReaderViewModel @Inject constructor(
 		dlState: NeuralModelDownloadState = upscaleModelManager.downloadState.value,
 		bumpRevision: Boolean = false,
 	) {
-		val selectedId = settings.neuralUpscaleModelId
-		val items = upscaleModelManager.catalog.map { entry ->
-			val file = upscaleModelManager.getModelFile(entry.id)
-			val bytes = file?.length() ?: entry.approxSizeBytes
-			NeuralModelUiItem(
-				id = entry.id,
-				title = entry.title,
-				subtitle = entry.subtitle,
-				isDownloadable = entry.downloadUrl != null,
-				isDownloaded = file != null,
-				isSelected = selectedId == entry.id,
-				sizeLabel = formatCompactBytes(bytes),
-			)
+		viewModelScope.launch(Dispatchers.IO) {
+			val selectedId = settings.neuralUpscaleModelId
+			val items = upscaleModelManager.catalog.map { entry ->
+				val file = upscaleModelManager.getModelFile(entry.id)
+				val bytes = file?.length() ?: entry.approxSizeBytes
+				NeuralModelUiItem(
+					id = entry.id,
+					title = entry.title,
+					subtitle = entry.subtitle,
+					isDownloadable = entry.downloadUrl != null,
+					isDownloaded = file != null,
+					isSelected = selectedId == entry.id,
+					sizeLabel = formatCompactBytes(bytes),
+				)
+			}
+			val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
+			val ready = upscaleModelManager.resolveActiveReadyModel(isWebtoon = isWebtoon)?.first
+			val cacheBytes = pageUpscaleEngine.computeCacheSizeBytes()
+			_uiState.update { state ->
+				state.copy(
+					isNeuralUpscaleEnabled = settings.isNeuralUpscaleEnabled,
+					isNeuralPreloadEnabled = settings.isNeuralPreloadEnabled,
+					neuralAccelerator = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator),
+					selectedNeuralModelId = selectedId,
+					hasReadyNeuralModel = ready != null,
+					activeNeuralModelLabel = ready?.title ?: "None downloaded",
+					neuralCatalog = items,
+					neuralDownloadState = dlState,
+					neuralCacheBytes = cacheBytes,
+					neuralRevision = if (bumpRevision) state.neuralRevision + 1 else state.neuralRevision,
+				)
+			}
 		}
-		val ready = upscaleModelManager.resolveActiveReadyModel()?.first
-		val cacheBytes = pageUpscaleEngine.computeCacheSizeBytes()
-		_uiState.update { state ->
-			state.copy(
-				isNeuralUpscaleEnabled = settings.isNeuralUpscaleEnabled,
-				isNeuralPreloadEnabled = settings.isNeuralPreloadEnabled,
-				neuralAccelerator = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator),
-				selectedNeuralModelId = selectedId,
-				hasReadyNeuralModel = ready != null,
-				activeNeuralModelLabel = ready?.title ?: "None downloaded",
-				neuralCatalog = items,
-				neuralDownloadState = dlState,
-				neuralCacheBytes = cacheBytes,
-				neuralRevision = if (bumpRevision) state.neuralRevision + 1 else state.neuralRevision,
-			)
+	}
+
+	private fun prebufferChapterHead(nextChapterId: Long, headPages: List<ReaderPage>) {
+		if (!settings.isNeuralPreloadEnabled || headPages.isEmpty() || !prebufferedChapterIds.add(nextChapterId)) return
+		val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
+		viewModelScope.launch(Dispatchers.IO) {
+			for (headPage in headPages) {
+				runCatchingCancellable {
+					val (resolvedUri, resolvedBounds) = resolveLogicalPageUri(headPage, force = false)
+					if (pageUpscaleEngine.isSupported &&
+						_uiState.value.isNeuralUpscaleEnabled &&
+						upscaleModelManager.resolveActiveReadyModel() != null
+					) {
+						pageUpscaleEngine.upscalePageIfEnabled(
+							sourceUri = resolvedUri,
+							cropBounds = resolvedBounds,
+							isWebtoon = isWebtoon,
+							pageIndex = -1,
+						)
+					}
+				}
+			}
 		}
 	}
 
@@ -967,16 +1195,14 @@ class ReaderViewModel @Inject constructor(
 		) {
 			return
 		}
-		val currentChapterId = pages.getOrNull(globalIndex)?.chapterId ?: return
 		val nextPages = (1..2).mapNotNull { offset ->
-			pages.getOrNull(globalIndex + offset)?.takeIf { it.chapterId == currentChapterId }
+			pages.getOrNull(globalIndex + offset)
 		}
 		if (nextPages.isEmpty()) return
 		neuralPreloadJob = viewModelScope.launch(Dispatchers.IO) {
 			for (offset in 1..2) {
 				val targetIdx = globalIndex + offset
 				val nextPage = pages.getOrNull(targetIdx) ?: continue
-				if (nextPage.chapterId != currentChapterId) continue
 				runCatchingCancellable {
 					val (resolvedUri, resolvedBounds) = resolveLogicalPageUri(nextPage, force = false)
 					pageUpscaleEngine.upscalePageIfEnabled(
@@ -1017,13 +1243,19 @@ class ReaderViewModel @Inject constructor(
 	override fun onCleared() {
 		autosaveJob?.cancel()
 		neuralPreloadJob?.cancel()
+		spotOcrJob?.cancel()
+		fullPageOcrJob?.cancel()
 		activeDetails?.id?.let { statsCollector.onPauseOrClose(it) }
 		val shouldFlushProgress = isProgressDirty
+		val shouldUnloadLlm = settings.isAutoUnloadLlmOnReaderLaunch
 		CoroutineScope(SupervisorJob() + Dispatchers.IO + NonCancellable).launch {
 			if (shouldFlushProgress) {
 				persistProgressNow()
 			}
 			pageUpscaleEngine.releaseSession()
+			if (shouldUnloadLlm) {
+				runCatching { localLlmClient.unloadNow() }
+			}
 		}
 		super.onCleared()
 	}
@@ -1339,10 +1571,13 @@ class ReaderViewModel @Inject constructor(
 		}
 		val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
 		if (decoded != null) {
-			val out = java.io.ByteArrayOutputStream()
-			decoded.compress(Bitmap.CompressFormat.PNG, 100, out)
-			decoded.recycle()
-			return Triple(out.toByteArray(), "png", "image/png")
+			try {
+				val out = java.io.ByteArrayOutputStream()
+				decoded.compress(Bitmap.CompressFormat.PNG, 100, out)
+				return Triple(out.toByteArray(), "png", "image/png")
+			} finally {
+				if (!decoded.isRecycled) decoded.recycle()
+			}
 		}
 		return Triple(rawBytes, "jpg", "image/jpeg")
 	}
@@ -1353,6 +1588,247 @@ class ReaderViewModel @Inject constructor(
 				resolveLogicalPageUri(page, force = false)
 			}
 		}
+
+	fun showToastMessage(message: String) {
+		toastManager.show(message)
+	}
+
+	fun setStatusHudEnabled(enabled: Boolean) {
+		settings.isReaderStatusHudEnabled = enabled
+		_uiState.update { it.copy(isStatusHudEnabled = enabled) }
+	}
+
+	fun toggleStatusHudPinned() {
+		val next = !_uiState.value.isStatusHudPinned
+		settings.isReaderStatusHudPinned = next
+		_uiState.update { it.copy(isStatusHudPinned = next) }
+		toastManager.show(
+			if (next) "Status HUD pinned always on" else "Status HUD shown with controls",
+		)
+	}
+
+	fun openWhereWasIDialog() {
+		openCharacterCodex(quarantineLocked = true)
+		val state = _uiState.value
+		if (state.aiRecap == null && !state.isGeneratingRecap) {
+			generateRecapAndSetDepth(
+				depth = state.recapDepth,
+				quarantineLocked = true,
+				focusQuery = "",
+				forceRefresh = false,
+			)
+		}
+	}
+
+	fun generateRecapAndSetDepth(
+		depth: RecapDepth,
+		quarantineLocked: Boolean = true,
+		focusQuery: String = "",
+		forceRefresh: Boolean = false,
+	) {
+		val manga = _uiState.value.manga ?: return
+		val currentChapterId = _uiState.value.currentChapterId.takeIf { it != 0L }
+		val chapters = activeBranchChapters
+		settings.aiRecapDepth = depth.key
+		_uiState.update { it.copy(recapDepth = depth, isGeneratingRecap = true) }
+		viewModelScope.launch(Dispatchers.IO) {
+			val engineLabel = runCatchingCancellable {
+				aiRouter.resolveActiveEngineDisplayLabel()
+			}.getOrElse { AiMode.fromKey(settings.aiMode).label }
+			_uiState.update { it.copy(recapEngineBadgeLabel = engineLabel) }
+			runCatchingCancellable {
+				recapUseCase.generateRecap(
+					manga = manga,
+					orderedChapters = chapters,
+					currentChapterId = currentChapterId,
+					descriptionText = _uiState.value.details?.description ?: manga.description,
+					forceRefresh = forceRefresh,
+					depthOverride = depth,
+					quarantineLocked = quarantineLocked,
+					focusQuery = focusQuery,
+				)
+			}.onSuccess { entity ->
+				_uiState.update {
+					it.copy(
+						aiRecap = entity,
+						isGeneratingRecap = false,
+						recapEngineBadgeLabel = engineLabel,
+					)
+				}
+			}.onFailure { err ->
+				_uiState.update { it.copy(isGeneratingRecap = false) }
+				toastManager.show(err.localizedMessage ?: "Failed to build recap")
+			}
+		}
+	}
+
+	fun openCharacterCodex(quarantineLocked: Boolean = true) {
+		val manga = _uiState.value.manga ?: return
+		val currentChapterId = _uiState.value.currentChapterId
+		val chapters = activeBranchChapters
+		viewModelScope.launch(Dispatchers.IO) {
+			val slice = runCatchingCancellable {
+				characterCodexUseCase.prepareContext(
+					manga = manga,
+					orderedChapters = chapters,
+					currentChapterId = currentChapterId,
+					quarantineLocked = quarantineLocked,
+				)
+			}.getOrNull()
+			_uiState.update { it.copy(codexContext = slice) }
+		}
+	}
+
+	fun askCharacterCodex(query: String, quarantineLocked: Boolean = true) {
+		val manga = _uiState.value.manga ?: return
+		if (_uiState.value.isLoadingCodex) return
+		val currentChapterId = _uiState.value.currentChapterId
+		val chapters = activeBranchChapters
+		viewModelScope.launch(Dispatchers.IO) {
+			_uiState.update { it.copy(isLoadingCodex = true) }
+			runCatchingCancellable {
+				characterCodexUseCase.lookupEntity(
+					manga = manga,
+					query = query,
+					orderedChapters = chapters,
+					currentChapterId = currentChapterId,
+					quarantineLocked = quarantineLocked,
+				)
+			}.onSuccess { answer ->
+				_uiState.update { it.copy(isLoadingCodex = false, codexAnswer = answer) }
+			}.onFailure { err ->
+				_uiState.update { it.copy(isLoadingCodex = false) }
+				toastManager.show(err.localizedMessage ?: "Character Codex lookup failed")
+			}
+		}
+	}
+
+	fun setOcrLensActive(active: Boolean) {
+		_uiState.update {
+			it.copy(
+				isOcrLensActive = active,
+				spotOcrTranslation = if (active) it.spotOcrTranslation else null,
+			)
+		}
+	}
+
+	fun clearSpotTranslation() {
+		spotOcrJob?.cancel()
+		_uiState.update { it.copy(isTranslatingSpot = false, spotOcrTranslation = null) }
+	}
+
+	fun closeOcrLens() {
+		spotOcrJob?.cancel()
+		fullPageOcrJob?.cancel()
+		_uiState.update {
+			it.copy(
+				isOcrLensActive = false,
+				isFullPageTranslateVisible = false,
+				isTranslatingSpot = false,
+				isTranslatingFullPage = false,
+				spotOcrTranslation = null,
+			)
+		}
+	}
+
+	fun translateSpotRegion(page: ReaderPage, normRect: NormalizedRectF) {
+		spotOcrJob?.cancel()
+		spotOcrJob = viewModelScope.launch(Dispatchers.IO) {
+			_uiState.update { it.copy(isTranslatingSpot = true) }
+			val bmp = decodePageBitmap(page)
+			if (bmp == null) {
+				_uiState.update { it.copy(isTranslatingSpot = false) }
+				toastManager.show("Page not ready for OCR")
+				return@launch
+			}
+			try {
+				val res = pageOcrTranslationEngine.translateRegion(bmp, normRect)
+				val current = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)
+				if (current?.id == page.id) {
+					_uiState.update { it.copy(isTranslatingSpot = false, spotOcrTranslation = res) }
+				} else {
+					_uiState.update { it.copy(isTranslatingSpot = false) }
+				}
+			} catch (ce: CancellationException) {
+				_uiState.update { it.copy(isTranslatingSpot = false) }
+				throw ce
+			} catch (err: Throwable) {
+				_uiState.update { it.copy(isTranslatingSpot = false) }
+				toastManager.show(err.localizedMessage ?: "OCR translation failed")
+			} finally {
+				if (!bmp.isRecycled) bmp.recycle()
+			}
+		}
+	}
+
+	fun toggleFullPageTranslate(page: ReaderPage) {
+		val currentVisible = _uiState.value.isFullPageTranslateVisible
+		if (currentVisible) {
+			fullPageOcrJob?.cancel()
+			_uiState.update { it.copy(isTranslatingFullPage = false, isFullPageTranslateVisible = false) }
+			return
+		}
+		val cached = pageOcrTranslationEngine.getCachedFullPage(page.chapterId, page.index)
+		if (cached != null) {
+			_uiState.update { it.copy(isFullPageTranslateVisible = true, fullPageOcrResult = cached) }
+			return
+		}
+		fullPageOcrJob?.cancel()
+		fullPageOcrJob = viewModelScope.launch(Dispatchers.IO) {
+			_uiState.update { it.copy(isTranslatingFullPage = true, isFullPageTranslateVisible = true) }
+			val bmp = decodePageBitmap(page)
+			if (bmp == null) {
+				_uiState.update { it.copy(isTranslatingFullPage = false, isFullPageTranslateVisible = false) }
+				toastManager.show("Page not ready for OCR")
+				return@launch
+			}
+			try {
+				val res = pageOcrTranslationEngine.translateFullPage(page.chapterId, page.index, bmp)
+				val current = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)
+				if (current?.id == page.id) {
+					_uiState.update {
+						it.copy(
+							isTranslatingFullPage = false,
+							isFullPageTranslateVisible = res.blocks.isNotEmpty(),
+							fullPageOcrResult = res,
+						)
+					}
+					if (res.blocks.isEmpty()) {
+						toastManager.show("No text blocks detected on this page")
+					}
+				} else {
+					_uiState.update { it.copy(isTranslatingFullPage = false, isFullPageTranslateVisible = false) }
+				}
+			} catch (ce: CancellationException) {
+				_uiState.update { it.copy(isTranslatingFullPage = false, isFullPageTranslateVisible = false) }
+				throw ce
+			} catch (err: Throwable) {
+				_uiState.update { it.copy(isTranslatingFullPage = false, isFullPageTranslateVisible = false) }
+				toastManager.show(err.localizedMessage ?: "Full-page OCR failed")
+			} finally {
+				if (!bmp.isRecycled) bmp.recycle()
+			}
+		}
+	}
+
+	private suspend fun decodePageBitmap(page: ReaderPage): Bitmap? = withContext(Dispatchers.IO) {
+		runCatchingCancellable {
+			val (bytes, _, _) = readExportablePageBytes(page)
+			val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+			BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+			var sample = 1
+			val maxDim = 2048
+			while ((bounds.outWidth / sample) > maxDim || (bounds.outHeight / sample) > maxDim) {
+				sample *= 2
+			}
+			BitmapFactory.decodeByteArray(
+				bytes,
+				0,
+				bytes.size,
+				BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) },
+			)
+		}.getOrNull()
+	}
 
 	suspend fun loadPageImage(page: ReaderPage, force: Boolean = false): Result<Pair<Uri, Rect?>> =
 		withContext(Dispatchers.IO) {
@@ -1575,8 +2051,9 @@ class ReaderViewModel @Inject constructor(
 					val restoredWarmth = when {
 						!savedColorFilter.isBookBackground -> 0f
 						_uiState.value.colorWarmth > WARMTH_SYNC_THRESHOLD -> _uiState.value.colorWarmth
-						else -> DEFAULT_WARMTH_LEVEL
+						else -> settings.readerColorWarmth
 					}
+					val coverGradient = coverVaultManager.getCoverGradient(manga.coverUrl)
 
 					val history = runCatchingCancellable { historyRepository.getOne(manga) }.getOrNull()
 					val branch = requestedBranch?.takeIf { prelimDetails.chapters.containsKey(it) }
@@ -1595,6 +2072,7 @@ class ReaderViewModel @Inject constructor(
 							colorFilter = savedColorFilter,
 							colorWarmth = restoredWarmth,
 							chapterSortMode = effectiveSortMode,
+							coverGradientColors = coverGradient,
 						)
 					}
 
@@ -1671,6 +2149,8 @@ class ReaderViewModel @Inject constructor(
 		targetScroll: Int,
 	) {
 		chapterLoadJob?.cancel()
+		spotOcrJob?.cancel()
+		fullPageOcrJob?.cancel()
 		activeChapter = chapter
 		val manga = details.toManga()
 		val isTextMode = manga.isEpub ||
@@ -1695,6 +2175,12 @@ class ReaderViewModel @Inject constructor(
 					hasNextChapter = chIdx in 0 until activeBranchChapters.lastIndex,
 					isIncognito = effectiveIncognito,
 					isChapterLoading = true,
+					isOcrLensActive = false,
+					isFullPageTranslateVisible = false,
+					isTranslatingSpot = false,
+					isTranslatingFullPage = false,
+					spotOcrTranslation = null,
+					fullPageOcrResult = null,
 					errorMessage = null,
 					pendingCloudFlare = null,
 					pendingInteractive = null,

@@ -139,6 +139,8 @@ data class SourceBrowseUiState(
 	val supportsDynamicFilters: Boolean = false,
 	val dynamicFilters: List<DynamicFilterNode> = emptyList(),
 	val staticFilters: StaticFilterSnapshot = StaticFilterSnapshot(),
+	val customGenres: List<String> = emptyList(),
+	val selectedCustomGenres: Set<String> = emptySet(),
 	val activeFilterCount: Int = 0,
 	val items: List<Manga> = emptyList(),
 	val favouriteIds: Set<Long> = emptySet(),
@@ -432,11 +434,46 @@ class SourceBrowseViewModel @Inject constructor(
 		}
 	}
 
+	fun addCustomGenre(rawName: String) {
+		val clean = rawName.trim()
+		if (clean.isBlank()) return
+		_uiState.update { state ->
+			val existing = state.customGenres.firstOrNull { it.equals(clean, ignoreCase = true) }
+			val nextList = if (existing != null) state.customGenres else state.customGenres + clean
+			val target = existing ?: clean
+			state.copy(
+				customGenres = nextList,
+				selectedCustomGenres = state.selectedCustomGenres + target,
+			)
+		}
+	}
+
+	fun toggleCustomGenre(genre: String) {
+		_uiState.update { state ->
+			val next = if (genre in state.selectedCustomGenres) {
+				state.selectedCustomGenres - genre
+			} else {
+				state.selectedCustomGenres + genre
+			}
+			state.copy(selectedCustomGenres = next)
+		}
+	}
+
+	fun removeCustomGenre(genre: String) {
+		_uiState.update { state ->
+			state.copy(
+				customGenres = state.customGenres - genre,
+				selectedCustomGenres = state.selectedCustomGenres - genre,
+			)
+		}
+	}
+
 	fun applyFilters() {
 		val current = _uiState.value
+		val extraCount = current.selectedCustomGenres.size
 		if (current.supportsDynamicFilters) {
 			appliedTags = MihonFilterMapper.encode(workingDynamicFilters, defaultDynamicFilters, activeSource)
-			_uiState.update { it.copy(activeFilterCount = appliedTags.size) }
+			_uiState.update { it.copy(activeFilterCount = appliedTags.size + extraCount) }
 		} else {
 			val sf = current.staticFilters
 			appliedTags = sf.selectedTags
@@ -444,7 +481,8 @@ class SourceBrowseViewModel @Inject constructor(
 				sf.excludedTags.size +
 				sf.selectedStates.size +
 				sf.selectedRatings.size +
-				sf.selectedContentTypes.size
+				sf.selectedContentTypes.size +
+				extraCount
 			_uiState.update { it.copy(activeFilterCount = count) }
 		}
 		loadPage(reset = true)
@@ -476,6 +514,7 @@ class SourceBrowseViewModel @Inject constructor(
 					selectedRatings = emptySet(),
 					selectedContentTypes = emptySet(),
 				),
+				selectedCustomGenres = emptySet(),
 				activeFilterCount = 0,
 			)
 		}
@@ -571,8 +610,22 @@ class SourceBrowseViewModel @Inject constructor(
 	}
 
 	private fun buildListFilter(state: SourceBrowseUiState): MangaListFilter {
-		val queryText = state.query.trim().ifBlank { null }
 		val sf = state.staticFilters
+		val matchedCustomTags = mutableListOf<MangaTag>()
+		val extraTerms = mutableListOf<String>()
+		for (genre in state.selectedCustomGenres) {
+			val matched = sf.availableTags.firstOrNull { it.title.equals(genre, ignoreCase = true) }
+			if (matched != null) {
+				matchedCustomTags += matched
+			} else {
+				extraTerms += genre
+			}
+		}
+		val baseQuery = state.query.trim()
+		val queryText = (listOfNotNull(baseQuery.takeIf { it.isNotEmpty() }) + extraTerms)
+			.joinToString(" ")
+			.trim()
+			.ifBlank { null }
 		return if (state.supportsDynamicFilters) {
 			MangaListFilter(
 				query = queryText,
@@ -581,7 +634,7 @@ class SourceBrowseViewModel @Inject constructor(
 		} else {
 			MangaListFilter(
 				query = queryText,
-				tags = sf.selectedTags,
+				tags = sf.selectedTags + matchedCustomTags,
 				tagsExclude = sf.excludedTags,
 				states = sf.selectedStates,
 				contentRating = sf.selectedRatings,

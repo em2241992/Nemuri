@@ -25,6 +25,7 @@ import org.koitharu.kotatsu.core.util.ext.isPdfUri
 import org.koitharu.kotatsu.core.util.ext.isZipUri
 import org.koitharu.kotatsu.parsers.model.MangaPage
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
+import org.nemuri.app.core.config.NemuriTuningDefaults
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -323,9 +324,9 @@ class PageStitcher @Inject constructor(
 		private const val BOUNDS_CONCURRENCY = 6
 		private const val MAX_CHAIN_LENGTH = 8
 		private const val WIDTH_TOLERANCE_RATIO = 0.02f
-		private const val SLIVER_HEIGHT_RATIO = 0.55f
+		private const val SLIVER_HEIGHT_RATIO = NemuriTuningDefaults.SLIVER_MAX_ASPECT_RATIO
 		private const val SPLIT_HALF_MAX_RATIO = 1.15f
-		private const val COMBINED_PAGE_MAX_RATIO = 1.65f
+		private const val COMBINED_PAGE_MAX_RATIO = NemuriTuningDefaults.COMBINED_PAGE_MAX_RATIO
 		private const val WEBTOON_SUBSTRIP_RATIO = 0.90f
 		private const val MAX_TARGET_WIDTH = 2200
 		const val MAX_GPU_TEXTURE_HEIGHT = 4096

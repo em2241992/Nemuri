@@ -96,8 +96,24 @@ object UpscaleEffect {
 	)
 
 	@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-	fun create(scale: Float, config: ReaderShaderConfig): RenderEffect? = runCatching {
-		if (!config.isActive) return null
+	fun createAntiMoireEffect(downscaleRatio: Float): RenderEffect? = runCatching {
+		if (downscaleRatio <= 1.15f) return null
+		val radius = (downscaleRatio * 0.42f).coerceIn(0.45f, 1.35f)
+		val shader = RuntimeShader(ANTI_MOIRE_DOWNSAMPLE_AGSL).apply {
+			setFloatUniform("radius", radius)
+		}
+		RenderEffect.createRuntimeShaderEffect(shader, "src")
+	}.onFailure {
+		it.printStackTraceDebug()
+	}.getOrNull()
+
+	@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+	fun create(
+		scale: Float,
+		config: ReaderShaderConfig,
+		antiMoireDownscaleRatio: Float = 1f,
+	): RenderEffect? = runCatching {
+		if (!config.isActive && antiMoireDownscaleRatio <= 1.15f) return null
 		val strength = config.strength.coerceIn(0.3f, 1.0f)
 		val px = (scale / 2f).coerceIn(1f, 2.5f)
 		var effect: RenderEffect? = null
@@ -106,6 +122,14 @@ object UpscaleEffect {
 			val shader = RuntimeShader(shaderSource).apply(setup)
 			val pass = RenderEffect.createRuntimeShaderEffect(shader, "src")
 			effect = effect?.let { RenderEffect.createChainEffect(pass, it) } ?: pass
+		}
+
+		// 0. Area-averaging pre-filter when fitting high-res / 2x NPU-upscaled pages to viewport
+		if (antiMoireDownscaleRatio > 1.15f) {
+			val radius = (antiMoireDownscaleRatio * 0.42f).coerceIn(0.45f, 1.35f)
+			appendPass(ANTI_MOIRE_DOWNSAMPLE_AGSL) {
+				setFloatUniform("radius", radius)
+			}
 		}
 
 		// 1. Optional Screentone Descreen (edge-preserving halftone smoothing)
@@ -513,6 +537,21 @@ object UpscaleEffect {
 			// Strict local min/max clamp keeps screentones & fine text free of overshoot halos
 			float3 refined = clamp(c + residual * gain, mn, mx);
 			return half4(refined, 1.0);
+		}
+	""".trimIndent()
+
+	// Area-averaging 5-tap tent filter eliminating screentone Moiré shimmer when scaling 2x NPU output to screen width
+	private val ANTI_MOIRE_DOWNSAMPLE_AGSL = """
+		uniform shader src;
+		uniform float radius;
+
+		half4 main(float2 fc) {
+			half4 c = src.eval(fc);
+			half4 a = src.eval(fc + float2(-radius, -radius));
+			half4 b = src.eval(fc + float2(radius, -radius));
+			half4 d = src.eval(fc + float2(-radius, radius));
+			half4 e = src.eval(fc + float2(radius, radius));
+			return (c * 2.0 + a + b + d + e) / 6.0;
 		}
 	""".trimIndent()
 }

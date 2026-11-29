@@ -10,7 +10,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -20,6 +23,8 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.koitharu.kotatsu.ai.domain.LibraryResonanceHit
+import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.TABLE_FAVOURITES
 import org.koitharu.kotatsu.core.db.TABLE_FAVOURITE_CATEGORIES
@@ -63,6 +68,7 @@ data class LibraryMangaItem(
 	val progress: Float,
 	val isCaughtUp: Boolean,
 	val isDownloaded: Boolean,
+	val resonanceMatchPercent: Int? = null,
 )
 
 @Immutable
@@ -73,6 +79,7 @@ data class LibraryUiState(
 	val items: List<LibraryMangaItem> = emptyList(),
 	val totalLibraryCount: Int = 0,
 	val query: String = "",
+	val isResonanceSearchActive: Boolean = false,
 	val quickFilter: LibraryQuickFilter = LibraryQuickFilter.ALL,
 	val listMode: ListMode = ListMode.GRID,
 	val gridColumns: Int = 3,
@@ -126,16 +133,39 @@ class LibraryViewModel @Inject constructor(
 	private val downloadScheduler: DownloadWorker.Scheduler,
 	private val trackScheduler: TrackWorker.Scheduler,
 	private val appUpdateRepository: AppUpdateRepository,
+	private val storyResonanceUseCase: StoryResonanceUseCase,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
 	private val controls = MutableStateFlow(LibraryControls())
 	private val selectedIdsFlow = MutableStateFlow<Set<Long>>(emptySet())
+	private val resonanceHitsFlow = MutableStateFlow<Map<Long, LibraryResonanceHit>>(emptyMap())
 
 	init {
 		viewModelScope.launch(Dispatchers.IO) {
 			appUpdateRepository.fetchUpdate(force = false)
+		}
+		viewModelScope.launch(Dispatchers.IO) {
+			val resonanceEnabledFlow = settings.observeChanges()
+				.filter { it == null || it == AppSettings.KEY_AI_RESONANCE_ENABLED }
+				.onStart { emit(null) }
+				.map { settings.isResonanceEnabled }
+				.distinctUntilChanged()
+			combine(
+				controls.map { it.query.trim() }.distinctUntilChanged().debounce(240L),
+				resonanceEnabledFlow,
+			) { q, enabled -> q to enabled }
+				.collect { (q, enabled) ->
+					if (!enabled || q.length < 3 || (!q.contains(' ') && q.length < 6)) {
+						resonanceHitsFlow.value = emptyMap()
+					} else {
+						val hits = runCatching {
+							storyResonanceUseCase.searchLibraryByResonance(q)
+						}.getOrDefault(emptyList())
+						resonanceHitsFlow.value = hits.associateBy { it.manga.id }
+					}
+				}
 		}
 	}
 
@@ -230,32 +260,44 @@ class LibraryViewModel @Inject constructor(
 		controls,
 		selectedIdsFlow,
 		updateFlow,
-	) { (list, supp, prefs), ctrl, selected, upd ->
+		resonanceHitsFlow,
+	) { (list, supp, prefs), ctrl, selected, upd, resonanceHits ->
 		val effectiveCatId = resolveCategoryId(ctrl.categoryId, supp.categories, prefs.showAllTab)
 		val effectiveSort = supp.categories.firstOrNull { it.id == effectiveCatId }?.order ?: prefs.allSortOrder
 		val q = ctrl.query.trim()
-		val mapped = list
-			.filter { manga ->
-				q.isEmpty() ||
-					manga.title.contains(q, ignoreCase = true) ||
-					manga.altTitles.any { it.contains(q, ignoreCase = true) } ||
-					manga.authors.any { it.contains(q, ignoreCase = true) }
+		val hasResonanceMatches = q.isNotEmpty() && resonanceHits.isNotEmpty()
+		val filtered = list.filter { manga ->
+			q.isEmpty() ||
+				manga.title.contains(q, ignoreCase = true) ||
+				manga.altTitles.any { it.contains(q, ignoreCase = true) } ||
+				manga.authors.any { it.contains(q, ignoreCase = true) } ||
+				manga.tags.any { it.title.contains(q, ignoreCase = true) } ||
+				manga.id in resonanceHits
+		}
+		val orderedList = if (hasResonanceMatches) {
+			filtered.sortedByDescending { manga ->
+				val directBoost = if (manga.title.contains(q, ignoreCase = true)) 1_000 else 0
+				directBoost + (resonanceHits[manga.id]?.matchPercent ?: 0)
 			}
-			.map { manga ->
-				val unread = supp.newChaptersByManga[manga.id] ?: 0
-				val pct = supp.progressByManga[manga.id] ?: 0f
-				LibraryMangaItem(
-					manga = manga,
-					sourceTitle = buildString {
-						append(manga.source.getTitle(context))
-						if (manga.source.isNovelSource) append(" • Novel")
-					},
-					unreadCount = unread,
-					progress = pct,
-					isCaughtUp = unread == 0 && ReadingProgress.isCompleted(pct),
-					isDownloaded = manga.id in supp.downloadedIds,
-				)
-			}
+		} else {
+			filtered
+		}
+		val mapped = orderedList.map { manga ->
+			val unread = supp.newChaptersByManga[manga.id] ?: 0
+			val pct = supp.progressByManga[manga.id] ?: 0f
+			LibraryMangaItem(
+				manga = manga,
+				sourceTitle = buildString {
+					append(manga.source.getTitle(context))
+					if (manga.source.isNovelSource) append(" • Novel")
+				},
+				unreadCount = unread,
+				progress = pct,
+				isCaughtUp = unread == 0 && ReadingProgress.isCompleted(pct),
+				isDownloaded = manga.id in supp.downloadedIds,
+				resonanceMatchPercent = resonanceHits[manga.id]?.matchPercent,
+			)
+		}
 
 		LibraryUiState(
 			categories = supp.categories,
@@ -264,6 +306,7 @@ class LibraryViewModel @Inject constructor(
 			items = mapped,
 			totalLibraryCount = supp.totalLibraryCount,
 			query = ctrl.query,
+			isResonanceSearchActive = hasResonanceMatches,
 			quickFilter = ctrl.quickFilter,
 			listMode = prefs.listMode,
 			gridColumns = prefs.gridColumns,

@@ -20,6 +20,7 @@ import org.koitharu.kotatsu.core.github.AppUpdateRepository
 import org.koitharu.kotatsu.core.github.AppVersion
 import org.koitharu.kotatsu.core.logs.AppLogger
 import org.koitharu.kotatsu.core.model.ContentWarning
+import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.network.DoHProvider
 import org.koitharu.kotatsu.core.network.cookies.MutableCookieJar
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -39,6 +40,7 @@ import org.koitharu.kotatsu.core.prefs.SelectionMenuStyle
 import org.koitharu.kotatsu.core.prefs.TrackerCheckInterval
 import org.koitharu.kotatsu.core.prefs.TrackerDownloadStrategy
 import org.koitharu.kotatsu.core.prefs.TriStateOption
+import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.local.data.CacheDir
 import org.koitharu.kotatsu.local.data.LocalStorageManager
 import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
@@ -125,7 +127,7 @@ data class SettingsUiState(
 	val readerScrubberEdge: ReaderScrubberEdge = ReaderScrubberEdge.RIGHT,
 	val isWebtoonGapsEnabled: Boolean = false,
 	val defaultWebtoonZoomOutPercent: Int = 0,
-	val isReaderDoubleTapFill: Boolean = false,
+	val isReaderDoubleTapFill: Boolean = true,
 	val isReaderZoomButtonsEnabled: Boolean = false,
 	val readerShaderPreset: ReaderShaderPreset = ReaderShaderPreset.OFF,
 	val isReaderDescreenEnabled: Boolean = false,
@@ -163,6 +165,8 @@ data class SettingsUiState(
 	val isSuggestionsWifiOnly: Boolean = false,
 	val isSuggestionsExcludeNsfw: Boolean = false,
 	val isSuggestionsExcludeNovels: Boolean = true,
+	val hubHomeSourceName: String? = null,
+	val availableHubHomeSources: List<Pair<String, String>> = emptyList(),
 	// Privacy & Network
 	val isAppLockEnabled: Boolean = false,
 	val appLockTimeout: org.koitharu.kotatsu.core.prefs.AppProtectionTimeout = org.koitharu.kotatsu.core.prefs.AppProtectionTimeout.INSTANT,
@@ -206,6 +210,7 @@ class SettingsViewModel @Inject constructor(
 	private val upscaleModelManager: NeuralUpscaleModelManager,
 	private val pageUpscaleEngine: PageUpscaleEngine,
 	private val appUpdateRepository: AppUpdateRepository,
+	private val sourcesRepository: MangaSourcesRepository,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
@@ -249,7 +254,9 @@ class SettingsViewModel @Inject constructor(
 		settings.observeChanges().onStart { emit(null) },
 		trackScheduler.observeIsRunning(),
 		storageStatsFlow,
-		combine(schemaVersionFlow, appUpdateSnapshotFlow) { v, u -> v to u },
+		combine(schemaVersionFlow, appUpdateSnapshotFlow, sourcesRepository.observeEnabledSources()) { v, u, sources ->
+			Triple(v, u, sources.map { it.name to it.getTitle(appContext) })
+		},
 		combine(
 			upscaleModelManager.downloadState,
 			upscaleModelManager.inventoryVersion,
@@ -257,8 +264,8 @@ class SettingsViewModel @Inject constructor(
 			pageUpscaleEngine.activeDelegateLabel,
 			pageUpscaleEngine.cacheBytesFlow,
 		) { dl, _, _, activeLabel, cacheBytes -> Triple(dl, activeLabel, cacheBytes) },
-	) { _, isTrackerRunning, storageStats, schemaAndUpdate, neuralTriple ->
-		val (schemaVersion, updateSnap) = schemaAndUpdate
+	) { _, isTrackerRunning, storageStats, schemaUpdateSources, neuralTriple ->
+		val (schemaVersion, updateSnap, availableHubSources) = schemaUpdateSources
 		val (neuralDl, activeDelegateLabel, neuralCacheBytes) = neuralTriple
 		val selectedNeuralId = settings.neuralUpscaleModelId
 		val neuralItems = upscaleModelManager.catalog.map { entry ->
@@ -354,6 +361,8 @@ class SettingsViewModel @Inject constructor(
 			isSuggestionsWifiOnly = settings.isSuggestionsWiFiOnly,
 			isSuggestionsExcludeNsfw = settings.isSuggestionsExcludeNsfw,
 			isSuggestionsExcludeNovels = settings.isSuggestionsExcludeNovels,
+			hubHomeSourceName = settings.exploreHomeSource,
+			availableHubHomeSources = availableHubSources,
 			isAppLockEnabled = settings.isAppProtectionEnabled,
 			appLockTimeout = settings.appProtectionTimeout,
 			isIncognitoEnabled = settings.isIncognitoModeEnabled,
@@ -703,6 +712,9 @@ class SettingsViewModel @Inject constructor(
 	fun setSuggestionsWifiOnly(enabled: Boolean) = settings.setSuggestionsWiFiOnly(enabled)
 	fun setSuggestionsExcludeNsfw(enabled: Boolean) = settings.setSuggestionsExcludeNsfw(enabled)
 	fun setSuggestionsExcludeNovels(enabled: Boolean) = settings.setSuggestionsExcludeNovels(enabled)
+	fun setHubHomeSource(sourceName: String?) {
+		settings.exploreHomeSource = sourceName
+	}
 
 	fun refreshSuggestionsNow() {
 		viewModelScope.launch {
