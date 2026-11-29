@@ -1510,10 +1510,109 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 			SettingsRowDivider()
 			SettingsToggleRow(
 				title = "OCR Translation Lens",
-				subtitle = "On-device ML Kit text recognition & bubble translation overlay",
+				subtitle = "On-device ML Kit text recognition (JP / KR / ZH / Latin) & translation overlay",
 				checked = uiState.isOcrLensEnabled,
 				onCheckedChange = viewModel::setOcrLensEnabled,
 			)
+			if (uiState.isOcrLensEnabled) {
+				SettingsRowDivider()
+				Column(
+					modifier = Modifier
+						.fillMaxWidth()
+						.padding(horizontal = 14.dp, vertical = 12.dp),
+					verticalArrangement = Arrangement.spacedBy(10.dp),
+				) {
+					val chipShape = NemuriTheme.shape(10.dp)
+					Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+						Text(
+							text = "OCR Source Script",
+							style = MaterialTheme.typography.titleSmall,
+							color = NemuriTheme.colors.textPrimary,
+						)
+						Text(
+							text = "Select the comic's original script for faster, higher-accuracy offline recognition",
+							style = MaterialTheme.typography.bodySmall,
+							color = NemuriTheme.colors.textMuted,
+						)
+						FlowRow(
+							horizontalArrangement = Arrangement.spacedBy(6.dp),
+							verticalArrangement = Arrangement.spacedBy(6.dp),
+						) {
+							listOf(
+								"AUTO" to "Auto (JP/KR/ZH/EN)",
+								"JAPANESE" to "Japanese",
+								"KOREAN" to "Korean",
+								"CHINESE" to "Chinese",
+								"LATIN" to "Latin / English",
+							).forEach { (key, label) ->
+								val selected = uiState.aiOcrSourceScript.equals(key, ignoreCase = true)
+								Surface(
+									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+									shape = chipShape,
+									border = BorderStroke(
+										1.dp,
+										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+									),
+									modifier = Modifier
+										.clip(chipShape)
+										.clickable { viewModel.setAiOcrSourceScript(key) },
+								) {
+									Text(
+										text = label,
+										style = MaterialTheme.typography.labelMedium,
+										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+										fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+										modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+									)
+								}
+							}
+						}
+					}
+					Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+						Text(
+							text = "Translation Target Language",
+							style = MaterialTheme.typography.titleSmall,
+							color = NemuriTheme.colors.textPrimary,
+						)
+						FlowRow(
+							horizontalArrangement = Arrangement.spacedBy(6.dp),
+							verticalArrangement = Arrangement.spacedBy(6.dp),
+						) {
+							listOf(
+								"English",
+								"Spanish",
+								"French",
+								"German",
+								"Portuguese",
+								"Indonesian",
+								"Japanese",
+								"Korean",
+							).forEach { lang ->
+								val selected = uiState.aiOcrTargetLanguage.equals(lang, ignoreCase = true)
+								Surface(
+									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+									shape = chipShape,
+									border = BorderStroke(
+										1.dp,
+										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+									),
+									modifier = Modifier
+										.clip(chipShape)
+										.clickable { viewModel.setAiOcrTargetLanguage(lang) },
+								) {
+									Text(
+										text = lang,
+										style = MaterialTheme.typography.labelMedium,
+										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+										fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+										modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+									)
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 }

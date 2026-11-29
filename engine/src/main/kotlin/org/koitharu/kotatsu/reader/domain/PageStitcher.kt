@@ -160,6 +160,7 @@ class PageStitcher @Inject constructor(
 	suspend fun compositeSlices(
 		sliceUris: List<Uri>,
 		cacheKeySeed: String,
+		knownSizes: List<Size?> = emptyList(),
 	): Pair<Uri, Size>? = withContext(Dispatchers.IO) {
 		if (sliceUris.size < 2 || sliceUris.any { it.isPdfUri() }) {
 			return@withContext null
@@ -192,7 +193,10 @@ class PageStitcher @Inject constructor(
 		val tmpFile = File(cacheDir, "$key.tmp")
 		var composite: Bitmap? = null
 		try {
-			val sliceSizes = sliceUris.map { readBoundsOnly(it) }
+			val sliceSizes = sliceUris.mapIndexed { idx, uri ->
+				knownSizes.getOrNull(idx)?.takeIf { it.width > 0 && it.height > 0 }
+					?: readBoundsOnly(uri)
+			}
 			if (sliceSizes.any { it == null || it.width <= 0 || it.height <= 0 }) {
 				ownDeferred.complete(null)
 				return@withContext null
@@ -276,7 +280,18 @@ class PageStitcher @Inject constructor(
 				BitmapFactory.decodeStream(it, null, opts)
 			}
 		}
-		if (opts.outWidth > 0 && opts.outHeight > 0) Size(opts.outWidth, opts.outHeight) else null
+		if (opts.outWidth > 0 && opts.outHeight > 0) {
+			Size(opts.outWidth, opts.outHeight)
+		} else {
+			// Fallback for AVIF/JXL/non-BitmapFactory formats supported by BitmapDecoderCompat.
+			decodeSliceBitmap(uri)?.let { bmp ->
+				try {
+					if (bmp.width > 0 && bmp.height > 0) Size(bmp.width, bmp.height) else null
+				} finally {
+					bmp.recycle()
+				}
+			}
+		}
 	}.getOrNull()
 
 	private fun decodeSliceBitmap(uri: Uri): Bitmap? = runCatching {

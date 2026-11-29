@@ -130,6 +130,10 @@ dependencies {
 	githubImplementation libs.play.services.auth
 	githubImplementation libs.mlkit.genai.prompt
 	githubImplementation libs.mlkit.genai.summarization
+	githubImplementation libs.mlkit.text.recognition
+	githubImplementation libs.mlkit.text.recognition.japanese
+	githubImplementation libs.mlkit.text.recognition.korean
+	githubImplementation libs.mlkit.text.recognition.chinese
 	// On-device LiteRT-LM local LLM fallback, ONNX Runtime & Qualcomm QNN NPU neural delegates (GitHub builds).
 	githubImplementation libs.litertlm.android
 	githubImplementation libs.litert.npu.qualcomm

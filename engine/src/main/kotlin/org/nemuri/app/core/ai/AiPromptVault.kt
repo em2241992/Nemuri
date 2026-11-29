@@ -99,31 +99,37 @@ object AiPromptVault {
 	fun buildOcrTranslationPrompt(
 		rawExtractedText: String,
 		isSpotSfx: Boolean,
+		targetLanguage: String = "English",
 	): Pair<String, String> {
+		val lang = targetLanguage.ifBlank { "English" }
 		val systemPrompt = if (isSpotSfx) {
-			"You translate Japanese/Korean/Chinese manga SFX, signs, and margin notes into concise English. " +
-				"Reply on ONE compact line in format: `Reading/Romaji — Concise English translation` (no quotes or chatter)."
+			"You translate Japanese/Korean/Chinese/Latin manga SFX, signs, and margin notes into concise $lang. " +
+				"Reply on ONE compact line in format: `Reading/Romaji — Concise $lang translation` (no quotes or chatter)."
 		} else {
-			"You translate numbered manga speech bubbles and captions into concise natural English. " +
+			"You translate numbered manga speech bubbles and captions into concise natural $lang. " +
 				"Preserve the exact [N] prefix on each line."
 		}
 		val userPrompt = if (isSpotSfx) {
-			"Translate this manga SFX or sign text: $rawExtractedText"
+			"Translate this manga SFX or sign text into $lang: $rawExtractedText"
 		} else {
-			"Translate each numbered text block cleanly:\n$rawExtractedText"
+			"Translate each numbered text block cleanly into $lang:\n$rawExtractedText"
 		}
 		return systemPrompt to userPrompt
 	}
 
-	fun buildVisionOcrPrompt(isSpotSfx: Boolean): Pair<String, String> {
+	fun buildVisionOcrPrompt(
+		isSpotSfx: Boolean,
+		targetLanguage: String = "English",
+	): Pair<String, String> {
+		val lang = targetLanguage.ifBlank { "English" }
 		return if (isSpotSfx) {
-			val sys = "Read any Japanese, Korean, or Chinese SFX, caption, or sign in this manga crop and reply on ONE line strictly as: OriginalText | RomanizedReading | EnglishMeaning"
-			val usr = "Identify and translate the text or sound effect in this image crop."
+			val sys = "Read any Japanese, Korean, Chinese, or Latin SFX, caption, or sign in this manga crop and reply on ONE line strictly as: OriginalText | RomanizedReading | ${lang}Meaning"
+			val usr = "Identify and translate the text or sound effect in this image crop into $lang."
 			sys to usr
 		} else {
-			val sys = "Detect up to 8 dialogue bubbles, signs, or SFX in this manga page image and return ONLY a JSON array of objects with normalized [0..1] coordinates: " +
+			val sys = "Detect up to 8 dialogue bubbles, signs, or SFX in this manga page image, translate them into $lang, and return ONLY a JSON array of objects with normalized [0..1] coordinates: " +
 				"""[{"left":0.1,"top":0.1,"right":0.4,"bottom":0.25,"original":"...","translation":"..."}]"""
-			val usr = "Extract and translate the text blocks in this manga page as JSON."
+			val usr = "Extract and translate the text blocks in this manga page into $lang as JSON."
 			sys to usr
 		}
 	}

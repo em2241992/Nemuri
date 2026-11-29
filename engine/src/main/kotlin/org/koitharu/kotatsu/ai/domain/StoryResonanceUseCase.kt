@@ -93,7 +93,7 @@ class StoryResonanceUseCase @Inject constructor(
 			"${p.manga.title} (${p.similarityPercent}% overlap; traits: ${p.sharedTraits.joinToString(", ")}; tags: $pTags${if (pDesc.isNotBlank()) "; premise: $pDesc" else ""})"
 		}
 
-		val generated = if (aiEnabled && candidates.isNotEmpty()) {
+		val generated = if (aiEnabled) {
 			val (systemPrompt, userPrompt) = AiPromptVault.buildResonancePrompt(
 				targetTitle = targetManga.title,
 				targetSynopsis = plainSynopsis,
@@ -102,7 +102,7 @@ class StoryResonanceUseCase @Inject constructor(
 				topLibrarySnapshots = parallelSnapshots,
 				matchPercent = matchPercent,
 			)
-			withTimeoutOrNull(18_000L) {
+			withTimeoutOrNull(45_000L) {
 				runCatchingCancellable { aiRouter.generate(systemPrompt, userPrompt, maxTokens = 160).getOrNull() }.getOrNull()
 			}
 		} else {
@@ -116,7 +116,7 @@ class StoryResonanceUseCase @Inject constructor(
 			matchPercent = matchPercent,
 			analysisText = text,
 			parallels = parallels,
-			engineUsed = generated?.engineUsed ?: "Local Taste Graph",
+			engineUsed = generated?.engineUsed ?: "Local Taste Graph (Offline)",
 			isAiGenerated = generated != null,
 		)
 	}
@@ -154,11 +154,18 @@ class StoryResonanceUseCase @Inject constructor(
 	}
 
 	private suspend fun loadLibraryCandidates(): List<ResonanceCandidate> {
-		val libraryManga = runCatchingCancellable {
+		val favourites = runCatchingCancellable {
 			favouritesRepository.observeAll(ListSortOrder.NEWEST, emptySet(), 300).first()
 		}.getOrDefault(emptyList())
-		if (libraryManga.isEmpty()) return emptyList()
-		return buildCandidatesFromSnapshot(libraryManga)
+		val historyManga = runCatchingCancellable {
+			historyRepository.observeAllWithHistory(ListSortOrder.LAST_READ, emptySet(), 200).first()
+				.map { it.manga }
+		}.getOrDefault(emptyList())
+		val merged = LinkedHashMap<Long, Manga>(favourites.size + historyManga.size)
+		for (m in favourites) merged[m.id] = m
+		for (m in historyManga) merged.putIfAbsent(m.id, m)
+		if (merged.isEmpty()) return emptyList()
+		return buildCandidatesFromSnapshot(merged.values.toList())
 	}
 
 	private suspend fun buildCandidatesFromSnapshot(libraryManga: List<Manga>): List<ResonanceCandidate> {
@@ -281,6 +288,25 @@ class StoryResonanceUseCase @Inject constructor(
 						manga = cand.manga,
 						similarityPercent = simPct,
 						sharedTraits = sharedTraits,
+					)
+				}
+			}
+
+			// Graceful fallback when library titles have sparse tags/descriptions:
+			// surface single-token or top-weighted shelf anchors instead of an empty parallels row.
+			if (scored.isEmpty()) {
+				for (cand in filtered.sortedByDescending { it.tasteWeight }.take(maxParallels)) {
+					val sharedTok = cand.synopsisTokens.intersect(targetTokens)
+					val fallbackTraits = if (sharedTok.isNotEmpty()) {
+						sharedTok.take(2).map { it.replaceFirstChar { ch -> ch.uppercaseChar() } }
+					} else {
+						cand.manga.tags.take(2).map { it.title }
+					}
+					val fallbackPct = (24 + (sharedTok.size * 12) + (cand.tasteWeight * 6f).roundToInt()).coerceIn(18, 62)
+					scored += ResonanceParallel(
+						manga = cand.manga,
+						similarityPercent = fallbackPct,
+						sharedTraits = fallbackTraits,
 					)
 				}
 			}

@@ -1738,6 +1738,14 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getString(KEY_AI_LOCAL_ACCELERATOR, "AUTO")?.takeIf { it.isNotBlank() } ?: "AUTO"
 		set(value) = prefs.edit { putString(KEY_AI_LOCAL_ACCELERATOR, value) }
 
+	var aiOcrSourceScript: String
+		get() = prefs.getString(KEY_AI_OCR_SOURCE_SCRIPT, "AUTO")?.takeIf { it.isNotBlank() } ?: "AUTO"
+		set(value) = prefs.edit { putString(KEY_AI_OCR_SOURCE_SCRIPT, value) }
+
+	var aiOcrTargetLanguage: String
+		get() = prefs.getString(KEY_AI_OCR_TARGET_LANGUAGE, "English")?.takeIf { it.isNotBlank() } ?: "English"
+		set(value) = prefs.edit { putString(KEY_AI_OCR_TARGET_LANGUAGE, value) }
+
 	var localLlmComputeDelegate: String
 		get() = aiLocalAccelerator
 		set(value) {
@@ -2078,6 +2086,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_AI_RECAP_DEPTH = "ai_recap_depth"
 		const val KEY_AI_LOCAL_MODEL_ID = "ai_local_model_id"
 		const val KEY_AI_LOCAL_ACCELERATOR = "ai_local_accelerator"
+		const val KEY_AI_OCR_SOURCE_SCRIPT = "ai_ocr_source_script"
+		const val KEY_AI_OCR_TARGET_LANGUAGE = "ai_ocr_target_language"
 		const val KEY_NEURAL_UPSCALE_ENABLED = "neural_upscale_enabled"
 		const val KEY_NEURAL_UPSCALE_MODEL_ID = "neural_upscale_model_id"
 		const val KEY_NEURAL_UPSCALE_ACCELERATOR = "neural_upscale_accelerator"

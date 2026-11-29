@@ -367,6 +367,7 @@ class ReaderViewModel @Inject constructor(
 	private var isProgressDirty: Boolean = false
 	private val rawPagesByChapter = java.util.concurrent.ConcurrentHashMap<Long, List<MangaPage>>()
 	private val pageBoundsCache = java.util.concurrent.ConcurrentHashMap<Long, Size>()
+	private val stitchedBoundsCache = java.util.concurrent.ConcurrentHashMap<Long, Size>()
 	private val prebufferedChapterIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
 	init {
@@ -821,7 +822,21 @@ class ReaderViewModel @Inject constructor(
 		}
 	}
 
-	fun getCachedPageSize(pageId: Long): Size? = pageBoundsCache[pageId]
+	fun getCachedPageSize(pageId: Long): Size? {
+		val page = _uiState.value.pages.firstOrNull { it.id == pageId }
+		if (page != null && page.isStitched) {
+			stitchedBoundsCache[page.id]?.let { return it }
+			val sliceSizes = page.stitchedPages.mapNotNull { pageBoundsCache[it.id] }
+			if (sliceSizes.size == page.stitchedPages.size && sliceSizes.isNotEmpty()) {
+				val w0 = sliceSizes.first().width.coerceAtLeast(1)
+				val totalH = sliceSizes.sumOf {
+					((it.height.toLong() * w0) / it.width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
+				}
+				if (totalH > 0) return Size(w0, totalH)
+			}
+		}
+		return pageBoundsCache[pageId]
+	}
 
 	fun onMangaPageSelected(globalIndex: Int) {
 		val pages = _uiState.value.pages
@@ -1854,19 +1869,31 @@ class ReaderViewModel @Inject constructor(
 		force: Boolean,
 	): Pair<Uri, Rect?> {
 		if (page.isStitched && settings.isReaderSeamlessStitchEnabled) {
-			val sliceUris = page.stitchedPages.map { slice ->
+			val sliceUris = ArrayList<Uri>(page.stitchedPages.size)
+			val sliceKnownSizes = ArrayList<Size?>(page.stitchedPages.size)
+			for (slice in page.stitchedPages) {
 				val u = pageLoader.loadPage(slice, force)
-				pageLoader.getImageBounds(u)?.let { r ->
-					pageBoundsCache[slice.id] = Size(r.width(), r.height())
+				val size = pageLoader.getImageBounds(u)
+					?.takeIf { !it.isEmpty }
+					?.let { r -> Size(r.width(), r.height()) }
+					?: pageBoundsCache[slice.id]
+				if (size != null) {
+					pageBoundsCache[slice.id] = size
 				}
-				u
+				sliceUris += u
+				sliceKnownSizes += size
 			}
 			val stitched = pageStitcher.compositeSlices(
 				sliceUris = sliceUris,
 				cacheKeySeed = "${page.chapterId}_${page.index}_${page.endIndex}",
+				knownSizes = sliceKnownSizes,
 			)
 			if (stitched != null) {
 				val (stitchedUri, size) = stitched
+				val prevStitched = stitchedBoundsCache.put(page.id, size)
+				if (prevStitched != size) {
+					_uiState.update { it.copy(boundsRevision = it.boundsRevision + 1) }
+				}
 				return stitchedUri to Rect(0, 0, size.width, size.height)
 			}
 		}

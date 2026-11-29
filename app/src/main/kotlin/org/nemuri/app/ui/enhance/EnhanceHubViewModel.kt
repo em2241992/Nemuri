@@ -137,6 +137,8 @@ data class EnhanceHubUiState(
 	val isResonanceEnabled: Boolean = true,
 	val isCharacterCodexEnabled: Boolean = true,
 	val isOcrLensEnabled: Boolean = true,
+	val aiOcrSourceScript: String = "AUTO",
+	val aiOcrTargetLanguage: String = "English",
 	val isTestingAi: Boolean = false,
 	val aiTestResult: AiConnectionTestResult? = null,
 	val nanoAvailability: NanoAvailability = NanoAvailability.UNAVAILABLE,
@@ -467,6 +469,8 @@ class EnhanceHubViewModel @Inject constructor(
 			isResonanceEnabled = settings.isResonanceEnabled,
 			isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
 			isOcrLensEnabled = settings.isOcrLensEnabled,
+			aiOcrSourceScript = settings.aiOcrSourceScript,
+			aiOcrTargetLanguage = settings.aiOcrTargetLanguage,
 			isTestingAi = extra.aiTestState.isTesting,
 			aiTestResult = extra.aiTestState.result,
 			nanoAvailability = extra.nanoState.availability,
@@ -833,6 +837,14 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun setOcrLensEnabled(enabled: Boolean) {
 		settings.isOcrLensEnabled = enabled
+	}
+
+	fun setAiOcrSourceScript(script: String) {
+		settings.aiOcrSourceScript = script
+	}
+
+	fun setAiOcrTargetLanguage(language: String) {
+		settings.aiOcrTargetLanguage = language
 	}
 
 	fun setHuggingFaceToken(token: String) {

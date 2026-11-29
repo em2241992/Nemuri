@@ -68,14 +68,26 @@ fun StoryResonanceDialog(
 					onClick = onRefresh,
 					enabled = !isLoading,
 				) {
-					Icon(
-						imageVector = Icons.Default.Refresh,
-						contentDescription = null,
-						tint = NemuriTheme.colors.cyan,
-						modifier = Modifier.size(16.dp),
-					)
+					if (isLoading) {
+						CircularProgressIndicator(
+							color = NemuriTheme.colors.cyan,
+							strokeWidth = 2.dp,
+							modifier = Modifier.size(15.dp),
+						)
+					} else {
+						Icon(
+							imageVector = Icons.Default.Refresh,
+							contentDescription = null,
+							tint = NemuriTheme.colors.cyan,
+							modifier = Modifier.size(16.dp),
+						)
+					}
 					Spacer(Modifier.width(5.dp))
-					Text("Refresh", color = NemuriTheme.colors.cyan, fontWeight = FontWeight.SemiBold)
+					Text(
+						text = if (isLoading) "Analyzing…" else "Refresh",
+						color = NemuriTheme.colors.cyan,
+						fontWeight = FontWeight.SemiBold,
+					)
 				}
 				TextButton(onClick = onDismiss) {
 					Text("Close", color = NemuriTheme.colors.textSecondary, fontWeight = FontWeight.Bold)
@@ -84,10 +96,7 @@ fun StoryResonanceDialog(
 		},
 	) {
 		val matchPct = resonance?.matchPercent ?: 0
-		Row(
-			verticalAlignment = Alignment.CenterVertically,
-			horizontalArrangement = Arrangement.spacedBy(8.dp),
-		) {
+		Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
 			Surface(
 				color = NemuriTheme.colors.tealContainer,
 				shape = pillShape,
@@ -105,7 +114,7 @@ fun StoryResonanceDialog(
 						modifier = Modifier.size(14.dp),
 					)
 					Text(
-						text = if (isLoading && resonance == null) {
+						text = if (isLoading) {
 							"RESONANCE • ANALYZING…"
 						} else {
 							"RESONANCE • $matchPct% TASTE MATCH"
@@ -117,20 +126,13 @@ fun StoryResonanceDialog(
 				}
 			}
 			resonance?.engineUsed?.takeIf { it.isNotBlank() }?.let { engine ->
-				Surface(
-					color = NemuriTheme.colors.surfaceElevated,
-					shape = pillShape,
-					border = BorderStroke(1.dp, NemuriTheme.colors.border),
-				) {
-					Text(
-						text = engine,
-						style = MaterialTheme.typography.labelSmall,
-						color = NemuriTheme.colors.textMuted,
-						maxLines = 1,
-						overflow = TextOverflow.Ellipsis,
-						modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-					)
-				}
+				Text(
+					text = "Powered by $engine",
+					style = MaterialTheme.typography.labelSmall,
+					color = NemuriTheme.colors.textMuted,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+				)
 			}
 		}
 

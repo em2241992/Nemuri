@@ -2254,6 +2254,13 @@ private fun SsivPageView(
 	val latestOnTap by rememberUpdatedState(onTapNormalized)
 	val latestOnLongPress by rememberUpdatedState(onLongPress)
 	val latestSmartZoom by rememberUpdatedState(isDoubleTapSmartZoom)
+	val stitchKey = remember(page.id, page.index, page.endIndex, page.stitchedPages.size) {
+		if (page.isStitched) {
+			"${page.id}_${page.index}_${page.endIndex}_${page.stitchedPages.size}"
+		} else {
+			page.id.toString()
+		}
+	}
 	var retryToken by remember(page.id) { mutableStateOf(0) }
 	var resolved by remember(page.id) { mutableStateOf<Pair<Uri, Rect?>?>(null) }
 	var errorText by remember(page.id) { mutableStateOf<String?>(null) }
@@ -2267,7 +2274,7 @@ private fun SsivPageView(
 		if (solved) retryToken++
 	}
 
-	LaunchedEffect(page.id, retryToken, neuralRevision) {
+	LaunchedEffect(stitchKey, retryToken, neuralRevision) {
 		errorText = null
 		errorThrowable = null
 		if (resolved == null) {

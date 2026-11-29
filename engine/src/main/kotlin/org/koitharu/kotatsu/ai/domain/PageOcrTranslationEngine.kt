@@ -7,6 +7,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.core.ai.AiPromptVault
 import java.io.ByteArrayOutputStream
@@ -53,6 +54,7 @@ data class FullPageOcrResult(
 @Singleton
 class PageOcrTranslationEngine @Inject constructor(
 	private val aiRouter: NemuriAiRouter,
+	private val settings: AppSettings,
 ) {
 
 	private val pageOverlayCache = object : LinkedHashMap<String, FullPageOcrResult>(32, 0.75f, true) {
@@ -81,12 +83,18 @@ class PageOcrTranslationEngine @Inject constructor(
 				engineUsed = "OCR Lens",
 			)
 		try {
-			val mlKitBlocks = tryReflectiveMlKitOcr(crop)
+			val sourceScript = settings.aiOcrSourceScript
+			val targetLanguage = settings.aiOcrTargetLanguage
+			val mlKitBlocks = tryReflectiveMlKitOcr(crop, sourceScript)
 			val rawText = mlKitBlocks.joinToString(" ") { it.first }.trim()
 			if (rawText.isNotBlank()) {
 				if (aiRouter.isAiEnabled()) {
-					val (sys, usr) = AiPromptVault.buildOcrTranslationPrompt(rawText, isSpotSfx = true)
-					val aiRes = withTimeoutOrNull(14_000L) {
+					val (sys, usr) = AiPromptVault.buildOcrTranslationPrompt(
+						rawExtractedText = rawText,
+						isSpotSfx = true,
+						targetLanguage = targetLanguage,
+					)
+					val aiRes = withTimeoutOrNull(24_000L) {
 						runCatchingCancellable { aiRouter.generate(sys, usr, maxTokens = 96).getOrNull() }.getOrNull()
 					}
 					if (aiRes != null) {
@@ -109,8 +117,11 @@ class PageOcrTranslationEngine @Inject constructor(
 
 			// Vision LLM direct fallback (handles stylized SFX brushes and works on F-Droid when remote/Gemini key set)
 			val jpegBase64 = encodeJpegBase64(crop, maxDim = 960)
-			val (visSys, visUsr) = AiPromptVault.buildVisionOcrPrompt(isSpotSfx = true)
-			val visionRes = withTimeoutOrNull(18_000L) {
+			val (visSys, visUsr) = AiPromptVault.buildVisionOcrPrompt(
+				isSpotSfx = true,
+				targetLanguage = targetLanguage,
+			)
+			val visionRes = withTimeoutOrNull(22_000L) {
 				runCatchingCancellable { aiRouter.generateWithImage(visSys, visUsr, jpegBase64, maxTokens = 120).getOrNull() }.getOrNull()
 			}
 			if (visionRes != null) {
@@ -163,20 +174,26 @@ class PageOcrTranslationEngine @Inject constructor(
 			getCachedFullPage(chapterId, pageIndex)?.let { return@withContext it }
 		}
 
-		val ocrBlocks = tryReflectiveMlKitOcr(pageBitmap)
+		val sourceScript = settings.aiOcrSourceScript
+		val targetLanguage = settings.aiOcrTargetLanguage
+		val ocrBlocks = tryReflectiveMlKitOcr(pageBitmap, sourceScript)
 		val outBlocks = ArrayList<PageTextOverlayBlock>()
 		var usedEngine = "OCR Lens"
 
 		if (ocrBlocks.isNotEmpty()) {
-			usedEngine = "On-Device OCR"
+			usedEngine = "On-Device ML Kit OCR"
 			if (aiRouter.isAiEnabled()) {
 				val joined = ocrBlocks.mapIndexed { i, (txt, _) -> "[${i + 1}] $txt" }.joinToString("\n")
-				val (sys, usr) = AiPromptVault.buildOcrTranslationPrompt(joined, isSpotSfx = false)
-				val aiRes = withTimeoutOrNull(18_000L) {
+				val (sys, usr) = AiPromptVault.buildOcrTranslationPrompt(
+					rawExtractedText = joined,
+					isSpotSfx = false,
+					targetLanguage = targetLanguage,
+				)
+				val aiRes = withTimeoutOrNull(28_000L) {
 					runCatchingCancellable { aiRouter.generate(sys, usr, maxTokens = 450).getOrNull() }.getOrNull()
 				}
 				val translatedMap = if (aiRes != null) {
-					usedEngine = aiRes.engineUsed
+					usedEngine = "ML Kit OCR + ${aiRes.engineUsed}"
 					parseNumberedLines(aiRes.text)
 				} else {
 					emptyMap()
@@ -196,8 +213,11 @@ class PageOcrTranslationEngine @Inject constructor(
 		} else {
 			// Vision LLM full-page detection fallback
 			val jpegBase64 = encodeJpegBase64(pageBitmap, maxDim = 1280)
-			val (visSys, visUsr) = AiPromptVault.buildVisionOcrPrompt(isSpotSfx = false)
-			val visionRes = withTimeoutOrNull(22_000L) {
+			val (visSys, visUsr) = AiPromptVault.buildVisionOcrPrompt(
+				isSpotSfx = false,
+				targetLanguage = targetLanguage,
+			)
+			val visionRes = withTimeoutOrNull(24_000L) {
 				runCatchingCancellable { aiRouter.generateWithImage(visSys, visUsr, jpegBase64, maxTokens = 650).getOrNull() }.getOrNull()
 			}
 			if (visionRes != null) {
@@ -223,13 +243,68 @@ class PageOcrTranslationEngine @Inject constructor(
 	 * so `github` builds with bundled recognizer classes run offline 0-network OCR while `fdroid` builds
 	 * stay 100% FOSS without missing-symbol failures.
 	 */
-	private suspend fun tryReflectiveMlKitOcr(bitmap: Bitmap): List<Pair<String, NormalizedRectF>> =
+	private suspend fun tryReflectiveMlKitOcr(
+		bitmap: Bitmap,
+		sourceScript: String = "AUTO",
+	): List<Pair<String, NormalizedRectF>> {
+		val scriptsToTry = when (sourceScript.uppercase()) {
+			"JAPANESE", "JA" -> listOf("JAPANESE", "LATIN")
+			"KOREAN", "KO" -> listOf("KOREAN", "LATIN")
+			"CHINESE", "ZH" -> listOf("CHINESE", "LATIN")
+			"LATIN", "EN" -> listOf("LATIN")
+			else -> listOf("JAPANESE", "KOREAN", "CHINESE", "LATIN")
+		}
+		var best: List<Pair<String, NormalizedRectF>> = emptyList()
+		for (script in scriptsToTry) {
+			val found = runSingleScriptMlKitOcr(bitmap, script)
+			if (found.isNotEmpty()) {
+				val foundChars = found.sumOf { it.first.length }
+				val bestChars = best.sumOf { it.first.length }
+				if (foundChars > bestChars) {
+					best = found
+				}
+				// Stop immediately if explicit script succeeded or AUTO found substantial text
+				if (sourceScript.uppercase() != "AUTO" || foundChars >= 4) {
+					return best
+				}
+			}
+		}
+		return best
+	}
+
+	private fun createMlKitOptionsReflective(script: String): Any? = runCatching {
+		when (script) {
+			"JAPANESE" -> {
+				val builderClass = Class.forName("com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions\$Builder")
+				val builder = builderClass.getDeclaredConstructor().newInstance()
+				builderClass.getMethod("build").invoke(builder)
+			}
+			"KOREAN" -> {
+				val builderClass = Class.forName("com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions\$Builder")
+				val builder = builderClass.getDeclaredConstructor().newInstance()
+				builderClass.getMethod("build").invoke(builder)
+			}
+			"CHINESE" -> {
+				val builderClass = Class.forName("com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions\$Builder")
+				val builder = builderClass.getDeclaredConstructor().newInstance()
+				builderClass.getMethod("build").invoke(builder)
+			}
+			else -> {
+				val defaultOptsClass = Class.forName("com.google.mlkit.vision.text.latin.TextRecognizerOptions")
+				defaultOptsClass.getField("DEFAULT_OPTIONS").get(null)
+			}
+		}
+	}.getOrNull()
+
+	private suspend fun runSingleScriptMlKitOcr(
+		bitmap: Bitmap,
+		script: String,
+	): List<Pair<String, NormalizedRectF>> =
 		runCatchingCancellable {
 			val textRecClass = Class.forName("com.google.mlkit.vision.text.TextRecognition")
 			val optInterface = Class.forName("com.google.mlkit.vision.text.TextRecognizerOptionsInterface")
-			val defaultOptsClass = Class.forName("com.google.mlkit.vision.text.latin.TextRecognizerOptions")
-			val defaultOptions = defaultOptsClass.getField("DEFAULT_OPTIONS").get(null)
-			val client = textRecClass.getMethod("getClient", optInterface).invoke(null, defaultOptions)
+			val options = createMlKitOptionsReflective(script) ?: return@runCatchingCancellable emptyList()
+			val client = textRecClass.getMethod("getClient", optInterface).invoke(null, options)
 			try {
 				val inputImageClass = Class.forName("com.google.mlkit.vision.common.InputImage")
 				val inputImage = inputImageClass
