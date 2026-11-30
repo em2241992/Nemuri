@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +58,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,12 +68,19 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +98,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.SubcomposeAsyncImage
 import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreKind
 import org.koitharu.kotatsu.settings.sources.catalog.StoreHealth
+import org.koitharu.kotatsu.settings.sources.catalog.isKotatsuParserRepoUrl
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.NonWrappingBadgeText
@@ -120,12 +130,49 @@ fun ExtensionsCatalogScreen(
 
 	var activeSystemInstall by remember { mutableStateOf<PendingSystemInstall?>(null) }
 	var awaitingUnknownSourcesInstall by remember { mutableStateOf<PendingSystemInstall?>(null) }
+	var pendingForResume by remember { mutableStateOf<PendingSystemInstall?>(null) }
+	var sawPauseForPending by remember { mutableStateOf(false) }
+	var lastLauncherCompleted by remember { mutableStateOf<PendingSystemInstall?>(null) }
+	val coroutineScope = rememberCoroutineScope()
+	val lifecycleOwner = LocalLifecycleOwner.current
+
+	DisposableEffect(lifecycleOwner) {
+		val observer = LifecycleEventObserver { _, event ->
+			when (event) {
+				Lifecycle.Event.ON_PAUSE -> {
+					if (pendingForResume != null) {
+						sawPauseForPending = true
+					}
+				}
+				Lifecycle.Event.ON_RESUME -> {
+					val target = pendingForResume
+					if (target != null && sawPauseForPending && activeSystemInstall === target) {
+						coroutineScope.launch {
+							delay(350L)
+							if (activeSystemInstall === target && lastLauncherCompleted !== target) {
+								activeSystemInstall = null
+								pendingForResume = null
+								sawPauseForPending = false
+								viewModel.onSystemInstallFinished(target)
+							}
+						}
+					}
+				}
+				else -> Unit
+			}
+		}
+		lifecycleOwner.lifecycle.addObserver(observer)
+		onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+	}
 
 	val systemInstallLauncher = rememberLauncherForActivityResult(
 		ActivityResultContracts.StartActivityForResult(),
 	) {
 		val completed = activeSystemInstall ?: return@rememberLauncherForActivityResult
+		lastLauncherCompleted = completed
 		activeSystemInstall = null
+		pendingForResume = null
+		sawPauseForPending = false
 		viewModel.onSystemInstallFinished(completed)
 	}
 
@@ -138,11 +185,18 @@ fun ExtensionsCatalogScreen(
 			.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
 			.putExtra(Intent.EXTRA_RETURN_RESULT, true)
 		val installerTargets = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+		installerTargets.firstOrNull { info ->
+			val pkg = info.activityInfo?.packageName ?: return@firstOrNull false
+			pkg.contains("packageinstaller", ignoreCase = true) ||
+				pkg.contains("package.installer", ignoreCase = true)
+		}?.activityInfo?.packageName?.let(intent::setPackage)
 		for (info in installerTargets) {
 			val targetPkg = info.activityInfo?.packageName ?: continue
 			context.grantUriPermission(targetPkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
 		}
 		activeSystemInstall = pending
+		pendingForResume = pending
+		sawPauseForPending = false
 		runCatching {
 			systemInstallLauncher.launch(intent)
 		}.onFailure {
@@ -153,6 +207,8 @@ fun ExtensionsCatalogScreen(
 				systemInstallLauncher.launch(fallback)
 			}.onFailure {
 				activeSystemInstall = null
+				pendingForResume = null
+				sawPauseForPending = false
 				viewModel.onSystemInstallFinished(pending)
 			}
 		}
@@ -513,7 +569,9 @@ fun ExtensionsCatalogScreen(
 			ExtensionsTab.UPDATES -> UpdatesExtensionsList(
 				items = uiState.updateItems,
 				inProgressIds = uiState.inProgressIds,
+				updateQueue = uiState.updateQueue,
 				onUpdateAll = viewModel::updateAll,
+				onCancelQueue = viewModel::cancelUpdateQueue,
 				onUpdateSingle = { candidate -> viewModel.installOrUpdate(candidate) },
 			)
 			ExtensionsTab.CATALOG -> CatalogExtensionsList(
@@ -600,6 +658,22 @@ fun ExtensionsCatalogScreen(
 						enabled = !uiState.isAddingStore,
 						modifier = Modifier.fillMaxWidth(),
 					)
+					if (isKotatsuParserRepoUrl(pendingRepoInput)) {
+						val noticeShape = NemuriTheme.shape(10.dp)
+						Surface(
+							color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+							shape = noticeShape,
+							border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+							modifier = Modifier.fillMaxWidth(),
+						) {
+							Text(
+								text = "Detected a kotatsu-parsers / kotatsu-redo source-code repository. Tap Validate & Add to reveal any language-filtered sources and view repo format details.",
+								style = MaterialTheme.typography.bodySmall,
+								color = NemuriTheme.colors.textPrimary,
+								modifier = Modifier.padding(10.dp),
+							)
+						}
+					}
 				}
 			},
 			confirmButton = {
@@ -634,6 +708,48 @@ fun ExtensionsCatalogScreen(
 					enabled = !uiState.isAddingStore,
 				) {
 					Text("Cancel", color = NemuriTheme.colors.textSecondary)
+				}
+			},
+		)
+	}
+
+	uiState.kotatsuRepoNoticeUrl?.let { enteredUrl ->
+		AlertDialog(
+			onDismissRequest = viewModel::dismissKotatsuRepoNotice,
+			containerColor = NemuriTheme.colors.sheet,
+			shape = NemuriTheme.shape(20.dp),
+			titleContentColor = NemuriTheme.colors.textPrimary,
+			textContentColor = NemuriTheme.colors.textSecondary,
+			title = { Text("Kotatsu Parser Repository Detected") },
+			text = {
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					Text(
+						text = "\"$enteredUrl\" is a compiled Kotlin parser library (kotatsu-parsers / kotatsu-parsers-redo), not a Mihon extension store index.",
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textPrimary,
+					)
+					Text(
+						text = "Nemuri loads downloadable Mihon / Tachiyomi extension APKs (index.min.json or index.pb) and LNReader JS novel repos. Language filters have been cleared so any installed sources are visible.",
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textMuted,
+					)
+				}
+			},
+			confirmButton = {
+				Button(
+					onClick = viewModel::revealHiddenSourcesAndShowInstalled,
+					shape = NemuriTheme.shape(10.dp),
+					colors = ButtonDefaults.buttonColors(
+						containerColor = MaterialTheme.colorScheme.primary,
+						contentColor = MaterialTheme.colorScheme.onPrimary,
+					),
+				) {
+					Text("Reveal Installed Sources")
+				}
+			},
+			dismissButton = {
+				TextButton(onClick = viewModel::dismissKotatsuRepoNotice) {
+					Text("Close", color = NemuriTheme.colors.textSecondary)
 				}
 			},
 		)
@@ -862,10 +978,12 @@ private fun InstalledExtensionsList(
 private fun UpdatesExtensionsList(
 	items: List<InstalledExtensionItem>,
 	inProgressIds: Set<String>,
+	updateQueue: ExtensionUpdateQueueState,
 	onUpdateAll: () -> Unit,
+	onCancelQueue: () -> Unit,
 	onUpdateSingle: (CatalogExtensionItem) -> Unit,
 ) {
-	if (items.isEmpty()) {
+	if (items.isEmpty() && !updateQueue.isActive) {
 		NemuriEmptyState(
 			icon = Icons.Default.SystemUpdateAlt,
 			title = "All extensions up to date",
@@ -880,39 +998,82 @@ private fun UpdatesExtensionsList(
 		verticalArrangement = Arrangement.spacedBy(10.dp),
 	) {
 		item {
+			val bannerShape = NemuriTheme.shape(16.dp)
+			val pillShape = NemuriTheme.pillShape()
 			Surface(
 				color = NemuriTheme.colors.tealContainer,
-				shape = RoundedCornerShape(16.dp),
+				shape = bannerShape,
 				modifier = Modifier
 					.fillMaxWidth()
-					.border(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.5f), RoundedCornerShape(16.dp)),
+					.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), bannerShape),
 			) {
-				Row(
+				Column(
 					modifier = Modifier.padding(14.dp),
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.SpaceBetween,
+					verticalArrangement = Arrangement.spacedBy(10.dp),
 				) {
-					Column(modifier = Modifier.weight(1f)) {
-						Text(
-							text = "${items.size} update(s) ready",
-							style = MaterialTheme.typography.titleSmall,
-							color = NemuriTheme.colors.textPrimary,
-						)
-						Text(
-							text = "Tap Update All to install available extension builds.",
-							style = MaterialTheme.typography.labelSmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-					}
-					Button(
-						onClick = onUpdateAll,
-						colors = ButtonDefaults.buttonColors(
-							containerColor = NemuriTheme.colors.cyan,
-							contentColor = NemuriTheme.colors.onCyan,
-						),
-						shape = RoundedCornerShape(12.dp),
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.SpaceBetween,
 					) {
-						Text("Update All")
+						Column(modifier = Modifier.weight(1f)) {
+							Text(
+								text = if (updateQueue.isActive) {
+									"Updating (${updateQueue.completedCount}/${updateQueue.totalCount})…"
+								} else {
+									"${items.size} update(s) ready"
+								},
+								style = MaterialTheme.typography.titleSmall,
+								color = NemuriTheme.colors.textPrimary,
+							)
+							Text(
+								text = if (updateQueue.isActive) {
+									updateQueue.statusMessage.ifBlank { "Installing queued extensions…" }
+								} else {
+									"Tap Update All to pre-download and install extension builds."
+								},
+								style = MaterialTheme.typography.labelSmall,
+								color = NemuriTheme.colors.textMuted,
+							)
+						}
+						Spacer(modifier = Modifier.width(8.dp))
+						if (updateQueue.isActive) {
+							Surface(
+								color = MaterialTheme.colorScheme.primary,
+								shape = pillShape,
+								modifier = Modifier
+									.clip(pillShape)
+									.clickable(onClick = onCancelQueue),
+							) {
+								Text(
+									text = "Cancel Queue (${updateQueue.remainingCount} left)",
+									style = MaterialTheme.typography.labelMedium,
+									color = MaterialTheme.colorScheme.onPrimary,
+									modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+								)
+							}
+						} else {
+							Button(
+								onClick = onUpdateAll,
+								colors = ButtonDefaults.buttonColors(
+									containerColor = MaterialTheme.colorScheme.primary,
+									contentColor = MaterialTheme.colorScheme.onPrimary,
+								),
+								shape = NemuriTheme.shape(12.dp),
+							) {
+								Text("Update All")
+							}
+						}
+					}
+					if (updateQueue.isActive && updateQueue.totalCount > 0) {
+						LinearProgressIndicator(
+							progress = {
+								(updateQueue.completedCount.toFloat() / updateQueue.totalCount.toFloat()).coerceIn(0f, 1f)
+							},
+							color = MaterialTheme.colorScheme.primary,
+							trackColor = NemuriTheme.colors.surfaceElevated,
+							modifier = Modifier.fillMaxWidth(),
+						)
 					}
 				}
 			}

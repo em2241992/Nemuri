@@ -232,6 +232,7 @@ fun MangaDetailsScreen(
 
 	fun launchReaderSession(targetManga: Manga, chapterId: Long?, incognito: Boolean) {
 		runCatching {
+			viewModel.prepareForReaderLaunch(targetManga, chapterId)
 			MangaTransferCache.put(targetManga)
 			if (incognito) {
 				context.startActivity(
@@ -564,6 +565,7 @@ fun MangaDetailsScreen(
 								showResonance = uiState.isResonanceEnabled,
 								showWhereWasI = showWhereWasI,
 								resonanceMatchPercent = resonanceUiState.result?.matchPercent,
+								isWhereWasIReady = uiState.isRecapReady,
 								onOpenResonance = {
 									showResonanceDialog = true
 									viewModel.loadStoryResonance()
@@ -1116,6 +1118,7 @@ fun MangaDetailsScreen(
 			codexContext = codexUiState.context,
 			codexAnswer = codexUiState.answer,
 			isCodexLoading = codexUiState.isLoading,
+			isCachedInstant = uiState.isRecapCachedInstant,
 			onSelectDepthAndGenerate = { depth, quarantineLocked, focusQuery, forceRefresh ->
 				viewModel.setRecapDepth(
 					depth = depth,
@@ -3108,6 +3111,7 @@ private fun DetailsAiActionPillsRow(
 	showResonance: Boolean,
 	showWhereWasI: Boolean,
 	resonanceMatchPercent: Int?,
+	isWhereWasIReady: Boolean = false,
 	onOpenResonance: () -> Unit,
 	onOpenWhereWasI: () -> Unit,
 ) {
@@ -3188,6 +3192,15 @@ private fun DetailsAiActionPillsRow(
 						maxLines = 1,
 						overflow = TextOverflow.Ellipsis,
 					)
+					if (isWhereWasIReady) {
+						Spacer(Modifier.width(6.dp))
+						Box(
+							modifier = Modifier
+								.size(6.dp)
+								.clip(pillShape)
+								.background(MaterialTheme.colorScheme.primary),
+						)
+					}
 				}
 			}
 		}

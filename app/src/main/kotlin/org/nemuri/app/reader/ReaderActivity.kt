@@ -1,8 +1,10 @@
 package org.nemuri.app.reader
 
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -18,6 +20,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
+import android.text.format.DateFormat
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -29,6 +33,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -82,6 +87,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -150,6 +157,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -169,6 +177,7 @@ import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -185,6 +194,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -206,6 +216,7 @@ import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -526,6 +537,7 @@ private fun ReaderRootScreen(
 		val screenWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
 		val screenHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 		var isDraggingScrubber by remember { mutableStateOf(false) }
+		var isTrackScrubbing by remember { mutableStateOf(false) }
 		var previewSnapEdge by remember { mutableStateOf<ReaderScrubberEdge?>(null) }
 
 		when {
@@ -657,6 +669,7 @@ private fun ReaderRootScreen(
 				MangaReaderViewport(
 					uiState = uiState,
 					viewModel = viewModel,
+					isScrubberDragging = isDraggingScrubber || isTrackScrubbing,
 					zoomCommandToken = zoomCommandToken,
 					zoomCommandDelta = zoomCommandDelta,
 					onRegisterVolumeHandler = onRegisterVolumeHandler,
@@ -711,6 +724,16 @@ private fun ReaderRootScreen(
 			ReaderScrubberEdgeSnapOverlay(targetEdge = previewSnapEdge!!)
 		}
 
+		// Persistent Top Micro Info Strip (visible strictly when reading with HUD hidden)
+		AnimatedVisibility(
+			visible = uiState.isTopInfoStripEnabled && !showHud && !uiState.isLoading,
+			enter = fadeIn(),
+			exit = fadeOut(),
+			modifier = Modifier.align(Alignment.TopCenter),
+		) {
+			TopMicroInfoBar(uiState = uiState)
+		}
+
 		// Minimal 26.dp Interactive Status HUD (Time • Battery % • Page X / Y • Active Engine Badge)
 		val showStatusHud = uiState.isStatusHudEnabled && !uiState.isLoading &&
 			(showHud || (uiState.isStatusHudPinned && !tempHudHiddenInFullscreen))
@@ -723,7 +746,11 @@ private fun ReaderRootScreen(
 				.statusBarsPadding(),
 		) {
 			val hudTopOffset by animateDpAsState(
-				targetValue = if (showHud) 68.dp else 6.dp,
+				targetValue = when {
+					showHud -> 68.dp
+					uiState.isTopInfoStripEnabled -> 26.dp
+					else -> 6.dp
+				},
 				label = "minimal_status_hud_offset",
 			)
 			ReaderMinimalStatusHud(
@@ -887,7 +914,7 @@ private fun ReaderRootScreen(
 		val scrubberItemCount = if (uiState.isTextMode) {
 			uiState.novelBlocks.size.coerceAtLeast(1)
 		} else {
-			uiState.chapterLogicalCount.coerceAtLeast(uiState.pages.size).coerceAtLeast(1)
+			(if (uiState.chapterLogicalCount > 0) uiState.chapterLogicalCount else uiState.pages.size).coerceAtLeast(1)
 		}
 		val scrubberCurrentIdx = if (uiState.isTextMode) {
 			uiState.novelCurrentBlockIndex.coerceIn(0, scrubberItemCount - 1)
@@ -959,6 +986,9 @@ private fun ReaderRootScreen(
 				onDragStateChange = { dragging, candidate ->
 					isDraggingScrubber = dragging
 					previewSnapEdge = candidate
+				},
+				onTrackScrubStateChange = { active ->
+					isTrackScrubbing = active
 				},
 				onSnapEdge = { newEdge ->
 					viewModel.setScrubberEdge(newEdge)
@@ -1540,6 +1570,118 @@ private fun ReaderRootScreen(
 	}
 }
 
+@Composable
+private fun TopMicroInfoBar(
+	uiState: ReaderUiState,
+	modifier: Modifier = Modifier,
+) {
+	val context = LocalContext.current
+
+	fun resolveBatteryPct(intent: Intent?): Int? {
+		if (intent != null) {
+			val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+			val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+			if (level >= 0) {
+				return ((level * 100) / scale).coerceIn(0, 100)
+			}
+		}
+		val manager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+		return manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+	}
+
+	var timeText by remember(context) {
+		mutableStateOf(DateFormat.getTimeFormat(context).format(Date()))
+	}
+	var batteryPercent by remember(context) {
+		mutableStateOf(resolveBatteryPct(null))
+	}
+
+	DisposableEffect(context) {
+		val receiver = object : BroadcastReceiver() {
+			override fun onReceive(ctx: Context?, intent: Intent?) {
+				val action = intent?.action ?: return
+				when (action) {
+					Intent.ACTION_BATTERY_CHANGED -> {
+						resolveBatteryPct(intent)?.let { batteryPercent = it }
+					}
+					Intent.ACTION_TIME_TICK,
+					Intent.ACTION_TIME_CHANGED,
+					Intent.ACTION_TIMEZONE_CHANGED -> {
+						timeText = DateFormat.getTimeFormat(context).format(Date())
+					}
+				}
+			}
+		}
+		val filter = IntentFilter().apply {
+			addAction(Intent.ACTION_BATTERY_CHANGED)
+			addAction(Intent.ACTION_TIME_TICK)
+			addAction(Intent.ACTION_TIME_CHANGED)
+			addAction(Intent.ACTION_TIMEZONE_CHANGED)
+		}
+		runCatching {
+			ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+		}
+		timeText = DateFormat.getTimeFormat(context).format(Date())
+		onDispose {
+			runCatching { context.unregisterReceiver(receiver) }
+		}
+	}
+
+	val chapterTotal = uiState.chapters.size.coerceAtLeast(1)
+	val chapterIdx = uiState.chapters.indexOfFirst { it.chapter.id == uiState.currentChapterId }
+	val chapterCurrent = (if (chapterIdx >= 0) chapterIdx + 1 else 1).coerceIn(1, chapterTotal)
+
+	val pageTotal = if (uiState.isTextMode) {
+		uiState.novelBlocks.size.coerceAtLeast(1)
+	} else {
+		(if (uiState.chapterLogicalCount > 0) uiState.chapterLogicalCount else uiState.chapterTotalPages)
+			.coerceAtLeast(1)
+	}
+	val pageCurrent = if (uiState.isTextMode) {
+		(uiState.novelCurrentBlockIndex + 1).coerceIn(1, pageTotal)
+	} else {
+		((uiState.currentPageIndex - uiState.chapterStartGlobalIndex) + 1).coerceIn(1, pageTotal)
+	}
+	val progressPercent = ((pageCurrent.toFloat() / pageTotal.toFloat()) * 100f)
+		.toInt()
+		.coerceIn(0, 100)
+
+	val leftLabel = "Ch. $chapterCurrent/$chapterTotal  Pg. $pageCurrent/$pageTotal  $progressPercent%"
+	val rightLabel = if (batteryPercent != null) "$batteryPercent%  $timeText" else timeText
+	val stripTextStyle = remember {
+		TextStyle(
+			fontSize = 11.sp,
+			fontWeight = FontWeight.Medium,
+			color = Color.White.copy(alpha = 0.90f),
+			shadow = Shadow(color = Color.Black.copy(alpha = 0.85f), blurRadius = 3f),
+		)
+	}
+
+	Row(
+		modifier = modifier
+			.fillMaxWidth()
+			.background(Color.Black.copy(alpha = 0.45f))
+			.statusBarsPadding()
+			.padding(horizontal = 10.dp, vertical = 2.dp),
+		horizontalArrangement = Arrangement.SpaceBetween,
+		verticalAlignment = Alignment.CenterVertically,
+	) {
+		Text(
+			text = leftLabel,
+			style = stripTextStyle,
+			maxLines = 1,
+			overflow = TextOverflow.Ellipsis,
+			modifier = Modifier.weight(1f, fill = false),
+		)
+		Spacer(modifier = Modifier.width(8.dp))
+		Text(
+			text = rightLabel,
+			style = stripTextStyle,
+			maxLines = 1,
+		)
+	}
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReaderMinimalStatusHud(
@@ -1713,6 +1855,7 @@ private fun resolveTapZoneAction(
 private fun MangaReaderViewport(
 	uiState: ReaderUiState,
 	viewModel: ReaderViewModel,
+	isScrubberDragging: Boolean,
 	zoomCommandToken: Int,
 	zoomCommandDelta: Int,
 	onRegisterVolumeHandler: (((Boolean) -> Unit)?) -> Unit,
@@ -1748,9 +1891,13 @@ private fun MangaReaderViewport(
 	val currentTapZoneMode by rememberUpdatedState(uiState.tapZoneMode)
 	val currentSmartZoom by rememberUpdatedState(uiState.isDoubleTapSmartZoom)
 	val latestPages by rememberUpdatedState(pages)
+	val latestCurrentPageIndex by rememberUpdatedState(uiState.currentPageIndex)
+	val latestIsScrubbing by rememberUpdatedState(isScrubberDragging)
 
 	if (uiState.readerMode == ReaderMode.WEBTOON) {
-		val listState = rememberLazyListState()
+		val listState = rememberLazyListState(
+			initialFirstVisibleItemIndex = uiState.currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
+		)
 		var webtoonZoom by remember { mutableStateOf(1f) }
 		var webtoonPanX by remember { mutableStateOf(0f) }
 		var webtoonViewportWidthPx by remember { mutableStateOf(1f) }
@@ -1779,17 +1926,19 @@ private fun MangaReaderViewport(
 			}
 		}
 
-		LaunchedEffect(uiState.pageJumpToken) {
-			if (uiState.currentPageIndex in pages.indices) {
-				listState.scrollToItem(uiState.currentPageIndex)
+		LaunchedEffect(viewModel, listState) {
+			viewModel.pagerJumpCommand.collect { targetGlobalIndex ->
+				if (targetGlobalIndex in latestPages.indices && listState.firstVisibleItemIndex != targetGlobalIndex) {
+					listState.scrollToItem(targetGlobalIndex)
+				}
 			}
 		}
 
-		LaunchedEffect(listState, pages) {
-			snapshotFlow { listState.firstVisibleItemIndex }
+		LaunchedEffect(listState, viewModel) {
+			snapshotFlow { Pair(listState.firstVisibleItemIndex, latestIsScrubbing) }
 				.distinctUntilChanged()
-				.collect { index ->
-					if (index in pages.indices) {
+				.collect { (index, scrubbing) ->
+					if (!scrubbing && index in latestPages.indices && index != latestCurrentPageIndex) {
 						viewModel.onMangaPageSelected(index)
 					}
 				}
@@ -1972,22 +2121,42 @@ private fun MangaReaderViewport(
 			initialPage = currentSlotIndex,
 			pageCount = { spreadSlots.size },
 		)
+		val latestSpreadSlots by rememberUpdatedState(spreadSlots)
+		var activeJumpJob by remember { mutableStateOf<Job?>(null) }
+		var lastScrollEndedAtMs by remember { mutableStateOf(0L) }
 
-		LaunchedEffect(uiState.pageJumpToken, spreadSlots.size) {
-			val target = spreadSlots.indexOfFirst { slot ->
-				slot.primaryIndex == uiState.currentPageIndex || slot.secondaryIndex == uiState.currentPageIndex
-			}.coerceIn(0, (spreadSlots.size - 1).coerceAtLeast(0))
-			if (pagerState.currentPage != target) {
-				pagerState.scrollToPage(target)
+		LaunchedEffect(viewModel, pagerState) {
+			viewModel.pagerJumpCommand.collect { targetGlobalIndex ->
+				val slots = latestSpreadSlots
+				if (slots.isEmpty()) return@collect
+				val target = slots.indexOfFirst { slot ->
+					slot.primaryIndex == targetGlobalIndex || slot.secondaryIndex == targetGlobalIndex
+				}.coerceIn(0, (slots.size - 1).coerceAtLeast(0))
+				if (pagerState.currentPage != target) {
+					activeJumpJob?.cancel()
+					activeJumpJob = launch {
+						pagerState.scrollToPage(target)
+					}
+				}
 			}
 		}
 
-		LaunchedEffect(pagerState, spreadSlots) {
-			snapshotFlow { pagerState.currentPage }
-				.distinctUntilChanged()
-				.collect { slotIdx ->
-					val slot = spreadSlots.getOrNull(slotIdx) ?: return@collect
-					if (slot.primaryIndex in pages.indices) {
+		LaunchedEffect(pagerState) {
+			var wasScrolling = false
+			snapshotFlow { pagerState.isScrollInProgress }.collect { scrolling ->
+				if (wasScrolling && !scrolling) {
+					lastScrollEndedAtMs = SystemClock.uptimeMillis()
+				}
+				wasScrolling = scrolling
+			}
+		}
+
+		LaunchedEffect(pagerState, viewModel) {
+			snapshotFlow { Triple(pagerState.settledPage, pagerState.isScrollInProgress, latestIsScrubbing) }
+				.collect { (slotIdx, isScrolling, scrubbing) ->
+					if (isScrolling || scrubbing) return@collect
+					val slot = latestSpreadSlots.getOrNull(slotIdx) ?: return@collect
+					if (slot.primaryIndex in latestPages.indices && slot.primaryIndex != latestCurrentPageIndex) {
 						viewModel.onMangaPageSelected(slot.primaryIndex)
 					}
 				}
@@ -1997,7 +2166,8 @@ private fun MangaReaderViewport(
 			onRegisterVolumeHandler { forward ->
 				val delta = if (forward) 1 else -1
 				val target = (pagerState.currentPage + delta).coerceIn(0, (spreadSlots.size - 1).coerceAtLeast(0))
-				coroutineScope.launch { pagerState.animateScrollToPage(target) }
+				activeJumpJob?.cancel()
+				activeJumpJob = coroutineScope.launch { pagerState.animateScrollToPage(target) }
 			}
 		}
 
@@ -2023,6 +2193,9 @@ private fun MangaReaderViewport(
 		}
 
 		fun handlePagedTap(normX: Float, normY: Float) {
+			if (pagerState.isScrollInProgress || (SystemClock.uptimeMillis() - lastScrollEndedAtMs) < 150L) {
+				return
+			}
 			if (uiState.isChapterLoading) {
 				latestOnToggleHud()
 				return
@@ -2032,7 +2205,8 @@ private fun MangaReaderViewport(
 				TapZoneAction.PREV -> {
 					val target = pagerState.currentPage - 1
 					if (target >= 0) {
-						coroutineScope.launch { pagerState.animateScrollToPage(target) }
+						activeJumpJob?.cancel()
+						activeJumpJob = coroutineScope.launch { pagerState.animateScrollToPage(target) }
 					} else if (uiState.hasPrevChapter) {
 						viewModel.goToAdjacentChapter(isNext = false)
 					} else {
@@ -2042,7 +2216,8 @@ private fun MangaReaderViewport(
 				TapZoneAction.NEXT -> {
 					val target = pagerState.currentPage + 1
 					if (target <= spreadSlots.lastIndex) {
-						coroutineScope.launch { pagerState.animateScrollToPage(target) }
+						activeJumpJob?.cancel()
+						activeJumpJob = coroutineScope.launch { pagerState.animateScrollToPage(target) }
 					} else if (uiState.hasNextChapter) {
 						viewModel.goToAdjacentChapter(isNext = true)
 					} else {
@@ -2175,10 +2350,23 @@ private fun MangaReaderViewport(
 			}
 		}
 
+		val pagerSlotKey: (Int) -> Any = { slotIdx ->
+			val slot = spreadSlots.getOrNull(slotIdx)
+			val primaryId = slot?.let { pages.getOrNull(it.primaryIndex)?.id }
+			val secondaryId = slot?.secondaryIndex?.let { pages.getOrNull(it)?.id }
+			"${primaryId ?: slotIdx}:${slot?.splitHalf?.name ?: "W"}:${secondaryId ?: -1}"
+		}
+		val pagerFling = PagerDefaults.flingBehavior(
+			state = pagerState,
+			pagerSnapDistance = PagerSnapDistance.atMost(1),
+		)
+
 		when (uiState.readerMode) {
 			ReaderMode.VERTICAL -> {
 				VerticalPager(
 					state = pagerState,
+					flingBehavior = pagerFling,
+					key = pagerSlotKey,
 					modifier = Modifier.fillMaxSize(),
 				) { slotIdx ->
 					RenderSpreadSlot(slotIdx)
@@ -2188,6 +2376,8 @@ private fun MangaReaderViewport(
 			ReaderMode.REVERSED -> {
 				HorizontalPager(
 					state = pagerState,
+					flingBehavior = pagerFling,
+					key = pagerSlotKey,
 					reverseLayout = true,
 					modifier = Modifier.fillMaxSize(),
 				) { slotIdx ->
@@ -2198,6 +2388,8 @@ private fun MangaReaderViewport(
 			else -> {
 				HorizontalPager(
 					state = pagerState,
+					flingBehavior = pagerFling,
+					key = pagerSlotKey,
 					modifier = Modifier.fillMaxSize(),
 				) { slotIdx ->
 					RenderSpreadSlot(slotIdx)
@@ -3979,6 +4171,30 @@ private fun ReaderScrubberEdgeSnapOverlay(targetEdge: ReaderScrubberEdge) {
 	}
 }
 
+private fun Modifier.scrubberTrackGestures(
+	key: Any?,
+	resolveIndex: (Offset) -> Int,
+	onTapCommit: (Int) -> Unit,
+	onScrubStart: (Int) -> Unit,
+	onScrubMove: (Int) -> Unit,
+	onScrubEnd: () -> Unit,
+	onScrubCancel: () -> Unit,
+): Modifier = this
+	.pointerInput(key) {
+		detectTapGestures { offset -> onTapCommit(resolveIndex(offset)) }
+	}
+	.pointerInput(key) {
+		detectDragGestures(
+			onDragStart = { offset -> onScrubStart(resolveIndex(offset)) },
+			onDrag = { change, _ ->
+				change.consume()
+				onScrubMove(resolveIndex(change.position))
+			},
+			onDragEnd = onScrubEnd,
+			onDragCancel = onScrubCancel,
+		)
+	}
+
 @Composable
 private fun ReaderMovableCapsuleScrubber(
 	edge: ReaderScrubberEdge,
@@ -3996,6 +4212,7 @@ private fun ReaderMovableCapsuleScrubber(
 	onPrevChapter: () -> Unit,
 	onNextChapter: () -> Unit,
 	onDragStateChange: (Boolean, ReaderScrubberEdge?) -> Unit,
+	onTrackScrubStateChange: (Boolean) -> Unit = {},
 	onSnapEdge: (ReaderScrubberEdge) -> Unit,
 ) {
 	val haptic = LocalHapticFeedback.current
@@ -4008,10 +4225,47 @@ private fun ReaderMovableCapsuleScrubber(
 	var dragFingerRoot by remember { mutableStateOf(Offset.Zero) }
 	var lastSnapCandidate by remember { mutableStateOf<ReaderScrubberEdge?>(null) }
 
+	val maxIdx = (itemCount - 1).coerceAtLeast(0)
+	var isTrackScrubbing by remember { mutableStateOf(false) }
+	var trackScrubIdx by remember(itemCount) { mutableIntStateOf(currentIndex.coerceIn(0, maxIdx)) }
+	LaunchedEffect(currentIndex, itemCount) {
+		if (!isTrackScrubbing) {
+			trackScrubIdx = currentIndex.coerceIn(0, maxIdx)
+		}
+	}
+	LaunchedEffect(isTrackScrubbing) {
+		onTrackScrubStateChange(isTrackScrubbing)
+	}
+	DisposableEffect(Unit) {
+		onDispose { onTrackScrubStateChange(false) }
+	}
+
+	val displayedIndex = if (isTrackScrubbing) trackScrubIdx.coerceIn(0, maxIdx) else currentIndex.coerceIn(0, maxIdx)
 	val progress = if (itemCount > 1) {
-		(currentIndex.toFloat() / (itemCount - 1).toFloat()).coerceIn(0f, 1f)
+		(displayedIndex.toFloat() / maxIdx.toFloat()).coerceIn(0f, 1f)
 	} else {
 		0f
+	}
+	val shownDisplayNumber = if (isTrackScrubbing) {
+		if (totalDisplayNumber <= 1) 1 else ((progress * (totalDisplayNumber - 1)).roundToInt() + 1).coerceIn(1, totalDisplayNumber)
+	} else {
+		currentDisplayNumber
+	}
+
+	fun idxFromFraction(rawFraction: Float, reverse: Boolean): Int {
+		if (itemCount <= 1) return 0
+		val clamped = rawFraction.coerceIn(0f, 1f)
+		val effective = if (reverse) 1f - clamped else clamped
+		return (effective * maxIdx).roundToInt().coerceIn(0, maxIdx)
+	}
+
+	fun updateScrubPreview(targetIdx: Int) {
+		if (targetIdx != trackScrubIdx) {
+			trackScrubIdx = targetIdx
+			if (isHapticsEnabled) {
+				haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+			}
+		}
 	}
 
 	val dragSnapModifier = Modifier
@@ -4119,19 +4373,15 @@ private fun ReaderMovableCapsuleScrubber(
 					verticalArrangement = Arrangement.SpaceBetween,
 				) {
 					Text(
-						text = "$currentDisplayNumber",
+						text = "$shownDisplayNumber",
 						style = MaterialTheme.typography.labelSmall,
 						fontWeight = FontWeight.Bold,
 						color = accentColor,
 					)
 
 					var trackHeightPx by remember { mutableStateOf(1f) }
-					val selectFromY: (Float) -> Unit = { yPx ->
-						if (itemCount > 1) {
-							val frac = (yPx / trackHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-							val targetIdx = (frac * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
-							onSelectIndex(targetIdx)
-						}
+					val idxForY: (Float) -> Int = { yPx ->
+						idxFromFraction(yPx / trackHeightPx.coerceAtLeast(1f), reverse = false)
 					}
 
 					Box(
@@ -4140,15 +4390,25 @@ private fun ReaderMovableCapsuleScrubber(
 							.fillMaxWidth()
 							.padding(vertical = 8.dp)
 							.onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-							.pointerInput(itemCount) {
-								detectTapGestures { offset -> selectFromY(offset.y) }
-							}
-							.pointerInput(itemCount) {
-								detectDragGestures { change, _ ->
-									change.consume()
-									selectFromY(change.position.y)
-								}
-							},
+							.scrubberTrackGestures(
+								key = itemCount,
+								resolveIndex = { offset -> idxForY(offset.y) },
+								onTapCommit = { targetIdx ->
+									trackScrubIdx = targetIdx
+									onSelectIndex(targetIdx)
+								},
+								onScrubStart = { targetIdx ->
+									isTrackScrubbing = true
+									updateScrubPreview(targetIdx)
+								},
+								onScrubMove = ::updateScrubPreview,
+								onScrubEnd = {
+									val committed = trackScrubIdx
+									isTrackScrubbing = false
+									onSelectIndex(committed)
+								},
+								onScrubCancel = { isTrackScrubbing = false },
+							),
 						contentAlignment = Alignment.Center,
 					) {
 						Canvas(modifier = Modifier.fillMaxSize()) {
@@ -4255,8 +4515,8 @@ private fun ReaderMovableCapsuleScrubber(
 					verticalAlignment = Alignment.CenterVertically,
 					horizontalArrangement = Arrangement.spacedBy(10.dp),
 				) {
-					val leftLabel = if (isRtl) "$totalDisplayNumber" else "$currentDisplayNumber"
-					val rightLabel = if (isRtl) "$currentDisplayNumber" else "$totalDisplayNumber"
+					val leftLabel = if (isRtl) "$totalDisplayNumber" else "$shownDisplayNumber"
+					val rightLabel = if (isRtl) "$shownDisplayNumber" else "$totalDisplayNumber"
 
 					Text(
 						text = leftLabel,
@@ -4267,13 +4527,8 @@ private fun ReaderMovableCapsuleScrubber(
 
 					var trackWidthPx by remember { mutableStateOf(1f) }
 					val visualFrac = if (isRtl) 1f - progress else progress
-					val selectFromX: (Float) -> Unit = { xPx ->
-						if (itemCount > 1) {
-							val raw = (xPx / trackWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-							val effective = if (isRtl) 1f - raw else raw
-							val targetIdx = (effective * (itemCount - 1)).roundToInt().coerceIn(0, itemCount - 1)
-							onSelectIndex(targetIdx)
-						}
+					val idxForX: (Float) -> Int = { xPx ->
+						idxFromFraction(xPx / trackWidthPx.coerceAtLeast(1f), reverse = isRtl)
 					}
 
 					Box(
@@ -4281,15 +4536,25 @@ private fun ReaderMovableCapsuleScrubber(
 							.weight(1f)
 							.fillMaxHeight()
 							.onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-							.pointerInput(itemCount, isRtl) {
-								detectTapGestures { offset -> selectFromX(offset.x) }
-							}
-							.pointerInput(itemCount, isRtl) {
-								detectDragGestures { change, _ ->
-									change.consume()
-									selectFromX(change.position.x)
-								}
-							},
+							.scrubberTrackGestures(
+								key = itemCount to isRtl,
+								resolveIndex = { offset -> idxForX(offset.x) },
+								onTapCommit = { targetIdx ->
+									trackScrubIdx = targetIdx
+									onSelectIndex(targetIdx)
+								},
+								onScrubStart = { targetIdx ->
+									isTrackScrubbing = true
+									updateScrubPreview(targetIdx)
+								},
+								onScrubMove = ::updateScrubPreview,
+								onScrubEnd = {
+									val committed = trackScrubIdx
+									isTrackScrubbing = false
+									onSelectIndex(committed)
+								},
+								onScrubCancel = { isTrackScrubbing = false },
+							),
 						contentAlignment = Alignment.Center,
 					) {
 						Canvas(modifier = Modifier.fillMaxSize()) {

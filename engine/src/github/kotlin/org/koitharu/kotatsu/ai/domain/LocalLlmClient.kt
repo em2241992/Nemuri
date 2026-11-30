@@ -214,6 +214,24 @@ class LocalLlmClient @Inject constructor(
 		}
 	}
 
+	suspend fun onReaderLaunch() {
+		when (LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey)) {
+			LocalLlmRamResidency.UNLOAD_IN_READER -> unloadNow()
+			LocalLlmRamResidency.TTL_5_MIN -> {
+				engineMutex.withLock {
+					if (loadedEngine != null) {
+						scheduleIdleUnloadLocked()
+					}
+				}
+			}
+			LocalLlmRamResidency.PINNED -> {
+				engineMutex.withLock {
+					idleUnloadJob?.cancel()
+				}
+			}
+		}
+	}
+
 	suspend fun unloadNow() {
 		withContext(Dispatchers.IO) {
 			engineMutex.withLock {
@@ -423,8 +441,13 @@ class LocalLlmClient @Inject constructor(
 
 	private fun scheduleIdleUnloadLocked() {
 		idleUnloadJob?.cancel()
+		val delayMs = when (LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey)) {
+			LocalLlmRamResidency.PINNED -> return
+			LocalLlmRamResidency.TTL_5_MIN -> TTL_5_MIN_IDLE_UNLOAD_MS
+			LocalLlmRamResidency.UNLOAD_IN_READER -> IDLE_UNLOAD_DELAY_MS
+		}
 		idleUnloadJob = idleScope.launch {
-			delay(IDLE_UNLOAD_DELAY_MS)
+			delay(delayMs)
 			engineMutex.withLock {
 				closeLoadedEngineLocked()
 			}
@@ -500,6 +523,7 @@ class LocalLlmClient @Inject constructor(
 	companion object {
 		private const val LOG_TAG = "NemuriLocalLlm"
 		private const val IDLE_UNLOAD_DELAY_MS = 60_000L
+		private const val TTL_5_MIN_IDLE_UNLOAD_MS = 300_000L
 		private const val MAX_CONTEXT_TOKENS = 2048
 		private val EKV_TOKEN_REGEX = Regex("ekv(\\d+)", RegexOption.IGNORE_CASE)
 		private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)

@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import ai.onnxruntime.providers.NNAPIFlags
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -16,6 +17,7 @@ import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.TensorBuffer
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,6 +39,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.Collections
 import java.util.EnumSet
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
@@ -119,6 +122,7 @@ class NeuralUpscaleRunner @Inject constructor(
 	private val sessionMutex = Mutex()
 	private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 	private var idleCloseJob: Job? = null
+	private val activeVisibleWaiters = AtomicInteger(0)
 
 	// ONNX Runtime state
 	private var cachedOrtEnv: OrtEnvironment? = null
@@ -172,6 +176,8 @@ class NeuralUpscaleRunner @Inject constructor(
 		source: Bitmap,
 		modelFile: File,
 		accelerator: NeuralAccelerator,
+		priority: UpscalePriority = UpscalePriority.VISIBLE_NOW,
+		ramResidency: NpuRamResidency = NpuRamResidency.READER_OPEN,
 	): Bitmap = withContext(Dispatchers.Default) {
 		val argb = if (source.config == Bitmap.Config.ARGB_8888) {
 			source
@@ -191,39 +197,86 @@ class NeuralUpscaleRunner @Inject constructor(
 		}
 
 		val isTflite = modelFile.name.endsWith(".tflite", ignoreCase = true)
-
-		sessionMutex.withLock {
-			idleCloseJob?.cancel()
-			try {
-				if (isTflite) {
-					runTflitePaged2x(
-						srcPixels = srcPixels,
-						srcW = srcW,
-						srcH = srcH,
-						dstW = dstW,
-						dstH = dstH,
-						outPixels = outPixels,
-						modelFile = modelFile,
-						accelerator = accelerator,
-					)
-				} else {
-					runOnnxPaged2x(
-						srcPixels = srcPixels,
-						srcW = srcW,
-						srcH = srcH,
-						dstW = dstW,
-						dstPixels = outPixels,
-						modelFile = modelFile,
-						accelerator = accelerator,
-					)
+		val isVisible = priority == UpscalePriority.VISIBLE_NOW
+		if (isVisible) {
+			activeVisibleWaiters.incrementAndGet()
+		}
+		try {
+			sessionMutex.withLock {
+				idleCloseJob?.cancel()
+				try {
+					if (isTflite) {
+						runTflitePaged2x(
+							srcPixels = srcPixels,
+							srcW = srcW,
+							srcH = srcH,
+							dstW = dstW,
+							dstH = dstH,
+							outPixels = outPixels,
+							modelFile = modelFile,
+							accelerator = accelerator,
+							priority = priority,
+						)
+					} else {
+						runOnnxPaged2x(
+							srcPixels = srcPixels,
+							srcW = srcW,
+							srcH = srcH,
+							dstW = dstW,
+							dstH = dstH,
+							dstPixels = outPixels,
+							modelFile = modelFile,
+							accelerator = accelerator,
+							priority = priority,
+						)
+					}
+				} finally {
+					scheduleIdleCloseLocked(ramResidency)
 				}
-			} finally {
-				scheduleIdleCloseLocked()
+			}
+		} finally {
+			if (isVisible) {
+				activeVisibleWaiters.decrementAndGet()
 			}
 		}
 
 		Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).apply {
 			setPixels(outPixels, 0, dstW, 0, 0, dstW, dstH)
+		}
+	}
+
+	suspend fun onReaderOpened() {
+		withContext(Dispatchers.IO) {
+			sessionMutex.withLock {
+				idleCloseJob?.cancel()
+			}
+		}
+	}
+
+	suspend fun onReaderClosed(ramResidency: NpuRamResidency) {
+		when (ramResidency) {
+			NpuRamResidency.READER_OPEN -> closeSession()
+			NpuRamResidency.TTL_5_MIN -> withContext(Dispatchers.IO) {
+				sessionMutex.withLock {
+					if (hasLoadedSessionLocked()) {
+						scheduleIdleCloseLocked(NpuRamResidency.TTL_5_MIN)
+					}
+				}
+			}
+			NpuRamResidency.PINNED -> withContext(Dispatchers.IO) {
+				sessionMutex.withLock {
+					idleCloseJob?.cancel()
+				}
+			}
+		}
+	}
+
+	@Suppress("DEPRECATION")
+	fun onTrimMemory(level: Int) {
+		if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+			idleScope.launch {
+				closeSession()
+			}
 		}
 	}
 
@@ -243,9 +296,11 @@ class NeuralUpscaleRunner @Inject constructor(
 		srcW: Int,
 		srcH: Int,
 		dstW: Int,
+		dstH: Int,
 		dstPixels: IntArray,
 		modelFile: File,
 		accelerator: NeuralAccelerator,
+		priority: UpscalePriority,
 	) {
 		val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
 		var session = getOrCreateOrtSessionLocked(env, modelFile, accelerator, forceCpu = false)
@@ -267,8 +322,26 @@ class NeuralUpscaleRunner @Inject constructor(
 			val ch = (srcH - y0).coerceAtMost(coreTile)
 			for (tx in 0 until tilesX) {
 				coroutineContext.ensureActive()
+				if (priority == UpscalePriority.LOOKAHEAD && activeVisibleWaiters.get() > 0) {
+					throw CancellationException("Yielding NPU to active visible page")
+				}
 				val x0 = tx * coreTile
 				val cw = (srcW - x0).coerceAtMost(coreTile)
+
+				if (isFlatTileRegion(srcPixels, srcW, srcH, x0, y0, cw, ch)) {
+					val sample = srcPixels[(y0 + ch / 2) * srcW + (x0 + cw / 2)] or 0xFF000000.toInt()
+					fillSolid2xTile(
+						dstPixels = dstPixels,
+						dstX0 = x0 * TARGET_SCALE,
+						dstY0 = y0 * TARGET_SCALE,
+						outTileW = cw * TARGET_SCALE,
+						outTileH = ch * TARGET_SCALE,
+						dstW = dstW,
+						dstH = dstH,
+						fillArgb = sample,
+					)
+					continue
+				}
 
 				// Populate fixed desiredTile x desiredTile NCHW planar RGB buffer (zero edge recompilation)
 				var idx = 0
@@ -470,6 +543,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		outPixels: IntArray,
 		modelFile: File,
 		accelerator: NeuralAccelerator,
+		priority: UpscalePriority,
 	) {
 		val (compiled, spec, inBufs, outBufs) = getOrCreateLitertLocked(modelFile, accelerator)
 		val inBuffer = inBufs.first()
@@ -499,8 +573,26 @@ class NeuralUpscaleRunner @Inject constructor(
 			val ch = (srcH - y0).coerceAtMost(coreH)
 			for (tx in 0 until tilesX) {
 				coroutineContext.ensureActive()
+				if (priority == UpscalePriority.LOOKAHEAD && activeVisibleWaiters.get() > 0) {
+					throw CancellationException("Yielding NPU to active visible page")
+				}
 				val x0 = tx * coreW
 				val cw = (srcW - x0).coerceAtMost(coreW)
+
+				if (isFlatTileRegion(srcPixels, srcW, srcH, x0, y0, cw, ch)) {
+					val sample = srcPixels[(y0 + ch / 2) * srcW + (x0 + cw / 2)] or 0xFF000000.toInt()
+					fillSolid2xTile(
+						dstPixels = outPixels,
+						dstX0 = x0 * TARGET_SCALE,
+						dstY0 = y0 * TARGET_SCALE,
+						outTileW = cw * TARGET_SCALE,
+						outTileH = ch * TARGET_SCALE,
+						dstW = dstW,
+						dstH = dstH,
+						fillArgb = sample,
+					)
+					continue
+				}
 
 				if (spec.isNchw) {
 					val planeSize = tileH * tileW
@@ -814,13 +906,91 @@ class NeuralUpscaleRunner @Inject constructor(
 		poolOutByteArray = null
 	}
 
-	private fun scheduleIdleCloseLocked() {
+	private fun hasLoadedSessionLocked(): Boolean =
+		cachedOrtSession != null || cachedLitertModel != null
+
+	private fun scheduleIdleCloseLocked(ramResidency: NpuRamResidency) {
 		idleCloseJob?.cancel()
+		val delayMs = when (ramResidency) {
+			NpuRamResidency.PINNED -> return
+			NpuRamResidency.TTL_5_MIN -> TTL_5_MIN_SESSION_CLOSE_MS
+			NpuRamResidency.READER_OPEN -> IDLE_SESSION_CLOSE_MS
+		}
 		idleCloseJob = idleScope.launch {
-			delay(IDLE_SESSION_CLOSE_MS)
+			delay(delayMs)
 			sessionMutex.withLock {
 				closeSessionLocked()
 			}
+		}
+	}
+
+	private fun isFlatTileRegion(
+		srcPixels: IntArray,
+		srcW: Int,
+		srcH: Int,
+		x0: Int,
+		y0: Int,
+		cw: Int,
+		ch: Int,
+	): Boolean {
+		val minX = (x0 - FLAT_TILE_MARGIN_PX).coerceAtLeast(0)
+		val maxX = (x0 + cw + FLAT_TILE_MARGIN_PX).coerceAtMost(srcW)
+		val minY = (y0 - FLAT_TILE_MARGIN_PX).coerceAtLeast(0)
+		val maxY = (y0 + ch + FLAT_TILE_MARGIN_PX).coerceAtMost(srcH)
+		var minLuma = 255
+		var maxLuma = 0
+		var minR = 255
+		var maxR = 0
+		var minG = 255
+		var maxG = 0
+		var minB = 255
+		var maxB = 0
+		for (py in minY until maxY) {
+			val rowOffset = py * srcW
+			var px = minX + (py and 3)
+			while (px < maxX) {
+				val p = srcPixels[rowOffset + px]
+				val r = (p ushr 16) and 0xFF
+				val g = (p ushr 8) and 0xFF
+				val b = p and 0xFF
+				val luma = (r * 77 + g * 150 + b * 29) ushr 8
+				if (luma < minLuma) minLuma = luma
+				if (luma > maxLuma) maxLuma = luma
+				if (r < minR) minR = r
+				if (r > maxR) maxR = r
+				if (g < minG) minG = g
+				if (g > maxG) maxG = g
+				if (b < minB) minB = b
+				if (b > maxB) maxB = b
+				if ((maxLuma - minLuma) > FLAT_TILE_LUMA_THRESHOLD ||
+					(maxR - minR) > FLAT_TILE_LUMA_THRESHOLD ||
+					(maxG - minG) > FLAT_TILE_LUMA_THRESHOLD ||
+					(maxB - minB) > FLAT_TILE_LUMA_THRESHOLD
+				) {
+					return false
+				}
+				px += 4
+			}
+		}
+		return true
+	}
+
+	private fun fillSolid2xTile(
+		dstPixels: IntArray,
+		dstX0: Int,
+		dstY0: Int,
+		outTileW: Int,
+		outTileH: Int,
+		dstW: Int,
+		dstH: Int,
+		fillArgb: Int,
+	) {
+		val maxOy = min(outTileH, dstH - dstY0)
+		val maxOx = min(outTileW, dstW - dstX0)
+		if (maxOy <= 0 || maxOx <= 0) return
+		for (oy in 0 until maxOy) {
+			val dstRow = (dstY0 + oy) * dstW + dstX0
+			dstPixels.fill(fillArgb, dstRow, dstRow + maxOx)
 		}
 	}
 
@@ -1037,6 +1207,8 @@ class NeuralUpscaleRunner @Inject constructor(
 	}
 
 	companion object {
+		const val FLAT_TILE_LUMA_THRESHOLD = 6
+		private const val FLAT_TILE_MARGIN_PX = 8
 		private const val HIGH_RAM_TILE_SIZE = 512
 		private const val LOW_RAM_TILE_SIZE = 256
 		private const val HIGH_RAM_THRESHOLD_BYTES = 7_500L * 1024L * 1024L
@@ -1044,5 +1216,46 @@ class NeuralUpscaleRunner @Inject constructor(
 		private const val TARGET_SCALE = 2
 		private const val INV_255 = 1f / 255f
 		private const val IDLE_SESSION_CLOSE_MS = 90_000L
+		private const val TTL_5_MIN_SESSION_CLOSE_MS = 300_000L
+
+		/**
+		 * Pure Kotlin 4-pixel-stride uniformity detector usable without Android Bitmap dependencies.
+		 */
+		fun isFlatTilePixels(tilePixels: IntArray, maxDelta: Int = FLAT_TILE_LUMA_THRESHOLD): Boolean {
+			if (tilePixels.isEmpty()) return true
+			var minLuma = 255
+			var maxLuma = 0
+			var minR = 255
+			var maxR = 0
+			var minG = 255
+			var maxG = 0
+			var minB = 255
+			var maxB = 0
+			var idx = 0
+			while (idx < tilePixels.size) {
+				val p = tilePixels[idx]
+				val r = (p ushr 16) and 0xFF
+				val g = (p ushr 8) and 0xFF
+				val b = p and 0xFF
+				val luma = (r * 77 + g * 150 + b * 29) ushr 8
+				if (luma < minLuma) minLuma = luma
+				if (luma > maxLuma) maxLuma = luma
+				if (r < minR) minR = r
+				if (r > maxR) maxR = r
+				if (g < minG) minG = g
+				if (g > maxG) maxG = g
+				if (b < minB) minB = b
+				if (b > maxB) maxB = b
+				if ((maxLuma - minLuma) > maxDelta ||
+					(maxR - minR) > maxDelta ||
+					(maxG - minG) > maxDelta ||
+					(maxB - minB) > maxDelta
+				) {
+					return false
+				}
+				idx += 4
+			}
+			return true
+		}
 	}
 }

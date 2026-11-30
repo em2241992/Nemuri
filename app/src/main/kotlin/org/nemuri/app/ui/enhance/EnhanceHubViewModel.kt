@@ -20,10 +20,12 @@ import org.koitharu.kotatsu.ai.domain.AiConnectionTestResult
 import org.koitharu.kotatsu.ai.domain.AiMode
 import org.koitharu.kotatsu.ai.domain.LocalLlmAccelerator
 import org.koitharu.kotatsu.ai.domain.LocalLlmClient
+import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
 import org.koitharu.kotatsu.ai.domain.LocalModelDownloadState
 import org.koitharu.kotatsu.ai.domain.NanoAvailability
 import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.RecapDepth
+import org.koitharu.kotatsu.ai.domain.WhereWasIPrefetchMode
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
@@ -34,6 +36,8 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
 import org.koitharu.kotatsu.reader.domain.NeuralModelDownloadState
 import org.koitharu.kotatsu.reader.domain.NeuralUpscaleModelManager
+import org.koitharu.kotatsu.reader.domain.NpuHiResPolicy
+import org.koitharu.kotatsu.reader.domain.NpuRamResidency
 import org.koitharu.kotatsu.reader.domain.PageUpscaleEngine
 import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderShaderConfig
@@ -96,6 +100,7 @@ data class EnhanceHubUiState(
 	val duplicateWinnerStrategy: DuplicateWinnerStrategy = DuplicateWinnerStrategy.MOST_CHAPTERS,
 	val ignoredDuplicatePairsCount: Int = 0,
 	// Shaders & Page
+	val isReaderTopInfoStripEnabled: Boolean = true,
 	val isReaderSeamlessStitchEnabled: Boolean = true,
 	val wideSplitMode: WideSplitMode = WideSplitMode.MANUAL,
 	val readerShaderPreset: ReaderShaderPreset = ReaderShaderPreset.OFF,
@@ -114,6 +119,9 @@ data class EnhanceHubUiState(
 	val neuralAccelerator: NeuralAccelerator = NeuralAccelerator.AUTO,
 	val hasReadyNeuralModel: Boolean = false,
 	val isNeuralPreloadEnabled: Boolean = true,
+	val npuLookaheadPages: Int = 2,
+	val npuHiResPolicy: NpuHiResPolicy = NpuHiResPolicy.SKIP_1400PX,
+	val npuRamResidency: NpuRamResidency = NpuRamResidency.READER_OPEN,
 	val selectedNeuralModelId: String = "",
 	val neuralMangaDefaultModelId: String = "span_2x_manga",
 	val neuralWebtoonDefaultModelId: String = "real_cugan_2x_conservative",
@@ -124,14 +132,17 @@ data class EnhanceHubUiState(
 	val aiModeLabel: String = "Auto",
 	val activeAiEngineLabel: String = "Auto",
 	val hasGeminiKey: Boolean = false,
+	val isGeminiZeroThinkingEnabled: Boolean = true,
 	val hasHuggingFaceToken: Boolean = false,
 	val isLocalRuntimeSupported: Boolean = false,
 	val localLlmAccelerator: LocalLlmAccelerator = LocalLlmAccelerator.AUTO,
+	val localLlmRamResidency: LocalLlmRamResidency = LocalLlmRamResidency.UNLOAD_IN_READER,
 	val localDelegateStatus: String = "",
 	val localTotalDiskMb: Long = 0L,
 	val localCatalog: List<LocalModelUiItem> = emptyList(),
 	val localDownloadState: LocalModelDownloadState = LocalModelDownloadState(),
 	val aiRecapDepth: RecapDepth = RecapDepth.DETAILED,
+	val whereWasIPrefetchMode: WhereWasIPrefetchMode = WhereWasIPrefetchMode.SMART_STALE_LOCAL_ONLY,
 	val isAiShowRecapCard: Boolean = true,
 	val isAiIncludeNovelExcerpt: Boolean = true,
 	val isResonanceEnabled: Boolean = true,
@@ -430,6 +441,7 @@ class EnhanceHubViewModel @Inject constructor(
 			isDuplicateProgressMigrated = settings.isDuplicateProgressMigrated,
 			duplicateWinnerStrategy = settings.duplicateWinnerStrategy,
 			ignoredDuplicatePairsCount = settings.ignoredDuplicatePairs.size,
+			isReaderTopInfoStripEnabled = settings.isReaderTopInfoStripEnabled,
 			isReaderSeamlessStitchEnabled = settings.isReaderSeamlessStitchEnabled,
 			wideSplitMode = wideMode,
 			readerShaderPreset = shaderPreset,
@@ -447,6 +459,9 @@ class EnhanceHubViewModel @Inject constructor(
 			neuralAccelerator = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator),
 			hasReadyNeuralModel = hasReadyNeuralModel,
 			isNeuralPreloadEnabled = settings.isNeuralPreloadEnabled,
+			npuLookaheadPages = settings.npuUpscaleLookaheadPages,
+			npuHiResPolicy = NpuHiResPolicy.fromKey(settings.npuHiResPolicyKey),
+			npuRamResidency = NpuRamResidency.fromKey(settings.npuRamResidencyKey),
 			selectedNeuralModelId = selectedModelId,
 			neuralMangaDefaultModelId = NeuralUpscaleModelManager.normalizeModelId(settings.neuralMangaDefaultModelId),
 			neuralWebtoonDefaultModelId = NeuralUpscaleModelManager.normalizeModelId(settings.neuralWebtoonDefaultModelId),
@@ -456,14 +471,17 @@ class EnhanceHubViewModel @Inject constructor(
 			aiModeLabel = currentAiMode.label,
 			activeAiEngineLabel = effectiveAiLabel,
 			hasGeminiKey = secretStore.hasGeminiApiKey(),
+			isGeminiZeroThinkingEnabled = settings.isGeminiZeroThinkingEnabled,
 			hasHuggingFaceToken = extra.hasHuggingFaceToken,
 			isLocalRuntimeSupported = localLlmClientProvider.get().isRuntimeSupported,
 			localLlmAccelerator = currentLocalAccel,
+			localLlmRamResidency = LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey),
 			localDelegateStatus = localDelegateLabel,
 			localTotalDiskMb = localModelManager.totalDiskUsageBytes() / (1024L * 1024L),
 			localCatalog = localCatalogItems,
 			localDownloadState = extra.localLlmState.downloadState,
 			aiRecapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
+			whereWasIPrefetchMode = WhereWasIPrefetchMode.fromKey(settings.whereWasIPrefetchModeKey),
 			isAiShowRecapCard = settings.isAiShowRecapCard,
 			isAiIncludeNovelExcerpt = settings.isAiIncludeNovelExcerpt,
 			isResonanceEnabled = settings.isResonanceEnabled,
@@ -589,6 +607,10 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	// Shaders & Page
+	fun setReaderTopInfoStripEnabled(enabled: Boolean) {
+		settings.isReaderTopInfoStripEnabled = enabled
+	}
+
 	fun setReaderSeamlessStitchEnabled(enabled: Boolean) {
 		settings.isReaderSeamlessStitchEnabled = enabled
 	}
@@ -664,6 +686,36 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun setNeuralPreloadEnabled(enabled: Boolean) {
 		settings.isNeuralPreloadEnabled = enabled
+	}
+
+	fun setNpuLookaheadPages(pages: Int) {
+		settings.npuUpscaleLookaheadPages = pages
+	}
+
+	fun setNpuHiResPolicy(policy: NpuHiResPolicy) {
+		settings.npuHiResPolicyKey = policy.key
+	}
+
+	fun setNpuRamResidency(residency: NpuRamResidency) {
+		settings.npuRamResidencyKey = residency.key
+		if (residency == NpuRamResidency.READER_OPEN) {
+			viewModelScope.launch(Dispatchers.IO) {
+				pageUpscaleEngine.releaseSession()
+			}
+		}
+	}
+
+	fun setLocalLlmRamResidency(residency: LocalLlmRamResidency) {
+		settings.localLlmRamResidencyKey = residency.key
+	}
+
+	fun setGeminiZeroThinkingEnabled(enabled: Boolean) {
+		settings.isGeminiZeroThinkingEnabled = enabled
+		aiTestStateFlow.value = EnhanceAiTestState()
+	}
+
+	fun setWhereWasIPrefetchMode(mode: WhereWasIPrefetchMode) {
+		settings.whereWasIPrefetchModeKey = mode.key
 	}
 
 	fun selectNeuralModel(modelId: String) {

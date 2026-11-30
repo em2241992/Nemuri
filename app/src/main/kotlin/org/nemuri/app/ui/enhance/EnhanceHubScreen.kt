@@ -209,6 +209,7 @@ fun EnhanceHubScreen(
 		WhereWasIConfigDialog(
 			uiState = uiState,
 			onSelectDepth = viewModel::setAiRecapDepth,
+			onSelectPrefetchMode = viewModel::setWhereWasIPrefetchMode,
 			onToggleShowCard = viewModel::setAiShowRecapCard,
 			onToggleIncludeExcerpt = viewModel::setAiIncludeNovelExcerpt,
 			onDismiss = { showRecapDialog = false },

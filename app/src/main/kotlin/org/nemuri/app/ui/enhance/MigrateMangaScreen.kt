@@ -1,5 +1,6 @@
 package org.nemuri.app.ui.enhance
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,12 +18,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,6 +32,7 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,10 +74,23 @@ fun MigrateMangaScreen(
 
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+	val handleBack: () -> Unit = {
+		when {
+			uiState.pendingConfirm != null -> viewModel.dismissConfirm()
+			uiState.step == MigrateStep.SETUP && uiState.hasSearched -> viewModel.returnToCandidatesStep()
+			else -> onBack()
+		}
+	}
+
+	BackHandler(
+		enabled = uiState.pendingConfirm != null || (uiState.step == MigrateStep.SETUP && uiState.hasSearched),
+		onBack = handleBack,
+	)
+
 	SettingsScaffold(
 		title = "Migrate Source",
 		subtitle = uiState.seed?.title,
-		onBack = onBack,
+		onBack = handleBack,
 	) {
 		when {
 			uiState.isLoadingSeed -> NemuriLoadingState(message = "Loading title details…")
@@ -103,7 +118,7 @@ fun MigrateMangaScreen(
 								coverUrl = uiState.seed!!.coverUrl,
 								modifier = Modifier
 									.size(width = 48.dp, height = 68.dp)
-									.clip(RoundedCornerShape(8.dp)),
+									.clip(NemuriTheme.shape(8.dp)),
 							)
 							Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
 								Text(
@@ -121,109 +136,204 @@ fun MigrateMangaScreen(
 					}
 				}
 
-				item {
-					SettingsGroupCard("Target Sources (${uiState.selectedSourceNames.size}/${uiState.availableSources.size})") {
-						Column(
-							modifier = Modifier.padding(14.dp),
-							verticalArrangement = Arrangement.spacedBy(10.dp),
+				if (uiState.step == MigrateStep.SETUP) {
+					item {
+						SettingsGroupCard("Search Title Override") {
+							Column(
+								modifier = Modifier.padding(14.dp),
+								verticalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								val manualQueryField = rememberSyncedTextField(uiState.manualQuery, viewModel::setManualQuery)
+								OutlinedTextField(
+									value = manualQueryField.fieldValue,
+									onValueChange = manualQueryField::onValueChange,
+									label = { Text("Search query") },
+									placeholder = { Text(uiState.seed?.title.orEmpty()) },
+									singleLine = true,
+									modifier = Modifier.fillMaxWidth(),
+								)
+							}
+						}
+					}
+
+					item {
+						SettingsGroupCard("Target Sources (${uiState.selectedSourceNames.size}/${uiState.availableSources.size})") {
+							Column(
+								modifier = Modifier.padding(14.dp),
+								verticalArrangement = Arrangement.spacedBy(10.dp),
+							) {
+								Row(
+									modifier = Modifier.fillMaxWidth(),
+									horizontalArrangement = Arrangement.SpaceBetween,
+									verticalAlignment = Alignment.CenterVertically,
+								) {
+									val sourceQueryField = rememberSyncedTextField(uiState.sourceQuery, viewModel::setSourceQuery)
+									OutlinedTextField(
+										value = sourceQueryField.fieldValue,
+										onValueChange = sourceQueryField::onValueChange,
+										placeholder = { Text("Filter target sources…") },
+										singleLine = true,
+										modifier = Modifier.weight(1f),
+									)
+									Spacer(Modifier.width(8.dp))
+									Column {
+										TextButton(onClick = viewModel::selectAllSources) {
+											Text("All", color = NemuriTheme.colors.cyan)
+										}
+										TextButton(onClick = viewModel::clearSources) {
+											Text("None", color = NemuriTheme.colors.textMuted)
+										}
+									}
+								}
+
+								val filteredSources = uiState.availableSources.filter {
+									uiState.sourceQuery.isBlank() ||
+										it.title.contains(uiState.sourceQuery.trim(), ignoreCase = true)
+								}
+								FlowRow(
+									horizontalArrangement = Arrangement.spacedBy(6.dp),
+									verticalArrangement = Arrangement.spacedBy(6.dp),
+								) {
+									filteredSources.forEach { src ->
+										val selected = src.name in uiState.selectedSourceNames
+										val chipShape = NemuriTheme.pillShape()
+										Surface(
+											color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+											shape = chipShape,
+											border = BorderStroke(
+												1.dp,
+												if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+											),
+											modifier = Modifier
+												.clip(chipShape)
+												.clickable { viewModel.toggleSource(src.name) },
+										) {
+											Text(
+												text = src.title,
+												style = MaterialTheme.typography.labelSmall,
+												color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+												modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+											)
+										}
+									}
+								}
+							}
+						}
+					}
+
+					item {
+						SettingsGroupCard {
+							SettingsToggleRow(
+								title = "Loose Title Match",
+								subtitle = "Include subtitle/sequel variants when searching target sources",
+								checked = uiState.looseMatch,
+								onCheckedChange = viewModel::setLooseMatch,
+							)
+						}
+					}
+
+					item {
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(10.dp),
+						) {
+							if (uiState.hasSearched) {
+								OutlinedButton(
+									onClick = viewModel::returnToCandidatesStep,
+									enabled = !uiState.isSearching && !uiState.isMigrating,
+									shape = NemuriTheme.shape(12.dp),
+									border = BorderStroke(1.dp, NemuriTheme.colors.border),
+									modifier = Modifier.weight(0.45f),
+								) {
+									Text("Matches (${uiState.candidates.size})", color = NemuriTheme.colors.textPrimary)
+								}
+							}
+							Button(
+								onClick = viewModel::searchAlternatives,
+								enabled = !uiState.isSearching && !uiState.isMigrating && uiState.selectedSourceNames.isNotEmpty(),
+								colors = ButtonDefaults.buttonColors(
+									containerColor = NemuriTheme.colors.cyan,
+									contentColor = NemuriTheme.colors.onCyan,
+								),
+								shape = NemuriTheme.shape(12.dp),
+								modifier = Modifier.weight(if (uiState.hasSearched) 0.55f else 1f),
+							) {
+								if (uiState.isSearching) {
+									CircularProgressIndicator(
+										color = NemuriTheme.colors.onCyan,
+										strokeWidth = 2.dp,
+										modifier = Modifier.size(18.dp),
+									)
+									Spacer(Modifier.width(8.dp))
+									Text("Searching ${uiState.selectedSourceNames.size} source(s)…")
+								} else {
+									Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+									Spacer(Modifier.width(8.dp))
+									Text("Search Selected Sources")
+								}
+							}
+						}
+					}
+				} else {
+					item {
+						val barShape = NemuriTheme.shape(12.dp)
+						Surface(
+							color = NemuriTheme.colors.surfaceElevated,
+							shape = barShape,
+							border = BorderStroke(1.dp, NemuriTheme.colors.border),
+							modifier = Modifier.fillMaxWidth(),
 						) {
 							Row(
-								modifier = Modifier.fillMaxWidth(),
+								modifier = Modifier
+									.fillMaxWidth()
+									.padding(horizontal = 12.dp, vertical = 10.dp),
 								horizontalArrangement = Arrangement.SpaceBetween,
 								verticalAlignment = Alignment.CenterVertically,
 							) {
-								val sourceQueryField = rememberSyncedTextField(uiState.sourceQuery, viewModel::setSourceQuery)
-								OutlinedTextField(
-									value = sourceQueryField.fieldValue,
-									onValueChange = sourceQueryField::onValueChange,
-									placeholder = { Text("Filter target sources…") },
-									singleLine = true,
-									modifier = Modifier.weight(1f),
-								)
+								Column(modifier = Modifier.weight(1f)) {
+									Text(
+										text = if (uiState.isSearching) {
+											"Searching ${uiState.selectedSourceNames.size} source(s)…"
+										} else {
+											"Query: \"${uiState.manualQuery.ifBlank { uiState.seed?.title.orEmpty() }}\""
+										},
+										style = MaterialTheme.typography.bodySmall,
+										color = NemuriTheme.colors.textPrimary,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+									)
+									Text(
+										text = "${uiState.selectedSourceNames.size} target source(s) selected",
+										style = MaterialTheme.typography.labelSmall,
+										color = NemuriTheme.colors.textMuted,
+									)
+								}
 								Spacer(Modifier.width(8.dp))
-								Column {
-									TextButton(onClick = viewModel::selectAllSources) {
-										Text("All", color = NemuriTheme.colors.cyan)
-									}
-									TextButton(onClick = viewModel::clearSources) {
-										Text("None", color = NemuriTheme.colors.textMuted)
-									}
-								}
-							}
-
-							val filteredSources = uiState.availableSources.filter {
-								uiState.sourceQuery.isBlank() ||
-									it.title.contains(uiState.sourceQuery.trim(), ignoreCase = true)
-							}
-							FlowRow(
-								horizontalArrangement = Arrangement.spacedBy(6.dp),
-								verticalArrangement = Arrangement.spacedBy(6.dp),
-							) {
-								filteredSources.forEach { src ->
-									val selected = src.name in uiState.selectedSourceNames
-									Surface(
-										color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-										shape = RoundedCornerShape(999.dp),
-										border = BorderStroke(
-											1.dp,
-											if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-										),
-										modifier = Modifier
-											.clip(RoundedCornerShape(999.dp))
-											.clickable { viewModel.toggleSource(src.name) },
-									) {
-										Text(
-											text = src.title,
-											style = MaterialTheme.typography.labelSmall,
-											color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-											modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-										)
-									}
+								OutlinedButton(
+									onClick = viewModel::openSourceSetupStep,
+									enabled = !uiState.isMigrating,
+									shape = NemuriTheme.pillShape(),
+									border = BorderStroke(1.dp, NemuriTheme.colors.border),
+								) {
+									Icon(
+										imageVector = Icons.Default.Tune,
+										contentDescription = null,
+										tint = NemuriTheme.colors.cyan,
+										modifier = Modifier.size(15.dp),
+									)
+									Spacer(Modifier.width(6.dp))
+									Text("Sources / Query", color = NemuriTheme.colors.cyan)
 								}
 							}
 						}
 					}
 				}
 
-				item {
-					SettingsGroupCard {
-						SettingsToggleRow(
-							title = "Loose Title Match",
-							subtitle = "Include subtitle/sequel variants when searching target sources",
-							checked = uiState.looseMatch,
-							onCheckedChange = viewModel::setLooseMatch,
-						)
+				if (uiState.step == MigrateStep.CANDIDATES && uiState.isSearching && uiState.candidates.isEmpty()) {
+					item {
+						NemuriLoadingState(message = "Searching ${uiState.selectedSourceNames.size} target source(s)…")
 					}
-				}
-
-				item {
-					Button(
-						onClick = viewModel::searchAlternatives,
-						enabled = !uiState.isSearching && !uiState.isMigrating && uiState.selectedSourceNames.isNotEmpty(),
-						colors = ButtonDefaults.buttonColors(
-							containerColor = NemuriTheme.colors.cyan,
-							contentColor = NemuriTheme.colors.onCyan,
-						),
-						shape = RoundedCornerShape(12.dp),
-						modifier = Modifier.fillMaxWidth(),
-					) {
-						if (uiState.isSearching) {
-							CircularProgressIndicator(
-								color = NemuriTheme.colors.onCyan,
-								strokeWidth = 2.dp,
-								modifier = Modifier.size(18.dp),
-							)
-							Spacer(Modifier.width(8.dp))
-							Text("Searching ${uiState.selectedSourceNames.size} source(s)…")
-						} else {
-							Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-							Spacer(Modifier.width(8.dp))
-							Text("Search Selected Sources")
-						}
-					}
-				}
-
-				if (uiState.hasSearched && !uiState.isSearching && uiState.candidates.isEmpty()) {
+				} else if (uiState.step == MigrateStep.CANDIDATES && uiState.hasSearched && !uiState.isSearching && uiState.candidates.isEmpty()) {
 					item {
 						Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 							NemuriEmptyState(
@@ -232,12 +342,13 @@ fun MigrateMangaScreen(
 								subtitle = if (uiState.aiSuggestedQueries.isNotEmpty()) {
 									"Tried AI aliases (${uiState.aiSuggestedQueries.joinToString()}) via ${uiState.aiEngineUsed ?: "AI"}."
 								} else if (uiState.isAiEnabled) {
-									"Try enabling Loose Match, selecting more sources, or run single-title AI alias discovery."
+									"Try editing Sources / Query, enabling Loose Match, or running AI alias discovery."
 								} else {
-									"Try enabling Loose Match or selecting additional target sources."
+									"Try editing Sources / Query or selecting additional target sources."
 								},
 							)
 							if (uiState.isAiEnabled) {
+								val aiBtnShape = NemuriTheme.shape(12.dp)
 								Button(
 									onClick = viewModel::runAiFallbackSearch,
 									enabled = !uiState.isRunningAiFallback && !uiState.isMigrating,
@@ -245,10 +356,10 @@ fun MigrateMangaScreen(
 										containerColor = MaterialTheme.colorScheme.primaryContainer,
 										contentColor = MaterialTheme.colorScheme.primary,
 									),
-									shape = RoundedCornerShape(12.dp),
+									shape = aiBtnShape,
 									modifier = Modifier
 										.fillMaxWidth()
-										.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+										.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), aiBtnShape),
 								) {
 									if (uiState.isRunningAiFallback) {
 										CircularProgressIndicator(
@@ -267,12 +378,12 @@ fun MigrateMangaScreen(
 							}
 						}
 					}
-				} else if (uiState.candidates.isNotEmpty()) {
+				} else if (uiState.step == MigrateStep.CANDIDATES && uiState.candidates.isNotEmpty()) {
 					if (uiState.aiSuggestedQueries.isNotEmpty()) {
 						item {
 							Surface(
 								color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-								shape = RoundedCornerShape(12.dp),
+								shape = NemuriTheme.shape(12.dp),
 								border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
 								modifier = Modifier.fillMaxWidth(),
 							) {
@@ -294,13 +405,14 @@ fun MigrateMangaScreen(
 					}
 					items(uiState.candidates, key = { "${it.manga.source.name}:${it.manga.id}" }) { candidate ->
 						val delta = candidate.chaptersCount - uiState.seedChaptersCount
+						val cardShape = NemuriTheme.shape(14.dp)
 						Surface(
 							color = NemuriTheme.colors.card,
-							shape = RoundedCornerShape(14.dp),
+							shape = cardShape,
 							modifier = Modifier
 								.fillMaxWidth()
-								.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp))
-								.clip(RoundedCornerShape(14.dp))
+								.border(1.dp, NemuriTheme.colors.border, cardShape)
+								.clip(cardShape)
 								.clickable(enabled = !uiState.isMigrating) { viewModel.requestConfirm(candidate) },
 						) {
 							Row(
@@ -313,7 +425,7 @@ fun MigrateMangaScreen(
 									coverUrl = candidate.manga.coverUrl,
 									modifier = Modifier
 										.size(width = 48.dp, height = 68.dp)
-										.clip(RoundedCornerShape(8.dp)),
+										.clip(NemuriTheme.shape(8.dp)),
 								)
 								Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
 									Text(
@@ -348,7 +460,7 @@ fun MigrateMangaScreen(
 										containerColor = NemuriTheme.colors.tealContainer,
 										contentColor = NemuriTheme.colors.cyan,
 									),
-									shape = RoundedCornerShape(10.dp),
+									shape = NemuriTheme.shape(10.dp),
 								) {
 									Text("Migrate")
 								}

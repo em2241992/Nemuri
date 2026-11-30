@@ -1,17 +1,24 @@
 package org.nemuri.app.ui.extensions
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.compose.runtime.Immutable
+import androidx.core.content.ContextCompat
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,7 +30,10 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.koitharu.kotatsu.core.model.ContentWarning
@@ -52,6 +62,7 @@ import org.koitharu.kotatsu.settings.sources.catalog.canUseStoreCatalogForUpdate
 import org.koitharu.kotatsu.settings.sources.catalog.extensionDisplayName
 import org.koitharu.kotatsu.settings.sources.catalog.extensionStoreDisplayLabels
 import org.koitharu.kotatsu.settings.sources.catalog.extensionStoreKind
+import org.koitharu.kotatsu.settings.sources.catalog.isKotatsuParserRepoUrl
 import org.koitharu.kotatsu.settings.sources.catalog.isLnPlugin
 import org.koitharu.kotatsu.settings.sources.catalog.isNewerPluginVersion
 import org.koitharu.kotatsu.settings.sources.catalog.isNewerThan
@@ -141,6 +152,17 @@ data class PendingSystemInstall(
 )
 
 @Immutable
+data class ExtensionUpdateQueueState(
+	val isActive: Boolean = false,
+	val totalCount: Int = 0,
+	val completedCount: Int = 0,
+	val remainingCount: Int = 0,
+	val activePackageName: String? = null,
+	val activeDisplayName: String? = null,
+	val statusMessage: String = "",
+)
+
+@Immutable
 data class ExtensionsCatalogUiState(
 	val activeTab: ExtensionsTab = ExtensionsTab.INSTALLED,
 	val query: String = "",
@@ -164,6 +186,8 @@ data class ExtensionsCatalogUiState(
 	val isAutoUpdateEnabled: Boolean = false,
 	val pendingSystemInstall: PendingSystemInstall? = null,
 	val pendingSystemUninstall: String? = null,
+	val kotatsuRepoNoticeUrl: String? = null,
+	val updateQueue: ExtensionUpdateQueueState = ExtensionUpdateQueueState(),
 )
 
 private data class FilterSelection(
@@ -222,9 +246,25 @@ class ExtensionsCatalogViewModel @Inject constructor(
 	private val isAddingStore = MutableStateFlow(false)
 	private val pendingSystemInstall = MutableStateFlow<PendingSystemInstall?>(null)
 	private val pendingSystemUninstall = MutableStateFlow<String?>(null)
+	private val kotatsuRepoNoticeUrl = MutableStateFlow<String?>(null)
+	private val updateQueueStateFlow = MutableStateFlow(ExtensionUpdateQueueState())
 	private val reloadTrigger = MutableStateFlow(0)
 
+	private val queueLock = Any()
+	private var queueGeneration: Long = 0L
+	private var updateQueueJob: Job? = null
+	private val predownloadDeferreds = ConcurrentHashMap<String, Deferred<File?>>()
+	private val queuedApkItems = ArrayDeque<CatalogExtensionItem>()
+	private var activeQueueItem: CatalogExtensionItem? = null
+	private var waitingSystemInstallPkg: String? = null
+	private var baselineVersionCodeByPkg: Map<String, Long> = emptyMap()
+	private var queueTotalCount: Int = 0
+	private var queueCompletedCount: Int = 0
+	private var queueSuccessCount: Int = 0
+	private var packageChangeReceiver: BroadcastReceiver? = null
+
 	init {
+		registerPackageChangeReceiver()
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatching {
 				lnPluginManager.initialize()
@@ -232,6 +272,42 @@ class ExtensionsCatalogViewModel @Inject constructor(
 			}.onFailure {
 				Log.w(TAG, "Failed to initialize extension stores", it)
 			}
+		}
+	}
+
+	override fun onCleared() {
+		packageChangeReceiver?.let { receiver ->
+			runCatching { context.unregisterReceiver(receiver) }
+		}
+		packageChangeReceiver = null
+		updateQueueJob?.cancel()
+		super.onCleared()
+	}
+
+	private fun registerPackageChangeReceiver() {
+		val receiver = object : BroadcastReceiver() {
+			override fun onReceive(ctx: Context?, intent: Intent?) {
+				val action = intent?.action ?: return
+				if (action != Intent.ACTION_PACKAGE_ADDED && action != Intent.ACTION_PACKAGE_REPLACED) return
+				val pkgName = intent.data?.schemeSpecificPart ?: return
+				val matchesActive = synchronized(queueLock) {
+					waitingSystemInstallPkg == pkgName
+				}
+				if (matchesActive) {
+					viewModelScope.launch(Dispatchers.IO) {
+						completeSystemInstallPrompt(pkgName, forcedSuccess = true)
+					}
+				}
+			}
+		}
+		val filter = IntentFilter().apply {
+			addAction(Intent.ACTION_PACKAGE_ADDED)
+			addAction(Intent.ACTION_PACKAGE_REPLACED)
+			addDataScheme("package")
+		}
+		runCatching {
+			ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+			packageChangeReceiver = receiver
 		}
 	}
 
@@ -299,8 +375,9 @@ class ExtensionsCatalogViewModel @Inject constructor(
 		baseSnapshotFlow,
 		actionStateFlow,
 		pendingSystemUninstall,
-	) { base, actions, pendingUninstall ->
-		buildUiState(base, actions, pendingUninstall)
+		combine(kotatsuRepoNoticeUrl, updateQueueStateFlow) { notice, queue -> notice to queue },
+	) { base, actions, pendingUninstall, (kotatsuNotice, updateQueue) ->
+		buildUiState(base, actions, pendingUninstall, kotatsuNotice, updateQueue)
 	}
 		.flowOn(Dispatchers.Default)
 		.stateIn(
@@ -497,6 +574,8 @@ class ExtensionsCatalogViewModel @Inject constructor(
 		base: BaseExtensionsSnapshot,
 		actions: ActionStateSnapshot,
 		pendingUninstall: String?,
+		kotatsuNoticeUrl: String?,
+		updateQueue: ExtensionUpdateQueueState,
 	): ExtensionsCatalogUiState {
 		val filters = actions.filters
 		val installedCombined = base.installedCombined
@@ -581,6 +660,8 @@ class ExtensionsCatalogViewModel @Inject constructor(
 			isAutoUpdateEnabled = settings.isAutoUpdateExtensionsEnabled,
 			pendingSystemInstall = actions.pendingSystemInstall,
 			pendingSystemUninstall = pendingUninstall,
+			kotatsuRepoNoticeUrl = kotatsuNoticeUrl,
+			updateQueue = updateQueue,
 		)
 	}
 
@@ -626,6 +707,15 @@ class ExtensionsCatalogViewModel @Inject constructor(
 			onResult(false)
 			return
 		}
+		if (isKotatsuParserRepoUrl(url)) {
+			viewModelScope.launch(Dispatchers.IO) {
+				sourcesRepository.setHiddenLanguages(emptySet())
+				sourcesRepository.reloadMihonSources()
+				kotatsuRepoNoticeUrl.value = url
+			}
+			onResult(true)
+			return
+		}
 		viewModelScope.launch(Dispatchers.IO) {
 			isAddingStore.value = true
 			val result = storeManager.validateAndAdd(url)
@@ -641,6 +731,28 @@ class ExtensionsCatalogViewModel @Inject constructor(
 					onResult(false)
 				},
 			)
+		}
+	}
+
+	fun dismissKotatsuRepoNotice() {
+		kotatsuRepoNoticeUrl.value = null
+	}
+
+	fun revealHiddenSourcesAndShowInstalled() {
+		kotatsuRepoNoticeUrl.value = null
+		viewModelScope.launch(Dispatchers.IO) {
+			sourcesRepository.setHiddenLanguages(emptySet())
+			settings.mihonHiddenPackages = emptySet()
+			settings.lnHiddenPlugins = emptySet()
+			sourcesRepository.reloadMihonSources()
+			reloadTrigger.value++
+			filterSelection.update {
+				it.copy(
+					activeTab = ExtensionsTab.INSTALLED,
+					selectedLangCode = null,
+				)
+			}
+			toastManager.show("Enabled all installed source languages & unhid extensions")
 		}
 	}
 
@@ -690,51 +802,93 @@ class ExtensionsCatalogViewModel @Inject constructor(
 	}
 
 	private suspend fun installMihonApk(item: CatalogExtensionItem) {
+		val apkFile = downloadAndVerifyApk(item) ?: return
+		val deleteAfter = try {
+			dispatchApkInstall(item = item, apkFile = apkFile, expectedGen = null)
+		} catch (e: Exception) {
+			apkFile.delete()
+			throw e
+		}
+		if (deleteAfter) {
+			apkFile.delete()
+		}
+	}
+
+	private suspend fun downloadAndVerifyApk(item: CatalogExtensionItem): File? {
 		val apkUrl = repoRepository.resolveApkUrl(item.storeIndexUrl, item.apkName)
 		val apkFile = File(context.cacheDir, "$EXTENSION_APK_PREFIX${item.packageName}.apk")
-		try {
-			downloadFile(apkUrl, apkFile)
-			if (!isValidExtensionApk(apkFile, item.packageName)) {
-				apkFile.delete()
+		downloadFile(apkUrl, apkFile)
+		if (!isValidExtensionApk(apkFile, item.packageName)) {
+			apkFile.delete()
+			if (!updateQueueStateFlow.value.isActive) {
 				toastManager.show("Invalid or unsigned extension APK")
-				return
 			}
-			if (settings.isPrivateInstallEnabled) {
-				val ok = MihonExtensionLoader.installPrivateExtensionFile(
-					context = context,
-					file = apkFile,
-					replaceExistingProvider = true,
-					expectedPackageName = item.packageName,
-				)
-				apkFile.delete()
-				if (ok) {
-					storeManager.setOwner(ExtensionInstallMode.SANDBOX, item.packageName, item.storeId)
+			return null
+		}
+		return apkFile
+	}
+
+	/**
+	 * Attempts Sandbox then Shizuku silent install, falling back to emitting [PendingSystemInstall].
+	 * Returns `true` if installation finished synchronously and [apkFile] can be deleted immediately,
+	 * or `false` when the OS PackageInstaller prompt is pending and owns [apkFile] lifetime.
+	 */
+	private suspend fun dispatchApkInstall(
+		item: CatalogExtensionItem,
+		apkFile: File,
+		expectedGen: Long?,
+	): Boolean {
+		if (expectedGen != null && synchronized(queueLock) { queueGeneration != expectedGen }) {
+			return true
+		}
+		if (settings.isPrivateInstallEnabled) {
+			val ok = MihonExtensionLoader.installPrivateExtensionFile(
+				context = context,
+				file = apkFile,
+				replaceExistingProvider = true,
+				expectedPackageName = item.packageName,
+			)
+			if (ok) {
+				storeManager.setOwner(ExtensionInstallMode.SANDBOX, item.packageName, item.storeId)
+				if (expectedGen != null) {
+					synchronized(queueLock) {
+						if (queueGeneration == expectedGen) queueSuccessCount++
+					}
+				} else {
 					sourcesRepository.reloadMihonSources()
 					runCatching { updateScheduler.schedule() }
 					reloadTrigger.value++
 					toastManager.show("Installed ${item.displayName} (Sandbox)")
-				} else {
-					toastManager.show("Sandbox install failed for ${item.displayName}")
 				}
-				return
+			} else if (expectedGen == null) {
+				toastManager.show("Sandbox install failed for ${item.displayName}")
 			}
-			if (settings.isShizukuInstallerEnabled) {
-				when (val res = shizukuInstaller.install(apkFile, item.packageName)) {
-					ShizukuExtensionInstaller.InstallResult.Success -> {
-						apkFile.delete()
-						storeManager.setOwner(ExtensionInstallMode.SYSTEM, item.packageName, item.storeId)
+			return true
+		}
+		if (settings.isShizukuInstallerEnabled) {
+			when (val res = shizukuInstaller.install(apkFile, item.packageName)) {
+				ShizukuExtensionInstaller.InstallResult.Success -> {
+					storeManager.setOwner(ExtensionInstallMode.SYSTEM, item.packageName, item.storeId)
+					if (expectedGen != null) {
+						synchronized(queueLock) {
+							if (queueGeneration == expectedGen) queueSuccessCount++
+						}
+					} else {
 						sourcesRepository.reloadMihonSources()
 						runCatching { updateScheduler.schedule() }
 						reloadTrigger.value++
 						toastManager.show("Installed ${item.displayName} (Shizuku)")
-						return
 					}
-					ShizukuExtensionInstaller.InstallResult.InvalidPackage -> {
-						apkFile.delete()
+					return true
+				}
+				ShizukuExtensionInstaller.InstallResult.InvalidPackage -> {
+					if (expectedGen == null) {
 						toastManager.show("APK package mismatch for ${item.displayName}")
-						return
 					}
-					ShizukuExtensionInstaller.InstallResult.Unavailable -> {
+					return true
+				}
+				ShizukuExtensionInstaller.InstallResult.Unavailable -> {
+					if (expectedGen == null) {
 						val detail = if (!shizukuInstaller.isBinderAlive) {
 							"Shizuku service is not running"
 						} else {
@@ -742,7 +896,9 @@ class ExtensionsCatalogViewModel @Inject constructor(
 						}
 						toastManager.show("$detail — opening system installer")
 					}
-					is ShizukuExtensionInstaller.InstallResult.Failure -> {
+				}
+				is ShizukuExtensionInstaller.InstallResult.Failure -> {
+					if (expectedGen == null) {
 						val reason = res.message?.takeIf { it.isNotBlank() }
 							?: res.status?.let { "code $it" }
 							?: "error"
@@ -750,33 +906,94 @@ class ExtensionsCatalogViewModel @Inject constructor(
 					}
 				}
 			}
-			pendingSystemInstall.value = PendingSystemInstall(
-				apkFile = apkFile,
-				packageName = item.packageName,
-				storeId = item.storeId,
-				displayName = item.displayName,
-			)
-		} catch (e: Exception) {
-			apkFile.delete()
-			throw e
 		}
+		val baselineVersion = getInstalledPackageVersionCode(item.packageName)
+		val genValid = synchronized(queueLock) {
+			if (expectedGen != null && queueGeneration != expectedGen) {
+				false
+			} else {
+				waitingSystemInstallPkg = item.packageName
+				baselineVersionCodeByPkg = baselineVersionCodeByPkg + (item.packageName to baselineVersion)
+				true
+			}
+		}
+		if (!genValid) return true
+		pendingSystemInstall.value = PendingSystemInstall(
+			apkFile = apkFile,
+			packageName = item.packageName,
+			storeId = item.storeId,
+			displayName = item.displayName,
+		)
+		return false
 	}
 
 	fun onSystemInstallFinished(pending: PendingSystemInstall) {
-		pendingSystemInstall.compareAndSet(pending, null)
 		viewModelScope.launch(Dispatchers.IO) {
-			val installedNow = MihonExtensionLoader.isExtensionPackage(context, pending.packageName)
-			pending.apkFile.delete()
-			if (installedNow) {
-				storeManager.setOwner(ExtensionInstallMode.SYSTEM, pending.packageName, pending.storeId)
-				sourcesRepository.reloadMihonSources()
-				runCatching { updateScheduler.schedule() }
-				reloadTrigger.value++
-				toastManager.show("Installed ${pending.displayName}")
-			} else {
-				sourcesRepository.reloadMihonSources()
-				reloadTrigger.value++
+			completeSystemInstallPrompt(pending.packageName, forcedSuccess = false, pendingSnapshot = pending)
+		}
+	}
+
+	private suspend fun completeSystemInstallPrompt(
+		packageName: String,
+		forcedSuccess: Boolean,
+		pendingSnapshot: PendingSystemInstall? = null,
+	) {
+		val (pending, queuedItem, gen, baselineVer) = synchronized(queueLock) {
+			val waiting = waitingSystemInstallPkg == packageName
+			val activePending = pendingSystemInstall.value?.takeIf { it.packageName == packageName }
+				?: pendingSnapshot?.takeIf { it.packageName == packageName }
+			val queueItem = activeQueueItem?.takeIf { it.packageName == packageName }
+			if (!waiting && activePending == null && queueItem == null) {
+				return
 			}
+			waitingSystemInstallPkg = null
+			if (activePending != null) {
+				pendingSystemInstall.compareAndSet(activePending, null)
+			}
+			activeQueueItem = null
+			PromptResolution(
+				pending = activePending,
+				queueItem = queueItem,
+				generation = queueGeneration,
+				baselineVersionCode = baselineVersionCodeByPkg[packageName] ?: -1L,
+			)
+		}
+
+		pending?.apkFile?.delete()
+		File(context.cacheDir, "$EXTENSION_APK_PREFIX$packageName.apk").delete()
+		val installedVersion = getInstalledPackageVersionCode(packageName)
+		val isExtensionInstalled = MihonExtensionLoader.isExtensionPackage(context, packageName)
+		val updatedOrInstalled = forcedSuccess ||
+			(baselineVer >= 0L && installedVersion > baselineVer) ||
+			(baselineVer < 0L && isExtensionInstalled)
+
+		if (updatedOrInstalled) {
+			val storeId = pending?.storeId ?: queuedItem?.storeId
+			if (storeId != null) {
+				storeManager.setOwner(ExtensionInstallMode.SYSTEM, packageName, storeId)
+			}
+			if (queuedItem != null) {
+				synchronized(queueLock) {
+					if (queueGeneration == gen) queueSuccessCount++
+				}
+			} else {
+				toastManager.show("Installed ${pending?.displayName ?: packageName}")
+			}
+		}
+
+		markInProgress(packageName, false)
+		sourcesRepository.reloadMihonSources()
+		reloadTrigger.value++
+
+		if (queuedItem != null) {
+			synchronized(queueLock) {
+				if (queueGeneration != gen) return
+				queueCompletedCount++
+			}
+			updateQueueProgressUi(gen)
+			dispatchNextQueuedApk(gen)
+		} else if (updatedOrInstalled) {
+			runCatching { updateScheduler.schedule() }
 		}
 	}
 
@@ -825,28 +1042,238 @@ class ExtensionsCatalogViewModel @Inject constructor(
 	}
 
 	fun updateAll() {
+		if (updateQueueStateFlow.value.isActive) return
 		val candidates = uiState.value.updateItems.mapNotNull { it.updateCandidate }
 		if (candidates.isEmpty()) return
-		viewModelScope.launch(Dispatchers.IO) {
-			val canBatchSilent = settings.isPrivateInstallEnabled ||
-				(settings.isShizukuInstallerEnabled && shizukuInstaller.isReady)
-			for (candidate in candidates) {
-				if (candidate.isLnPlugin || canBatchSilent) {
-					markInProgress(candidate.packageName, true)
-					try {
-						if (candidate.isLnPlugin) installLnPlugin(candidate) else installMihonApk(candidate)
-					} catch (e: Exception) {
-						Log.e(TAG, "Batch update failed for ${candidate.packageName}", e)
-					} finally {
-						markInProgress(candidate.packageName, false)
+
+		val installedItems = uiState.value.updateItems
+		val baselines = buildMap(installedItems.size) {
+			installedItems.forEach { put(it.id, it.versionCode) }
+		}
+
+		val gen = synchronized(queueLock) {
+			queueGeneration++
+			predownloadDeferreds.values.forEach { it.cancel() }
+			predownloadDeferreds.clear()
+			queuedApkItems.clear()
+			activeQueueItem = null
+			waitingSystemInstallPkg = null
+			baselineVersionCodeByPkg = baselines
+			queueTotalCount = candidates.size
+			queueCompletedCount = 0
+			queueSuccessCount = 0
+			queueGeneration
+		}
+
+		val lnCandidates = candidates.filter { it.isLnPlugin }
+		val apkCandidates = candidates.filterNot { it.isLnPlugin }
+
+		updateQueueStateFlow.value = ExtensionUpdateQueueState(
+			isActive = true,
+			totalCount = candidates.size,
+			completedCount = 0,
+			remainingCount = candidates.size,
+			statusMessage = "Downloading & preparing ${candidates.size} update(s)…",
+		)
+
+		updateQueueJob?.cancel()
+		updateQueueJob = viewModelScope.launch(Dispatchers.IO) {
+			val semaphore = Semaphore(MAX_CONCURRENT_PREDOWNLOADS)
+			// Pre-download all queued Mihon APKs into cache concurrently while any JS plugins install.
+			for (apkItem in apkCandidates) {
+				markInProgress(apkItem.packageName, true)
+				val deferred = async(Dispatchers.IO) {
+					semaphore.withPermit {
+						runCatching { downloadAndVerifyApk(apkItem) }.getOrNull()
 					}
-				} else {
-					installOrUpdate(candidate)
-					break
 				}
+				predownloadDeferreds[apkItem.packageName] = deferred
+			}
+
+			val lnJobs = lnCandidates.map { lnItem ->
+				async(Dispatchers.IO) {
+					semaphore.withPermit {
+						markInProgress(lnItem.packageName, true)
+						try {
+							installLnPlugin(lnItem)
+							synchronized(queueLock) {
+								if (queueGeneration == gen) queueSuccessCount++
+							}
+						} catch (e: Exception) {
+							Log.e(TAG, "Batch JS plugin update failed for ${lnItem.packageName}", e)
+						} finally {
+							markInProgress(lnItem.packageName, false)
+							synchronized(queueLock) {
+								if (queueGeneration == gen) queueCompletedCount++
+							}
+							updateQueueProgressUi(gen)
+						}
+					}
+				}
+			}
+			lnJobs.forEach { it.await() }
+
+			val shouldContinue = synchronized(queueLock) {
+				if (queueGeneration != gen) {
+					false
+				} else {
+					queuedApkItems.addAll(apkCandidates)
+					true
+				}
+			}
+			if (shouldContinue) {
+				dispatchNextQueuedApk(gen)
 			}
 		}
 	}
+
+	fun cancelUpdateQueue() {
+		val pendingToClear: PendingSystemInstall?
+		val deferredsToCancel: List<Deferred<File?>>
+		synchronized(queueLock) {
+			queueGeneration++
+			updateQueueJob?.cancel()
+			updateQueueJob = null
+			deferredsToCancel = predownloadDeferreds.values.toList()
+			predownloadDeferreds.clear()
+			queuedApkItems.clear()
+			activeQueueItem = null
+			waitingSystemInstallPkg = null
+			pendingToClear = pendingSystemInstall.value
+			pendingSystemInstall.value = null
+		}
+		deferredsToCancel.forEach { it.cancel() }
+		pendingToClear?.apkFile?.delete()
+		inProgressIds.value = emptySet()
+		updateQueueStateFlow.value = ExtensionUpdateQueueState()
+		viewModelScope.launch(Dispatchers.IO) {
+			sourcesRepository.reloadMihonSources()
+			reloadTrigger.value++
+		}
+		toastManager.show("Update queue canceled")
+	}
+
+	private suspend fun dispatchNextQueuedApk(expectedGen: Long) {
+		while (true) {
+			val next = synchronized(queueLock) {
+				if (queueGeneration != expectedGen) return
+				if (queuedApkItems.isEmpty()) {
+					null
+				} else {
+					queuedApkItems.removeFirst().also { activeQueueItem = it }
+				}
+			}
+			if (next == null) {
+				finalizeUpdateQueue(expectedGen)
+				return
+			}
+
+			markInProgress(next.packageName, true)
+			updateQueueProgressUi(
+				expectedGen = expectedGen,
+				activePkg = next.packageName,
+				activeName = next.displayName,
+			)
+
+			val apkFile = predownloadDeferreds.remove(next.packageName)?.await()
+				?: runCatching { downloadAndVerifyApk(next) }.getOrNull()
+
+			if (synchronized(queueLock) { queueGeneration != expectedGen }) {
+				apkFile?.delete()
+				markInProgress(next.packageName, false)
+				return
+			}
+
+			if (apkFile == null) {
+				markInProgress(next.packageName, false)
+				synchronized(queueLock) {
+					if (queueGeneration != expectedGen) return
+					activeQueueItem = null
+					queueCompletedCount++
+				}
+				updateQueueProgressUi(expectedGen)
+				continue
+			}
+
+			val finishedSync = try {
+				dispatchApkInstall(item = next, apkFile = apkFile, expectedGen = expectedGen)
+			} catch (e: Exception) {
+				Log.e(TAG, "Queued install failed for ${next.packageName}", e)
+				apkFile.delete()
+				true
+			}
+
+			if (!finishedSync) {
+				// System installer prompt was dispatched; wait for activity result / package broadcast / ON_RESUME.
+				return
+			}
+
+			apkFile.delete()
+			markInProgress(next.packageName, false)
+			synchronized(queueLock) {
+				if (queueGeneration != expectedGen) return
+				activeQueueItem = null
+				queueCompletedCount++
+			}
+			updateQueueProgressUi(expectedGen)
+		}
+	}
+
+	private fun updateQueueProgressUi(
+		expectedGen: Long,
+		activePkg: String? = null,
+		activeName: String? = null,
+	) {
+		val state = synchronized(queueLock) {
+			if (queueGeneration != expectedGen) return
+			val total = queueTotalCount.coerceAtLeast(1)
+			val completed = queueCompletedCount.coerceIn(0, total)
+			val remaining = (total - completed).coerceAtLeast(0)
+			val curPkg = activePkg ?: activeQueueItem?.packageName
+			val curName = activeName ?: activeQueueItem?.displayName
+			ExtensionUpdateQueueState(
+				isActive = true,
+				totalCount = total,
+				completedCount = completed,
+				remainingCount = remaining,
+				activePackageName = curPkg,
+				activeDisplayName = curName,
+				statusMessage = if (curName != null) {
+					"Updating $curName (${(completed + 1).coerceAtMost(total)}/$total)…"
+				} else {
+					"Updating ($completed/$total)…"
+				},
+			)
+		}
+		updateQueueStateFlow.value = state
+	}
+
+	private suspend fun finalizeUpdateQueue(expectedGen: Long) {
+		val (successCount, totalCount) = synchronized(queueLock) {
+			if (queueGeneration != expectedGen) return
+			predownloadDeferreds.clear()
+			activeQueueItem = null
+			waitingSystemInstallPkg = null
+			queueSuccessCount to queueTotalCount
+		}
+		updateQueueStateFlow.value = ExtensionUpdateQueueState()
+		sourcesRepository.reloadMihonSources()
+		runCatching { updateScheduler.schedule() }
+		reloadTrigger.value++
+		if (totalCount > 0) {
+			toastManager.show("Updated $successCount of $totalCount extension(s)")
+		}
+	}
+
+	@Suppress("DEPRECATION")
+	private fun getInstalledPackageVersionCode(packageName: String): Long = runCatching {
+		val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+			context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+		} else {
+			context.packageManager.getPackageInfo(packageName, 0)
+		}
+		PackageInfoCompat.getLongVersionCode(info)
+	}.getOrDefault(-1L)
 
 	fun setPrivateInstallEnabled(enabled: Boolean) {
 		settings.isPrivateInstallEnabled = enabled
@@ -996,6 +1423,13 @@ class ExtensionsCatalogViewModel @Inject constructor(
 			MihonExtensionLoader.getSignatures(info).isNotEmpty()
 	}
 
+	private data class PromptResolution(
+		val pending: PendingSystemInstall?,
+		val queueItem: CatalogExtensionItem?,
+		val generation: Long,
+		val baselineVersionCode: Long,
+	)
+
 	private data class ActionStateSnapshot(
 		val filters: FilterSelection,
 		val inProgressIds: Set<String>,
@@ -1008,5 +1442,6 @@ class ExtensionsCatalogViewModel @Inject constructor(
 		const val TAG = "ExtensionsCatalogVM"
 		const val MAX_APK_BYTES = 100L * 1024L * 1024L
 		const val MAX_PLUGIN_BYTES = 4L * 1024L * 1024L
+		const val MAX_CONCURRENT_PREDOWNLOADS = 3
 	}
 }

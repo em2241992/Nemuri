@@ -18,6 +18,22 @@ class NemuriAiRouter @Inject constructor(
 
 	fun hasReadyLocalModel(): Boolean = localLlmClient.hasReadyModel()
 
+	suspend fun isActiveBackendLocalOrNano(): Boolean = when (currentMode()) {
+		AiMode.OFF, AiMode.REMOTE_OPENAI, AiMode.GEMINI_API -> false
+		AiMode.GEMINI_NANO, AiMode.LOCAL_MODEL -> true
+		AiMode.AUTO -> {
+			safeCheckNanoAvailability() == NanoAvailability.AVAILABLE || localLlmClient.hasReadyModel()
+		}
+	}
+
+	suspend fun isSmartPrefetchBackendEligible(policy: WhereWasIPrefetchMode): Boolean = when (policy) {
+		WhereWasIPrefetchMode.ON_TAP_ONLY -> false
+		WhereWasIPrefetchMode.SMART_STALE_LOCAL_ONLY -> isActiveBackendLocalOrNano()
+		WhereWasIPrefetchMode.SMART_STALE_ALL -> {
+			isAiEnabled() && (isActiveBackendLocalOrNano() || secretStore.hasGeminiApiKey() || hasRemoteConfigured())
+		}
+	}
+
 	/**
 	 * Verifies that if LOCAL_MODEL is selected, a real `.litertlm` file exists on disk.
 	 * If the user deleted the model file, automatically clears stale mode and falls back to AUTO.

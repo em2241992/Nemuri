@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -39,6 +40,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -129,6 +132,7 @@ import org.nemuri.app.ui.theme.nemuriSpatialSpring
 @Composable
 fun LibraryScreen(
 	onOpenDetails: (Manga, String?) -> Unit,
+	onOpenGlobalSearch: (String) -> Unit = {},
 	onOpenExplore: () -> Unit,
 	onOpenSettings: () -> Unit,
 	onOpenMigrate: (Long) -> Unit = {},
@@ -213,10 +217,23 @@ fun LibraryScreen(
 					}
 				}
 			} else {
+				val trimmedLibraryQuery = uiState.query.trim()
 				NemuriTopSearchHeader(
 					query = uiState.query,
 					onQueryChange = viewModel::setQuery,
 					placeholder = "Search titles, tags, or ask by Resonance…",
+					onSearchSubmit = {
+						if (trimmedLibraryQuery.isNotEmpty()) {
+							onOpenGlobalSearch(trimmedLibraryQuery)
+						}
+					},
+					queryActionIcon = Icons.Rounded.Public,
+					queryActionContentDescription = "Search in Online Catalogues",
+					onQueryActionClick = {
+						if (trimmedLibraryQuery.isNotEmpty()) {
+							onOpenGlobalSearch(trimmedLibraryQuery)
+						}
+					},
 					pillTrailingIcon = Icons.Default.Refresh,
 					pillTrailingContentDescription = if (uiState.isTrackerRunning) "Stop check" else "Check updates",
 					onPillTrailingClick = viewModel::checkForUpdatesNow,
@@ -430,17 +447,28 @@ fun LibraryScreen(
 				}
 
 				uiState.items.isEmpty() -> {
-					val isFiltered = uiState.query.isNotBlank() || uiState.quickFilter != LibraryQuickFilter.ALL
+					val trimmedQuery = uiState.query.trim()
+					val isFiltered = trimmedQuery.isNotEmpty() || uiState.quickFilter != LibraryQuickFilter.ALL
 					NemuriEmptyState(
 						icon = Icons.Default.LocalLibrary,
 						title = if (isFiltered) "No matching titles" else "Your library is empty",
-						subtitle = if (isFiltered) {
+						subtitle = if (trimmedQuery.isNotEmpty()) {
+							"No local matches for \"$trimmedQuery\". Search online catalogues instead?"
+						} else if (isFiltered) {
 							"Adjust your search query or quick filter."
 						} else {
 							"Explore extensions or import local CBZ/EPUB/PDF files to build your shelf."
 						},
-						actionLabel = if (isFiltered) null else "Open Explore",
-						onAction = if (isFiltered) null else onOpenExplore,
+						actionLabel = when {
+							trimmedQuery.isNotEmpty() -> "Search \"$trimmedQuery\" in Online Catalogues"
+							!isFiltered -> "Open Explore"
+							else -> null
+						},
+						onAction = when {
+							trimmedQuery.isNotEmpty() -> { { onOpenGlobalSearch(trimmedQuery) } }
+							!isFiltered -> onOpenExplore
+							else -> null
+						},
 					)
 				}
 
@@ -488,6 +516,15 @@ fun LibraryScreen(
 									},
 									onLongClick = { viewModel.toggleSelection(item.manga.id) },
 								)
+							}
+							val footerQuery = uiState.query.trim()
+							if (footerQuery.isNotEmpty()) {
+								item(key = "library_global_search_footer") {
+									LibraryGlobalSearchFooterPill(
+										query = footerQuery,
+										onClick = { onOpenGlobalSearch(footerQuery) },
+									)
+								}
 							}
 						}
 
@@ -578,6 +615,18 @@ fun LibraryScreen(
 											}
 										},
 										onLongClick = { viewModel.toggleSelection(item.manga.id) },
+									)
+								}
+							}
+							val gridFooterQuery = uiState.query.trim()
+							if (gridFooterQuery.isNotEmpty()) {
+								item(
+									key = "library_global_search_footer_grid",
+									span = { GridItemSpan(maxLineSpan) },
+								) {
+									LibraryGlobalSearchFooterPill(
+										query = gridFooterQuery,
+										onClick = { onOpenGlobalSearch(gridFooterQuery) },
 									)
 								}
 							}
@@ -1545,6 +1594,56 @@ private fun GutterDensityDiagramCanvas(
 					size = Size(cellW, cellH),
 					cornerRadius = CornerRadius(2.dp.toPx()),
 					style = Stroke(width = 1.1.dp.toPx()),
+				)
+			}
+		}
+	}
+}
+
+@Composable
+private fun LibraryGlobalSearchFooterPill(
+	query: String,
+	onClick: () -> Unit,
+) {
+	val pillShape = NemuriTheme.pillShape()
+	val accent = MaterialTheme.colorScheme.primary
+	Box(
+		modifier = Modifier
+			.fillMaxWidth()
+			.padding(top = 6.dp, bottom = 4.dp),
+		contentAlignment = Alignment.Center,
+	) {
+		Surface(
+			color = accent.copy(alpha = 0.14f),
+			shape = pillShape,
+			border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+			modifier = Modifier
+				.clip(pillShape)
+				.clickable(onClick = onClick),
+		) {
+			Row(
+				modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				Icon(
+					imageVector = Icons.Rounded.Public,
+					contentDescription = null,
+					tint = accent,
+					modifier = Modifier.size(18.dp),
+				)
+				Text(
+					text = "Search \"$query\" in Online Catalogues",
+					style = MaterialTheme.typography.labelLarge,
+					color = accent,
+					maxLines = 1,
+					overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+				)
+				Icon(
+					imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+					contentDescription = null,
+					tint = accent,
+					modifier = Modifier.size(16.dp),
 				)
 			}
 		}

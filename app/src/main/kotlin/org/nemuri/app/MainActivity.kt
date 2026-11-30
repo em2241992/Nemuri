@@ -362,6 +362,12 @@ private fun NemuriAppRoot(
 														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
 													)
 												},
+												onOpenGlobalSearch = { query ->
+													val trimmed = query.trim()
+													if (trimmed.isNotEmpty()) {
+														navController.navigate(AppDestination.GlobalSearch(trimmed))
+													}
+												},
 												onOpenMigrate = { mangaId ->
 													navController.navigate(AppDestination.MigrateManga(mangaId))
 												},
@@ -558,12 +564,10 @@ private fun NemuriAppRoot(
 											mangaId = targetDest.mangaId,
 											onMigrated = { migrated ->
 												MangaTransferCache.put(migrated)
-												navController.popBackStack()
-												if (navController.currentDestination is AppDestination.MangaDetails) {
-													navController.popBackStack()
-												}
-												navController.navigate(
-													AppDestination.MangaDetails(migrated.id, migrated.source.name),
+												navController.completeMigration(
+													oldMangaId = targetDest.mangaId,
+													migratedMangaId = migrated.id,
+													migratedSourceName = migrated.source.name,
 												)
 											},
 											onBack = { navController.popBackStack() },

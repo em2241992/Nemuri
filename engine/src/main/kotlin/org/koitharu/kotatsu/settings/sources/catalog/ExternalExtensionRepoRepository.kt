@@ -53,6 +53,11 @@ class ExternalExtensionRepoRepository @Inject constructor(
 		}
 
 	suspend fun validateStore(repoUrl: String, forceRefresh: Boolean = true): ValidatedExtensionStore {
+		if (isKotatsuParserRepoUrl(repoUrl)) {
+			throw IllegalArgumentException(
+				"kotatsu-parsers / kotatsu-parsers-redo is a Kotlin parser library, not a Mihon APK (index.min.json / index.pb) or LNReader plugin store.",
+			)
+		}
 		val normalizedUrl = normalizeExtensionStoreUrl(repoUrl)
 		require(normalizedUrl.startsWith("https://")) { "Store index URL must use HTTPS" }
 		val isLegacy = normalizedUrl.endsWith("/index.min.json", ignoreCase = true)

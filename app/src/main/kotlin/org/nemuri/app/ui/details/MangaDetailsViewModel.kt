@@ -20,10 +20,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
@@ -37,10 +39,13 @@ import org.koitharu.kotatsu.ai.domain.AiMode
 import org.koitharu.kotatsu.ai.domain.CharacterCodexAnswer
 import org.koitharu.kotatsu.ai.domain.CharacterCodexUseCase
 import org.koitharu.kotatsu.ai.domain.CodexContextSlice
+import org.koitharu.kotatsu.ai.domain.LocalLlmClient
+import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
 import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.RecapDepth
 import org.koitharu.kotatsu.ai.domain.StoryResonanceResult
 import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
+import org.koitharu.kotatsu.ai.domain.WhereWasIPrefetchMode
 import org.koitharu.kotatsu.ai.domain.WhereWasIRecapUseCase
 import org.koitharu.kotatsu.alternatives.domain.MigrateUseCase
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
@@ -66,7 +71,12 @@ import org.koitharu.kotatsu.core.prefs.ChaptersSortOrder
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
 import org.koitharu.kotatsu.core.prefs.QuickScrollButtonsMode
+import org.koitharu.kotatsu.core.prefs.ReaderMode
 import org.koitharu.kotatsu.core.prefs.TriStateOption
+import org.koitharu.kotatsu.reader.domain.DetectReaderModeUseCase
+import org.koitharu.kotatsu.reader.domain.PageLoader
+import org.koitharu.kotatsu.reader.domain.PageUpscaleEngine
+import org.nemuri.app.core.ai.WhereWasICacheStore
 import org.koitharu.kotatsu.core.ui.util.reverseAsync
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.details.data.MangaDetails
@@ -204,6 +214,8 @@ data class MangaDetailsUiState(
 	val titleStats: MangaTitleStats = MangaTitleStats(),
 	val aiRecap: MangaAiRecapEntity? = null,
 	val isGeneratingRecap: Boolean = false,
+	val isRecapReady: Boolean = false,
+	val isRecapCachedInstant: Boolean = false,
 	val isRecapCardEnabled: Boolean = true,
 	val isResonanceEnabled: Boolean = true,
 	val isCharacterCodexEnabled: Boolean = true,
@@ -270,9 +282,14 @@ class MangaDetailsViewModel @Inject constructor(
 	private val statsRepository: StatsRepository,
 	private val databaseProvider: Provider<MangaDatabase>,
 	private val recapUseCaseProvider: Provider<WhereWasIRecapUseCase>,
+	private val whereWasICacheStore: WhereWasICacheStore,
 	private val storyResonanceUseCaseProvider: Provider<StoryResonanceUseCase>,
 	private val characterCodexUseCaseProvider: Provider<CharacterCodexUseCase>,
 	private val aiRouterProvider: Provider<NemuriAiRouter>,
+	private val localLlmClient: LocalLlmClient,
+	private val pageUpscaleEngine: PageUpscaleEngine,
+	private val detectReaderModeUseCaseProvider: Provider<DetectReaderModeUseCase>,
+	private val pageLoaderProvider: Provider<PageLoader>,
 	private val syncProgressFromScrobblersProvider: Provider<SyncProgressFromScrobblersUseCase>,
 	private val scrobblersProvider: Provider<Set<@JvmSuppressWildcards Scrobbler>>,
 	private val coverVaultManager: CoverVaultManager,
@@ -301,12 +318,19 @@ class MangaDetailsViewModel @Inject constructor(
 	private val generatingRecapFlow = MutableStateFlow(false)
 	private val selectedRecapDepthFlow = MutableStateFlow<RecapDepth?>(null)
 	private val depthPreviewRecapFlow = MutableStateFlow<MangaAiRecapEntity?>(null)
+	private val storeCachedRecapFlow = MutableStateFlow<MangaAiRecapEntity?>(null)
+	private val recapCachedInstantFlow = MutableStateFlow(false)
+	private val activeHistoryChapterIdFlow = MutableStateFlow<Long?>(null)
 	private val activeAiEngineLabelFlow = MutableStateFlow(AiMode.fromKey(settings.aiMode).label)
 	private val hasReadyLocalModelFlow = MutableStateFlow(false)
 	private val translationStateFlow = MutableStateFlow(SynopsisTranslationState())
 	private val sessionIncognitoFlow = MutableStateFlow(false)
 	private val syncingTrackersFlow = MutableStateFlow(false)
 	private var recapJob: Job? = null
+	private var smartPrefetchJob: Job? = null
+	private var recapPrefetchObserverJob: Job? = null
+	private var prewarmJob: Job? = null
+	private val sessionPrefetchedRecapKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 	private var translateJob: Job? = null
 	private var aiLabelJob: Job? = null
 	private var autoSanitizedStaleRecapMangaId: Long = 0L
@@ -495,10 +519,15 @@ class MangaDetailsViewModel @Inject constructor(
 		loadJob?.cancel()
 		auxiliaryJob?.cancel()
 		recapJob?.cancel()
+		smartPrefetchJob?.cancel()
+		recapPrefetchObserverJob?.cancel()
 		translateJob?.cancel()
 		generatingRecapFlow.value = false
 		selectedRecapDepthFlow.value = null
 		depthPreviewRecapFlow.value = null
+		storeCachedRecapFlow.value = null
+		recapCachedInstantFlow.value = false
+		activeHistoryChapterIdFlow.value = null
 		autoSanitizedStaleRecapMangaId = 0L
 		translationStateFlow.value = SynopsisTranslationState()
 		sessionIncognitoFlow.value = false
@@ -905,8 +934,11 @@ class MangaDetailsViewModel @Inject constructor(
 					readCount = readCount,
 					depth = depth,
 				)
-				if (cachedForDepth != null) {
+				if (cachedForDepth != null && !forceRefresh) {
 					depthPreviewRecapFlow.value = cachedForDepth
+					storeCachedRecapFlow.value = cachedForDepth
+					recapCachedInstantFlow.value = true
+					return
 				}
 			}
 			generateRecap(
@@ -929,6 +961,27 @@ class MangaDetailsViewModel @Inject constructor(
 
 	fun openWhereWasIDialog() {
 		openCharacterCodex(quarantineLocked = true)
+		val state = uiState.value
+		val details = rawDetailsFlow.value
+		val historyChapterId = state.history?.chapterId
+		if (details != null && historyChapterId != null) {
+			val preferredDepth = selectedRecapDepthFlow.value ?: RecapDepth.fromKey(settings.aiRecapDepth)
+			val mangaId = details.toManga().id
+			val cached = whereWasICacheStore.get(
+				mangaId = mangaId,
+				lastReadChapterId = historyChapterId,
+				isDetailed = preferredDepth == RecapDepth.DETAILED,
+			) ?: whereWasICacheStore.findAnyForChapter(mangaId, historyChapterId)
+			if (cached != null &&
+				!isDeletedLocalEngineLabel(cached.displayEngineLabel(), hasReadyLocalModelFlow.value) &&
+				(cached.isAiGenerated || !aiRouterProvider.get().isAiEnabled())
+			) {
+				storeCachedRecapFlow.value = cached
+				depthPreviewRecapFlow.value = cached
+				recapCachedInstantFlow.value = true
+				return
+			}
+		}
 		if (uiState.value.aiRecap == null && !uiState.value.isGeneratingRecap) {
 			generateRecap(forceRefresh = false, depthOverride = uiState.value.recapDepth)
 		}
@@ -950,9 +1003,13 @@ class MangaDetailsViewModel @Inject constructor(
 			branchChapters
 		}
 		val requestedDepth = depthOverride ?: state.recapDepth
+		smartPrefetchJob?.cancel()
 		recapJob?.cancel()
 		recapJob = viewModelScope.launch(Dispatchers.IO) {
 			generatingRecapFlow.value = true
+			if (forceRefresh) {
+				recapCachedInstantFlow.value = false
+			}
 			runCatchingCancellable {
 				val router = aiRouterProvider.get()
 				router.sanitizeDeletedLocalModel()
@@ -973,6 +1030,8 @@ class MangaDetailsViewModel @Inject constructor(
 				)
 			}.onSuccess { generated ->
 				depthPreviewRecapFlow.value = generated
+				storeCachedRecapFlow.value = generated
+				recapCachedInstantFlow.value = !forceRefresh
 			}.onFailure { err ->
 				toastManager.show(err.localizedMessage ?: "Failed to build recap")
 			}
@@ -983,9 +1042,55 @@ class MangaDetailsViewModel @Inject constructor(
 	fun clearRecap() {
 		val id = boundMangaId
 		if (id == 0L) return
+		smartPrefetchJob?.cancel()
 		depthPreviewRecapFlow.value = null
+		storeCachedRecapFlow.value = null
+		recapCachedInstantFlow.value = false
 		viewModelScope.launch(Dispatchers.IO) {
 			recapUseCaseProvider.get().clearCache(id)
+		}
+	}
+
+	fun prepareForReaderLaunch(targetManga: Manga, chapterId: Long?) {
+		if (LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey) == LocalLlmRamResidency.UNLOAD_IN_READER) {
+			smartPrefetchJob?.cancel()
+			viewModelScope.launch(Dispatchers.IO) {
+				runCatching { localLlmClient.onReaderLaunch() }
+			}
+		}
+		prewarmChapterPageOne(targetManga, chapterId)
+	}
+
+	private fun prewarmChapterPageOne(targetManga: Manga, chapterId: Long?) {
+		if (!pageUpscaleEngine.isSupported || !settings.isNeuralUpscaleEnabled) return
+		if (targetManga.source.isNovelSource || targetManga.isEpub) return
+		val details = rawDetailsFlow.value ?: return
+		val state = uiState.value
+		val branchChapters = details.chapters[state.selectedBranch] ?: details.allChapters
+		val orderedAscending = if (branchChapters.size >= 2 && branchChapters.first().number > branchChapters.last().number) {
+			branchChapters.asReversed()
+		} else {
+			branchChapters
+		}
+		val targetChapter = chapterId?.let { id ->
+			details.allChapters.firstOrNull { it.id == id }
+		} ?: orderedAscending.firstOrNull() ?: return
+		prewarmJob?.cancel()
+		prewarmJob = viewModelScope.launch(Dispatchers.IO) {
+			runCatchingCancellable {
+				val firstPage = mangaRepositoryFactory.create(targetChapter.source)
+					.getPages(manga = targetManga, chapter = targetChapter)
+					.firstOrNull() ?: return@launch
+				val pageUri = pageLoaderProvider.get().loadPage(firstPage, force = false)
+				val isWebtoon = runCatchingCancellable {
+					detectReaderModeUseCaseProvider.get()(targetManga, null) == ReaderMode.WEBTOON
+				}.getOrDefault(settings.defaultReaderMode == ReaderMode.WEBTOON)
+				pageUpscaleEngine.prewarmPageAsync(
+					sourceUri = pageUri,
+					isWebtoon = isWebtoon,
+					pageIndex = 0,
+				)
+			}
 		}
 	}
 
@@ -1245,6 +1350,7 @@ class MangaDetailsViewModel @Inject constructor(
 					it == AppSettings.KEY_AI_MODE ||
 					it == AppSettings.KEY_AI_SHOW_RECAP_CARD ||
 					it == AppSettings.KEY_AI_RECAP_DEPTH ||
+					it == AppSettings.KEY_WHERE_WAS_I_PREFETCH_MODE ||
 					it == AppSettings.KEY_AI_LOCAL_MODEL_ID ||
 					it == AppSettings.KEY_AI_GEMINI_MODEL ||
 					it == AppSettings.KEY_AI_REMOTE_URL ||
@@ -1254,6 +1360,93 @@ class MangaDetailsViewModel @Inject constructor(
 					it == AppSettings.KEY_AI_CHARACTER_CODEX_ENABLED
 			}
 			.onStart { emit(null) }
+
+		recapPrefetchObserverJob = viewModelScope.launch(Dispatchers.IO) {
+			combine(
+				rawDetailsFlow.filter { it?.isLoaded == true },
+				userSnapshotFlow.map { it.history }.distinctUntilChanged(),
+				controlsFlow.map { it.branch }.distinctUntilChanged(),
+				aiPrefFlow,
+			) { details, history, branch, _ ->
+				Triple(details, history, branch)
+			}.collectLatest { (details, history, branch) ->
+				val d = details ?: return@collectLatest
+				val manga = d.toManga()
+				val chaptersMap = d.chapters
+				val resolvedBranch = when {
+					chaptersMap.isEmpty() -> null
+					branch != null && chaptersMap.containsKey(branch) -> branch
+					chaptersMap.size > 1 -> manga.getPreferredBranch(history).takeIf { chaptersMap.containsKey(it) }
+						?: chaptersMap.keys.firstOrNull()
+					else -> chaptersMap.keys.firstOrNull()
+				}
+				val branchChapters = (chaptersMap[resolvedBranch] ?: d.allChapters).distinctBy { it.id }
+				val orderedAscending = if (branchChapters.size >= 2 && branchChapters.first().number > branchChapters.last().number) {
+					branchChapters.asReversed()
+				} else {
+					branchChapters
+				}
+				val chapterId = history?.chapterId
+				activeHistoryChapterIdFlow.value = chapterId
+				if (chapterId == null || !settings.isAiShowRecapCard) {
+					storeCachedRecapFlow.value = null
+					recapCachedInstantFlow.value = false
+					return@collectLatest
+				}
+				val router = aiRouterProvider.get()
+				router.sanitizeDeletedLocalModel()
+				val hasLocal = router.hasReadyLocalModel()
+				hasReadyLocalModelFlow.value = hasLocal
+				val preferredDepth = RecapDepth.fromKey(settings.aiRecapDepth)
+				val cached = whereWasICacheStore.peek(manga.id, chapterId, preferredDepth == RecapDepth.DETAILED)
+					?: whereWasICacheStore.findAnyForChapter(manga.id, chapterId)
+				val validCached = cached?.takeIf { entry ->
+					!isDeletedLocalEngineLabel(entry.displayEngineLabel(), hasLocal) &&
+						(entry.isAiGenerated || !router.isAiEnabled())
+				}
+				if (validCached != null) {
+					storeCachedRecapFlow.value = validCached
+					recapCachedInstantFlow.value = true
+					return@collectLatest
+				}
+				storeCachedRecapFlow.value = null
+				recapCachedInstantFlow.value = false
+
+				val policy = WhereWasIPrefetchMode.fromKey(settings.whereWasIPrefetchModeKey)
+				val rawIndex = orderedAscending.indexOfFirst { it.id == chapterId }
+				val readChapters = if (rawIndex >= 0) rawIndex + 1 else 0
+				val unreadAfter = if (rawIndex >= 0) (orderedAscending.lastIndex - rawIndex).coerceAtLeast(0) else 0
+				val daysSinceLastRead = ((System.currentTimeMillis() - history.updatedAt.toEpochMilli()).coerceAtLeast(0L)) / 86_400_000L
+				val isSmartStale = readChapters >= 3 && (daysSinceLastRead >= 3L || unreadAfter > 0)
+				if (!isSmartStale || !router.isSmartPrefetchBackendEligible(policy)) {
+					return@collectLatest
+				}
+				val dedupeKey = "${manga.id}:$chapterId"
+				if (!sessionPrefetchedRecapKeys.add(dedupeKey)) {
+					return@collectLatest
+				}
+				smartPrefetchJob?.cancel()
+				smartPrefetchJob = viewModelScope.launch(Dispatchers.IO) {
+					runCatchingCancellable {
+						recapUseCaseProvider.get().generateRecap(
+							manga = manga,
+							orderedChapters = orderedAscending,
+							currentChapterId = chapterId,
+							descriptionText = d.description,
+							forceRefresh = false,
+							depthOverride = RecapDepth.BRIEF,
+							quarantineLocked = true,
+							focusQuery = "",
+						)
+					}.onSuccess { warmed ->
+						storeCachedRecapFlow.value = warmed
+						recapCachedInstantFlow.value = true
+					}.onFailure {
+						sessionPrefetchedRecapKeys.remove(dedupeKey)
+					}
+				}
+			}
+		}
 
 		val recapSourcesFlow = combine(
 			recapUseCaseProvider.get().observeCached(mangaId).catch { emit(null) },
@@ -1265,12 +1458,15 @@ class MangaDetailsViewModel @Inject constructor(
 			if (changedKey != null) {
 				refreshActiveAiEngineLabel()
 			}
+			val activeChapterId = activeHistoryChapterIdFlow.value
+			val matchingDbRecap = dbRecap?.takeIf { activeChapterId == null || it.lastChapterId == activeChapterId }
 			val effectiveDepth = selectedDepth
-				?: dbRecap?.parsedDepth()
+				?: matchingDbRecap?.parsedDepth()
 				?: RecapDepth.fromKey(settings.aiRecapDepth)
 			val effectiveRecap = when {
 				selectedDepth != null && previewRecap != null && previewRecap.parsedDepth() == selectedDepth -> previewRecap
-				else -> dbRecap
+				previewRecap != null && (activeChapterId == null || previewRecap.lastChapterId == activeChapterId) -> previewRecap
+				else -> matchingDbRecap
 			}
 			RecapMetaBundle(
 				recap = effectiveRecap,
@@ -1283,12 +1479,23 @@ class MangaDetailsViewModel @Inject constructor(
 			)
 		}
 
+		val storeRecapStateFlow = combine(storeCachedRecapFlow, recapCachedInstantFlow, activeHistoryChapterIdFlow) { stored, instant, chId ->
+			Triple(stored, instant, chId)
+		}
+
 		val recapBundleFlow = combine(
 			recapSourcesFlow,
 			activeAiEngineLabelFlow,
 			hasReadyLocalModelFlow,
-		) { bundle, activeEngineLabel, hasReadyLocal ->
-			val rawLabel = bundle.recap?.displayEngineLabel()
+			storeRecapStateFlow,
+		) { bundle, activeEngineLabel, hasReadyLocal, (storedRecap, isInstantStore, currentChId) ->
+			val resolvedRecap = bundle.recap ?: storedRecap?.takeIf {
+				currentChId == null || it.lastChapterId == currentChId
+			}
+			val effectiveDepth = selectedRecapDepthFlow.value
+				?: resolvedRecap?.parsedDepth()
+				?: bundle.recapDepth
+			val rawLabel = resolvedRecap?.displayEngineLabel()
 			val isGhostLocal = rawLabel != null && isDeletedLocalEngineLabel(rawLabel, hasReadyLocal)
 			val sanitizedBadge = if (rawLabel.isNullOrBlank() || isGhostLocal) {
 				activeEngineLabel
@@ -1296,17 +1503,24 @@ class MangaDetailsViewModel @Inject constructor(
 				rawLabel
 			}
 			if (isGhostLocal &&
-				bundle.recap != null &&
+				resolvedRecap != null &&
 				!bundle.isGenerating &&
 				autoSanitizedStaleRecapMangaId != mangaId &&
 				rawDetailsFlow.value != null
 			) {
 				autoSanitizedStaleRecapMangaId = mangaId
-				generateRecap(forceRefresh = true, depthOverride = bundle.recapDepth)
+				generateRecap(forceRefresh = true, depthOverride = effectiveDepth)
 			}
+			val isReady = resolvedRecap != null &&
+				!isGhostLocal &&
+				(currentChId == null || resolvedRecap.lastChapterId == currentChId)
 			bundle.copy(
+				recap = resolvedRecap,
+				isReady = isReady,
+				isCachedInstant = isReady && isInstantStore,
 				activeAiEngineLabel = activeEngineLabel,
 				recapEngineBadgeLabel = sanitizedBadge,
+				recapDepth = effectiveDepth,
 			)
 		}
 
@@ -1337,6 +1551,8 @@ class MangaDetailsViewModel @Inject constructor(
 			meta.copy(
 				aiRecap = recapBundle.recap,
 				isGeneratingRecap = recapBundle.isGenerating,
+				isRecapReady = recapBundle.isReady,
+				isRecapCachedInstant = recapBundle.isCachedInstant,
 				isRecapCardEnabled = recapBundle.isCardEnabled,
 				aiModeLabel = recapBundle.aiModeLabel,
 				activeAiEngineLabel = recapBundle.activeAiEngineLabel,
@@ -1564,6 +1780,8 @@ class MangaDetailsViewModel @Inject constructor(
 					titleStats = meta.titleStats,
 					aiRecap = meta.aiRecap,
 					isGeneratingRecap = meta.isGeneratingRecap,
+					isRecapReady = meta.isRecapReady,
+					isRecapCachedInstant = meta.isRecapCachedInstant,
 					isRecapCardEnabled = meta.isRecapCardEnabled,
 					isResonanceEnabled = settings.isResonanceEnabled,
 					isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
@@ -1746,6 +1964,8 @@ class MangaDetailsViewModel @Inject constructor(
 		val titleStats: MangaTitleStats = MangaTitleStats(),
 		val aiRecap: MangaAiRecapEntity? = null,
 		val isGeneratingRecap: Boolean = false,
+		val isRecapReady: Boolean = false,
+		val isRecapCachedInstant: Boolean = false,
 		val isRecapCardEnabled: Boolean = true,
 		val aiModeLabel: String = "Auto",
 		val activeAiEngineLabel: String = "Auto",
@@ -1767,6 +1987,8 @@ class MangaDetailsViewModel @Inject constructor(
 	private data class RecapMetaBundle(
 		val recap: MangaAiRecapEntity?,
 		val isGenerating: Boolean,
+		val isReady: Boolean = false,
+		val isCachedInstant: Boolean = false,
 		val isCardEnabled: Boolean,
 		val aiModeLabel: String,
 		val activeAiEngineLabel: String,

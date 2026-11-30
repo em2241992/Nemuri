@@ -30,8 +30,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -50,6 +53,7 @@ import org.koitharu.kotatsu.ai.domain.CharacterCodexUseCase
 import org.koitharu.kotatsu.ai.domain.CodexContextSlice
 import org.koitharu.kotatsu.ai.domain.FullPageOcrResult
 import org.koitharu.kotatsu.ai.domain.LocalLlmClient
+import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
 import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.NormalizedRectF
 import org.koitharu.kotatsu.ai.domain.PageOcrTranslationEngine
@@ -104,6 +108,7 @@ import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderShaderConfig
 import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
 import org.koitharu.kotatsu.reader.domain.UpscaleEffect
+import org.koitharu.kotatsu.reader.domain.UpscalePriority
 import org.koitharu.kotatsu.reader.ui.ReaderState
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
 import org.koitharu.kotatsu.stats.domain.StatsCollector
@@ -225,6 +230,7 @@ data class ReaderUiState(
 	val isGeneratingRecap: Boolean = false,
 	val isStatusHudEnabled: Boolean = true,
 	val isStatusHudPinned: Boolean = false,
+	val isTopInfoStripEnabled: Boolean = true,
 	val isOcrLensActive: Boolean = false,
 	val isFullPageTranslateVisible: Boolean = false,
 	val isTranslatingSpot: Boolean = false,
@@ -331,6 +337,7 @@ class ReaderViewModel @Inject constructor(
 				recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
 				isStatusHudEnabled = settings.isReaderStatusHudEnabled,
 				isStatusHudPinned = settings.isReaderStatusHudPinned,
+				isTopInfoStripEnabled = settings.isReaderTopInfoStripEnabled,
 				showPageNumbers = settings.isPagesNumbersEnabled,
 				isZoomButtonsEnabled = settings.isReaderZoomButtonsEnabled,
 				epubTheme = settings.epubTheme,
@@ -342,6 +349,9 @@ class ReaderViewModel @Inject constructor(
 		},
 	)
 	val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+
+	private val _pagerJumpCommand = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+	val pagerJumpCommand: SharedFlow<Int> = _pagerJumpCommand.asSharedFlow()
 
 	private var rawUnorderedDetails: MangaDetails? = null
 	private var currentBranchName: String? = null
@@ -371,11 +381,10 @@ class ReaderViewModel @Inject constructor(
 	private val prebufferedChapterIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
 	init {
-		// RAM/GPU Mutex Handoff: release any resident ~1.5 GB LiteRT-LM model immediately on Reader start.
-		if (settings.isAutoUnloadLlmOnReaderLaunch) {
-			viewModelScope.launch(Dispatchers.IO) {
-				runCatching { localLlmClient.unloadNow() }
-			}
+		// RAM/GPU Mutex Handoff & session warm guard based on configured RAM residency.
+		viewModelScope.launch(Dispatchers.IO) {
+			runCatching { localLlmClient.onReaderLaunch() }
+			runCatching { pageUpscaleEngine.onReaderOpened() }
 		}
 		viewModelScope.launch {
 			pageUpscaleEngine.activeDelegateLabel.collect { label ->
@@ -412,6 +421,7 @@ class ReaderViewModel @Inject constructor(
 					AppSettings.KEY_AI_OCR_LENS_ENABLED,
 					AppSettings.KEY_READER_SCREEN_ON,
 					AppSettings.KEY_READER_VOLUME_BUTTONS,
+					AppSettings.KEY_READER_TOP_INFO_STRIP,
 					AppSettings.KEY_PAGES_NUMBERS,
 					AppSettings.KEY_READER_ZOOM_BUTTONS -> syncGlobalReaderSettingsFromPrefs()
 
@@ -420,7 +430,10 @@ class ReaderViewModel @Inject constructor(
 					AppSettings.KEY_NEURAL_UPSCALE_PRELOAD,
 					AppSettings.KEY_NEURAL_UPSCALE_MODEL_ID,
 					AppSettings.KEY_NEURAL_MANGA_MODEL_ID,
-					AppSettings.KEY_NEURAL_WEBTOON_MODEL_ID -> refreshNeuralUiState(bumpRevision = true)
+					AppSettings.KEY_NEURAL_WEBTOON_MODEL_ID,
+					AppSettings.KEY_NPU_LOOKAHEAD_PAGES,
+					AppSettings.KEY_NPU_HIRES_POLICY,
+					AppSettings.KEY_NPU_RAM_RESIDENCY -> refreshNeuralUiState(bumpRevision = true)
 				}
 			}
 		}
@@ -639,6 +652,7 @@ class ReaderViewModel @Inject constructor(
 				recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
 				isStatusHudEnabled = settings.isReaderStatusHudEnabled,
 				isStatusHudPinned = settings.isReaderStatusHudPinned,
+				isTopInfoStripEnabled = settings.isReaderTopInfoStripEnabled,
 				showPageNumbers = settings.isPagesNumbersEnabled,
 				isZoomButtonsEnabled = settings.isReaderZoomButtonsEnabled,
 			)
@@ -859,9 +873,10 @@ class ReaderViewModel @Inject constructor(
 		}
 
 		// Cancel stale neural lookahead jobs behind or far ahead of the current page immediately.
+		val lookaheadWindow = settings.npuUpscaleLookaheadPages.coerceAtLeast(1)
 		pageUpscaleEngine.cancelStaleLookahead(
 			activeIndex = globalIndex,
-			keepRange = (globalIndex - 1)..(globalIndex + 2),
+			keepRange = (globalIndex - 1)..(globalIndex + lookaheadWindow),
 		)
 
 		spotOcrJob?.cancel()
@@ -951,8 +966,8 @@ class ReaderViewModel @Inject constructor(
 
 	fun jumpToMangaPage(globalIndex: Int) {
 		val clamped = globalIndex.coerceIn(0, (_uiState.value.pages.size - 1).coerceAtLeast(0))
-		_uiState.update { it.copy(pageJumpToken = it.pageJumpToken + 1, currentPageIndex = clamped) }
 		onMangaPageSelected(clamped)
+		_pagerJumpCommand.tryEmit(clamped)
 	}
 
 	fun onNovelScrollChanged(firstBlockIndex: Int) {
@@ -1192,6 +1207,7 @@ class ReaderViewModel @Inject constructor(
 							cropBounds = resolvedBounds,
 							isWebtoon = isWebtoon,
 							pageIndex = -1,
+							priority = UpscalePriority.LOOKAHEAD,
 						)
 					}
 				}
@@ -1202,20 +1218,22 @@ class ReaderViewModel @Inject constructor(
 	private fun scheduleNeuralPreloadAhead(pages: List<ReaderPage>, globalIndex: Int) {
 		neuralPreloadJob?.cancel()
 		val state = _uiState.value
+		val lookaheadCount = settings.npuUpscaleLookaheadPages
 		if (!pageUpscaleEngine.isSupported ||
 			!state.isNeuralUpscaleEnabled ||
 			!settings.isNeuralPreloadEnabled ||
+			lookaheadCount <= 0 ||
 			state.readerMode == ReaderMode.WEBTOON ||
 			upscaleModelManager.resolveActiveReadyModel() == null
 		) {
 			return
 		}
-		val nextPages = (1..2).mapNotNull { offset ->
+		val nextPages = (1..lookaheadCount).mapNotNull { offset ->
 			pages.getOrNull(globalIndex + offset)
 		}
 		if (nextPages.isEmpty()) return
 		neuralPreloadJob = viewModelScope.launch(Dispatchers.IO) {
-			for (offset in 1..2) {
+			for (offset in 1..lookaheadCount) {
 				val targetIdx = globalIndex + offset
 				val nextPage = pages.getOrNull(targetIdx) ?: continue
 				runCatchingCancellable {
@@ -1225,6 +1243,7 @@ class ReaderViewModel @Inject constructor(
 						cropBounds = resolvedBounds,
 						isWebtoon = false,
 						pageIndex = targetIdx,
+						priority = UpscalePriority.LOOKAHEAD,
 					)
 				}
 			}
@@ -1251,7 +1270,7 @@ class ReaderViewModel @Inject constructor(
 	fun releaseUpscalerOnClose() {
 		neuralPreloadJob?.cancel()
 		CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-			pageUpscaleEngine.releaseSession()
+			pageUpscaleEngine.onReaderClosed()
 		}
 	}
 
@@ -1262,12 +1281,12 @@ class ReaderViewModel @Inject constructor(
 		fullPageOcrJob?.cancel()
 		activeDetails?.id?.let { statsCollector.onPauseOrClose(it) }
 		val shouldFlushProgress = isProgressDirty
-		val shouldUnloadLlm = settings.isAutoUnloadLlmOnReaderLaunch
+		val shouldUnloadLlm = LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey) == LocalLlmRamResidency.UNLOAD_IN_READER
 		CoroutineScope(SupervisorJob() + Dispatchers.IO + NonCancellable).launch {
 			if (shouldFlushProgress) {
 				persistProgressNow()
 			}
-			pageUpscaleEngine.releaseSession()
+			pageUpscaleEngine.onReaderClosed()
 			if (shouldUnloadLlm) {
 				runCatching { localLlmClient.unloadNow() }
 			}
@@ -1613,6 +1632,11 @@ class ReaderViewModel @Inject constructor(
 		_uiState.update { it.copy(isStatusHudEnabled = enabled) }
 	}
 
+	fun setTopInfoStripEnabled(enabled: Boolean) {
+		settings.isReaderTopInfoStripEnabled = enabled
+		_uiState.update { it.copy(isTopInfoStripEnabled = enabled) }
+	}
+
 	fun toggleStatusHudPinned() {
 		val next = !_uiState.value.isStatusHudPinned
 		settings.isReaderStatusHudPinned = next
@@ -1853,7 +1877,13 @@ class ReaderViewModel @Inject constructor(
 				val pageIdx = _uiState.value.pages.indexOfFirst { it.id == page.id }.let {
 					if (it >= 0) it else page.index
 				}
-				val result = pageUpscaleEngine.upscalePageIfEnabled(uri, bounds, isWebtoon, pageIndex = pageIdx)
+				val result = pageUpscaleEngine.upscalePageIfEnabled(
+					sourceUri = uri,
+					cropBounds = bounds,
+					isWebtoon = isWebtoon,
+					pageIndex = pageIdx,
+					priority = UpscalePriority.VISIBLE_NOW,
+				)
 				_uiState.update { it.copy(neuralCacheBytes = pageUpscaleEngine.computeCacheSizeBytes()) }
 				result
 			}.onFailure { err ->
@@ -1994,6 +2024,7 @@ class ReaderViewModel @Inject constructor(
 				chapterLogicalCount = chLogicalCount,
 			)
 		}
+		_pagerJumpCommand.tryEmit(newGlobalIdx)
 	}
 
 	fun flushProgress() {
@@ -2285,6 +2316,7 @@ class ReaderViewModel @Inject constructor(
 							isChapterLoading = false,
 						)
 					}
+					_pagerJumpCommand.tryEmit(globalIndex)
 					snapshot.getOrNull(globalIndex)?.let { current ->
 						pageLoader.preload(snapshot, current) {
 							chaptersLoader.loadNextChapterPages(details, current.chapterId)

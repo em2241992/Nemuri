@@ -125,6 +125,9 @@ fun NemuriTopSearchHeader(
 	activeFilterCount: Int = 0,
 	onSearchSubmit: () -> Unit = {},
 	onSearchIconClick: () -> Unit = onSearchSubmit,
+	queryActionIcon: ImageVector? = null,
+	queryActionContentDescription: String? = null,
+	onQueryActionClick: (() -> Unit)? = null,
 	pillTrailingIcon: ImageVector? = null,
 	pillTrailingContentDescription: String? = null,
 	onPillTrailingClick: (() -> Unit)? = null,
@@ -232,6 +235,23 @@ fun NemuriTopSearchHeader(
 								imageVector = Icons.Default.Close,
 								contentDescription = "Clear search",
 								tint = NemuriTheme.colors.textMuted,
+								modifier = Modifier.size(18.dp),
+							)
+						}
+					}
+
+					if (searchField.fieldValue.text.isNotBlank() && queryActionIcon != null && onQueryActionClick != null) {
+						Box(
+							modifier = Modifier
+								.size(32.dp)
+								.clip(innerButtonShape)
+								.clickable(onClick = onQueryActionClick),
+							contentAlignment = Alignment.Center,
+						) {
+							Icon(
+								imageVector = queryActionIcon,
+								contentDescription = queryActionContentDescription,
+								tint = MaterialTheme.colorScheme.primary,
 								modifier = Modifier.size(18.dp),
 							)
 						}

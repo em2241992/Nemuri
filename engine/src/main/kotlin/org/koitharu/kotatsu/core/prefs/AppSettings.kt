@@ -1774,8 +1774,41 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_HAPTIC_FEEDBACK, value) }
 
 	var isAutoUnloadLlmOnReaderLaunch: Boolean
-		get() = prefs.getBoolean(KEY_AI_AUTO_UNLOAD_ON_READER, true)
-		set(value) = prefs.edit { putBoolean(KEY_AI_AUTO_UNLOAD_ON_READER, value) }
+		get() = localLlmRamResidencyKey == "UNLOAD_IN_READER"
+		set(value) = prefs.edit {
+			putBoolean(KEY_AI_AUTO_UNLOAD_ON_READER, value)
+			val mapped = if (value) "UNLOAD_IN_READER" else "TTL_5_MIN"
+			putString(KEY_LOCAL_LLM_RAM_RESIDENCY, mapped)
+		}
+
+	var isGeminiZeroThinkingEnabled: Boolean
+		get() = prefs.getBoolean(KEY_GEMINI_ZERO_THINKING, true)
+		set(value) = prefs.edit { putBoolean(KEY_GEMINI_ZERO_THINKING, value) }
+
+	var npuUpscaleLookaheadPages: Int
+		get() = prefs.getInt(KEY_NPU_LOOKAHEAD_PAGES, 2).coerceIn(0, 3)
+		set(value) = prefs.edit { putInt(KEY_NPU_LOOKAHEAD_PAGES, value.coerceIn(0, 3)) }
+
+	var npuHiResPolicyKey: String
+		get() = prefs.getString(KEY_NPU_HIRES_POLICY, "SKIP_1400PX")?.takeIf { it.isNotBlank() } ?: "SKIP_1400PX"
+		set(value) = prefs.edit { putString(KEY_NPU_HIRES_POLICY, value) }
+
+	var npuRamResidencyKey: String
+		get() = prefs.getString(KEY_NPU_RAM_RESIDENCY, "READER_OPEN")?.takeIf { it.isNotBlank() } ?: "READER_OPEN"
+		set(value) = prefs.edit { putString(KEY_NPU_RAM_RESIDENCY, value) }
+
+	var localLlmRamResidencyKey: String
+		get() = prefs.getString(KEY_LOCAL_LLM_RAM_RESIDENCY, null)?.takeIf { it.isNotBlank() }
+			?: if (prefs.getBoolean(KEY_AI_AUTO_UNLOAD_ON_READER, true)) "UNLOAD_IN_READER" else "PINNED"
+		set(value) = prefs.edit {
+			putString(KEY_LOCAL_LLM_RAM_RESIDENCY, value)
+			putBoolean(KEY_AI_AUTO_UNLOAD_ON_READER, value == "UNLOAD_IN_READER")
+		}
+
+	var whereWasIPrefetchModeKey: String
+		get() = prefs.getString(KEY_WHERE_WAS_I_PREFETCH_MODE, "SMART_STALE_LOCAL_ONLY")
+			?.takeIf { it.isNotBlank() } ?: "SMART_STALE_LOCAL_ONLY"
+		set(value) = prefs.edit { putString(KEY_WHERE_WAS_I_PREFETCH_MODE, value) }
 
 	var neuralMangaDefaultModelId: String
 		get() = prefs.getString(KEY_NEURAL_MANGA_MODEL_ID, "span_2x_manga")?.takeIf { it.isNotBlank() }
@@ -1806,6 +1839,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	var isReaderStatusHudPinned: Boolean
 		get() = prefs.getBoolean(KEY_READER_STATUS_HUD_PINNED, false)
 		set(value) = prefs.edit { putBoolean(KEY_READER_STATUS_HUD_PINNED, value) }
+
+	var isReaderTopInfoStripEnabled: Boolean
+		get() = prefs.getBoolean(KEY_READER_TOP_INFO_STRIP, true)
+		set(value) = prefs.edit { putBoolean(KEY_READER_TOP_INFO_STRIP, value) }
 
 	var isHiatusMonitorEnabled: Boolean
 		get() = prefs.getBoolean(KEY_HIATUS_MONITOR_ENABLED, true)
@@ -2212,11 +2249,18 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_READER_AMBIENT_GLOW = "reader_ambient_glow"
 		const val KEY_READER_STATUS_HUD_ENABLED = "reader_status_hud_enabled"
 		const val KEY_READER_STATUS_HUD_PINNED = "reader_status_hud_pinned"
+		const val KEY_READER_TOP_INFO_STRIP = "reader_top_info_strip"
 		const val KEY_HIATUS_MONITOR_ENABLED = "hiatus_monitor_enabled"
 		const val KEY_HIATUS_RETURNS_JSON = "hiatus_returns_json"
 		const val KEY_AI_RESONANCE_ENABLED = "ai_resonance_enabled"
 		const val KEY_AI_CHARACTER_CODEX_ENABLED = "ai_character_codex_enabled"
 		const val KEY_AI_OCR_LENS_ENABLED = "ai_ocr_lens_enabled"
+		const val KEY_GEMINI_ZERO_THINKING = "gemini_zero_thinking_enabled"
+		const val KEY_NPU_LOOKAHEAD_PAGES = "npu_upscale_lookahead_pages"
+		const val KEY_NPU_HIRES_POLICY = "npu_upscale_hires_policy"
+		const val KEY_NPU_RAM_RESIDENCY = "npu_upscale_ram_residency"
+		const val KEY_LOCAL_LLM_RAM_RESIDENCY = "local_llm_ram_residency"
+		const val KEY_WHERE_WAS_I_PREFETCH_MODE = "where_was_i_prefetch_mode"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")
 

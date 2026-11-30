@@ -68,6 +68,7 @@ class PageUpscaleEngine @Inject constructor(
 	private data class InFlightTask(
 		val pageIndex: Int,
 		val deferred: CompletableDeferred<Uri?>,
+		@Volatile var priority: UpscalePriority = UpscalePriority.LOOKAHEAD,
 		var job: Job? = null,
 	)
 
@@ -85,11 +86,54 @@ class PageUpscaleEngine @Inject constructor(
 		}
 	}
 
+	fun prewarmPageAsync(
+		sourceUri: Uri,
+		isWebtoon: Boolean = false,
+		pageIndex: Int = 0,
+	) {
+		if (!runner.isSupported || !settings.isNeuralUpscaleEnabled) return
+		engineScope.launch {
+			runCatching {
+				upscalePageIfEnabled(
+					sourceUri = sourceUri,
+					cropBounds = null,
+					isWebtoon = isWebtoon,
+					pageIndex = pageIndex,
+					priority = UpscalePriority.LOOKAHEAD,
+				)
+			}
+		}
+	}
+
+	suspend fun onReaderOpened() {
+		runner.onReaderOpened()
+	}
+
+	suspend fun onReaderClosed() {
+		inFlight.values.forEach { task ->
+			if (task.priority == UpscalePriority.LOOKAHEAD) {
+				task.job?.cancel()
+				task.deferred.complete(null)
+			}
+		}
+		val residency = NpuRamResidency.fromKey(settings.npuRamResidencyKey)
+		if (residency == NpuRamResidency.READER_OPEN) {
+			releaseSession()
+		} else {
+			runner.onReaderClosed(residency)
+		}
+	}
+
+	fun onTrimMemory(level: Int) {
+		runner.onTrimMemory(level)
+	}
+
 	suspend fun upscalePageIfEnabled(
 		sourceUri: Uri,
 		cropBounds: Rect?,
 		isWebtoon: Boolean,
 		pageIndex: Int = -1,
+		priority: UpscalePriority = UpscalePriority.VISIBLE_NOW,
 	): Pair<Uri, Rect?> = withContext(Dispatchers.IO) {
 		if (!runner.isSupported || !settings.isNeuralUpscaleEnabled) {
 			return@withContext sourceUri to cropBounds
@@ -103,36 +147,62 @@ class PageUpscaleEngine @Inject constructor(
 			return@withContext sourceUri to cropBounds
 		}
 
+		val hiResPolicy = NpuHiResPolicy.fromKey(settings.npuHiResPolicyKey)
+		val ramResidency = NpuRamResidency.fromKey(settings.npuRamResidencyKey)
+
 		// Header-only dimension check BEFORE allocating any Bitmap in memory.
-		// Ultra-tall Webtoon strips (> 4096px) are bypassed cleanly to real-time GPU shaders.
+		// Ultra-tall Webtoon strips (> 4096px) or high-res pages under SKIP_1400PX bypass decode cleanly.
 		val preBounds = readBoundsOnly(sourceUri)
 		if (preBounds != null && !isSafeDimensions(preBounds.width, preBounds.height, isWebtoon)) {
+			return@withContext sourceUri to cropBounds
+		}
+		if (hiResPolicy == NpuHiResPolicy.SKIP_1400PX && preBounds != null && preBounds.width >= HI_RES_SKIP_WIDTH_PX) {
 			return@withContext sourceUri to cropBounds
 		}
 
 		val (modelEntry, modelFile) = resolvedModel
 		val accel = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator)
-		val key = cacheKey("${sourceUri}|${modelEntry.id}|${modelFile.length()}")
+		val key = cacheKey("${sourceUri}|${modelEntry.id}|${modelFile.length()}|${hiResPolicy.key}")
 		val cachedFile = File(cacheDir, "$key.webp")
 
 		if (cachedFile.isFile && cachedFile.length() > MIN_VALID_CACHE_BYTES) {
 			cachedFile.setLastModified(System.currentTimeMillis())
-			return@withContext cachedFile.toUri() to scaleBoundsBy2(cropBounds)
+			val cachedUri = cachedFile.toUri()
+			return@withContext cachedUri to scaleCropBoundsForResult(cropBounds, preBounds, cachedUri, hiResPolicy)
 		}
 
-		inFlight[key]?.let { existingTask ->
-			val existingUri = runCatching { existingTask.deferred.await() }.getOrNull()
-			if (existingUri != null) {
-				return@withContext existingUri to scaleBoundsBy2(cropBounds)
+		if (priority == UpscalePriority.VISIBLE_NOW) {
+			inFlight.values.forEach { task ->
+				if (task.priority == UpscalePriority.LOOKAHEAD && task.pageIndex != pageIndex) {
+					task.job?.cancel()
+					task.deferred.complete(null)
+				}
 			}
 		}
 
-		val ownTask = InFlightTask(pageIndex = pageIndex, deferred = CompletableDeferred())
+		inFlight[key]?.let { existingTask ->
+			if (priority == UpscalePriority.VISIBLE_NOW) {
+				existingTask.priority = UpscalePriority.VISIBLE_NOW
+			}
+			val existingUri = runCatching { existingTask.deferred.await() }.getOrNull()
+			if (existingUri != null) {
+				return@withContext existingUri to scaleCropBoundsForResult(cropBounds, preBounds, existingUri, hiResPolicy)
+			}
+		}
+
+		val ownTask = InFlightTask(
+			pageIndex = pageIndex,
+			deferred = CompletableDeferred(),
+			priority = priority,
+		)
 		val raceWinner = inFlight.putIfAbsent(key, ownTask)
 		if (raceWinner != null) {
+			if (priority == UpscalePriority.VISIBLE_NOW) {
+				raceWinner.priority = UpscalePriority.VISIBLE_NOW
+			}
 			val existingUri = runCatching { raceWinner.deferred.await() }.getOrNull()
 			return@withContext if (existingUri != null) {
-				existingUri to scaleBoundsBy2(cropBounds)
+				existingUri to scaleCropBoundsForResult(cropBounds, preBounds, existingUri, hiResPolicy)
 			} else {
 				sourceUri to cropBounds
 			}
@@ -150,8 +220,27 @@ class PageUpscaleEngine @Inject constructor(
 					ownTask.deferred.complete(null)
 					return@launch
 				}
+				if (hiResPolicy == NpuHiResPolicy.SKIP_1400PX && decoded.width >= HI_RES_SKIP_WIDTH_PX) {
+					ownTask.deferred.complete(null)
+					return@launch
+				}
+				if (hiResPolicy == NpuHiResPolicy.CLAMP_1000PX_RECONSTRUCT && decoded.width > HI_RES_CLAMP_WIDTH_PX) {
+					val targetW = HI_RES_CLAMP_WIDTH_PX
+					val targetH = ((decoded.height.toLong() * targetW) / decoded.width).toInt().coerceAtLeast(1)
+					val clamped = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+					if (clamped !== decoded) {
+						decoded.recycle()
+						decoded = clamped
+					}
+				}
 
-				upscaled = runner.upscaleBitmap2x(decoded, modelFile, accel)
+				upscaled = runner.upscaleBitmap2x(
+					source = decoded,
+					modelFile = modelFile,
+					accelerator = accel,
+					priority = ownTask.priority,
+					ramResidency = ramResidency,
+				)
 				decoded.recycle()
 				decoded = null
 
@@ -190,7 +279,7 @@ class PageUpscaleEngine @Inject constructor(
 
 		val resultUri = runCatching { ownTask.deferred.await() }.getOrNull()
 		if (resultUri != null) {
-			resultUri to scaleBoundsBy2(cropBounds)
+			resultUri to scaleCropBoundsForResult(cropBounds, preBounds, resultUri, hiResPolicy)
 		} else {
 			sourceUri to cropBounds
 		}
@@ -297,6 +386,32 @@ class PageUpscaleEngine @Inject constructor(
 		}
 	}
 
+	private fun scaleCropBoundsForResult(
+		rect: Rect?,
+		sourceBounds: Size?,
+		resultUri: Uri,
+		policy: NpuHiResPolicy,
+	): Rect? {
+		if (rect == null) return null
+		if (policy == NpuHiResPolicy.CLAMP_1000PX_RECONSTRUCT &&
+			sourceBounds != null &&
+			sourceBounds.width > HI_RES_CLAMP_WIDTH_PX
+		) {
+			val outBounds = readBoundsOnly(resultUri)
+			if (outBounds != null && sourceBounds.height > 0) {
+				val sx = outBounds.width.toDouble() / sourceBounds.width.toDouble()
+				val sy = outBounds.height.toDouble() / sourceBounds.height.toDouble()
+				return Rect(
+					kotlin.math.round(rect.left * sx).toInt(),
+					kotlin.math.round(rect.top * sy).toInt(),
+					kotlin.math.round(rect.right * sx).toInt(),
+					kotlin.math.round(rect.bottom * sy).toInt(),
+				)
+			}
+		}
+		return scaleBoundsBy2(rect)
+	}
+
 	private fun scaleBoundsBy2(rect: Rect?): Rect? = rect?.let {
 		Rect(it.left * 2, it.top * 2, it.right * 2, it.bottom * 2)
 	}
@@ -312,6 +427,8 @@ class PageUpscaleEngine @Inject constructor(
 	}
 
 	companion object {
+		private const val HI_RES_SKIP_WIDTH_PX = 1400
+		private const val HI_RES_CLAMP_WIDTH_PX = 1000
 		private const val MIN_VALID_CACHE_BYTES = 1_024L
 		private const val MIN_FREE_RAM_BYTES = 500L * 1024L * 1024L
 		private const val WEBP_CACHE_QUALITY = 92

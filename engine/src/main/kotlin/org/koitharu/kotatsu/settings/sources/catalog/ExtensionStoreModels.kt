@@ -175,6 +175,14 @@ data class ExtensionStoreRegistryState(
 	).cleanupDisabledStores()
 }
 
+fun isKotatsuParserRepoUrl(rawUrl: String): Boolean {
+	val normalized = rawUrl.trim().lowercase()
+	if (normalized.isBlank()) return false
+	return normalized.contains("kotatsu-parsers") ||
+		normalized.contains("kotatsu-redo") ||
+		normalized.contains("parsers-redo")
+}
+
 fun normalizeExtensionStoreUrl(value: String): String {
 	val trimmed = value.trim().trimEnd('/')
 	val withIndex = when {

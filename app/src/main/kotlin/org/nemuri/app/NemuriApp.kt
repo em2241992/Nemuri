@@ -144,8 +144,12 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 
 	override fun onTrimMemory(level: Int) {
 		super.onTrimMemory(level)
-		if (!isCrashProcess() && ::localLlmClient.isInitialized) {
+		if (isCrashProcess()) return
+		if (::localLlmClient.isInitialized) {
 			runCatching { localLlmClient.get().onTrimMemory(level) }
+		}
+		if (::pageUpscaleEngine.isInitialized) {
+			runCatching { pageUpscaleEngine.get().onTrimMemory(level) }
 		}
 	}
 

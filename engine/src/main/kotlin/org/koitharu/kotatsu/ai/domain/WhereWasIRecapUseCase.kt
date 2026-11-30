@@ -16,6 +16,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.core.ai.AiPromptVault
+import org.nemuri.app.core.ai.WhereWasICacheStore
 import java.io.File
 import java.util.zip.ZipFile
 import javax.inject.Inject
@@ -28,6 +29,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 	private val aiRouter: NemuriAiRouter,
 	private val settings: AppSettings,
 	private val mangaRepositoryFactoryProvider: Provider<MangaRepository.Factory>,
+	private val cacheStore: WhereWasICacheStore,
 ) {
 
 	private val depthMemoryCache = java.util.concurrent.ConcurrentHashMap<String, MangaAiRecapEntity>()
@@ -47,11 +49,13 @@ class WhereWasIRecapUseCase @Inject constructor(
 	suspend fun clearCache(mangaId: Long) = withContext(Dispatchers.IO) {
 		val prefix = "$mangaId:"
 		depthMemoryCache.keys.removeAll { it.startsWith(prefix) }
+		cacheStore.invalidateManga(mangaId)
 		db.getMangaAiRecapDao().delete(mangaId)
 	}
 
 	suspend fun clearAllCaches() = withContext(Dispatchers.IO) {
 		depthMemoryCache.clear()
+		cacheStore.clearAll()
 		db.getMangaAiRecapDao().deleteAll()
 	}
 
@@ -61,12 +65,26 @@ class WhereWasIRecapUseCase @Inject constructor(
 		readCount: Int,
 		depth: RecapDepth,
 	): MangaAiRecapEntity? {
-		val cached = depthMemoryCache[cacheKey(mangaId, chapterId, readCount, depth)] ?: return null
-		if (isStaleDeletedLocalLabel(cached.engineUsed)) {
-			depthMemoryCache.remove(cacheKey(mangaId, chapterId, readCount, depth))
+		val key = cacheKey(mangaId, chapterId, readCount, depth)
+		val memCached = depthMemoryCache[key]
+		if (memCached != null) {
+			if (isStaleDeletedLocalLabel(memCached.engineUsed)) {
+				depthMemoryCache.remove(key)
+			} else {
+				return memCached
+			}
+		}
+		val diskCached = cacheStore.get(
+			mangaId = mangaId,
+			lastReadChapterId = chapterId,
+			isDetailed = depth == RecapDepth.DETAILED,
+		) ?: return null
+		if (isStaleDeletedLocalLabel(diskCached.engineUsed) || (!diskCached.isAiGenerated && aiRouter.isAiEnabled())) {
+			cacheStore.remove(mangaId, chapterId, depth == RecapDepth.DETAILED)
 			return null
 		}
-		return cached
+		depthMemoryCache[key] = diskCached
+		return diskCached
 	}
 
 	suspend fun generateRecap(
@@ -109,17 +127,32 @@ class WhereWasIRecapUseCase @Inject constructor(
 		aiRouter.sanitizeDeletedLocalModel()
 
 		val memKey = "${cacheKey(manga.id, targetChapterId, readCount, depth)}|$quarantineLocked|$cleanFocus"
+		val isDetailed = depth == RecapDepth.DETAILED
 		if (!forceRefresh) {
 			depthMemoryCache[memKey]?.let { memCached ->
 				if (!isStaleDeletedLocalLabel(memCached.engineUsed) &&
 					(memCached.isAiGenerated || !aiRouter.isAiEnabled())
 				) {
 					if (useDefaultPersistentCache) {
+						cacheStore.put(memCached, isDetailed)
 						dao.upsert(memCached)
 					}
 					return@withContext memCached
 				} else {
 					depthMemoryCache.remove(memKey)
+				}
+			}
+			if (useDefaultPersistentCache) {
+				cacheStore.get(manga.id, targetChapterId, isDetailed)?.let { storeCached ->
+					if (!isStaleDeletedLocalLabel(storeCached.engineUsed) &&
+						(storeCached.isAiGenerated || !aiRouter.isAiEnabled())
+					) {
+						depthMemoryCache[memKey] = storeCached
+						dao.upsert(storeCached)
+						return@withContext storeCached
+					} else {
+						cacheStore.remove(manga.id, targetChapterId, isDetailed)
+					}
 				}
 			}
 		}
@@ -134,6 +167,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 			(existing.isAiGenerated || !aiRouter.isAiEnabled())
 		) {
 			depthMemoryCache[memKey] = existing
+			cacheStore.put(existing, isDetailed)
 			return@withContext existing
 		}
 
@@ -252,6 +286,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 			)
 			depthMemoryCache[memKey] = entity
 			if (useDefaultPersistentCache) {
+				cacheStore.put(entity, isDetailed)
 				dao.upsert(entity)
 			}
 			return@withContext entity

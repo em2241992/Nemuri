@@ -71,8 +71,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.koitharu.kotatsu.ai.domain.AiMode
 import org.koitharu.kotatsu.ai.domain.LocalLlmAccelerator
+import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
 import org.koitharu.kotatsu.ai.domain.NanoAvailability
 import org.koitharu.kotatsu.ai.domain.RecapDepth
+import org.koitharu.kotatsu.ai.domain.WhereWasIPrefetchMode
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
 import org.nemuri.app.ui.settings.SettingsGroupCard
 import org.nemuri.app.ui.settings.SettingsRowDivider
@@ -387,7 +389,7 @@ fun AiSettingsScreen(
 									color = if (state.isLocalRuntimeSupported) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textMuted,
 								)
 								Text(
-									text = "LiteRT (.litertlm/.task) & GGUF weights stay out of APK (${state.localTotalDiskMb} MB on disk) • 60s idle RAM unload.",
+									text = "LiteRT (.litertlm/.task) & GGUF weights stay out of APK (${state.localTotalDiskMb} MB on disk) • ${state.localLlmRamResidency.shortLabel}.",
 									style = MaterialTheme.typography.bodySmall,
 									color = NemuriTheme.colors.textMuted,
 								)
@@ -450,6 +452,37 @@ fun AiSettingsScreen(
 									},
 								)
 							}
+							Text("Local Text LLM RAM Residency", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.textSecondary)
+							Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+								LocalLlmRamResidency.entries.forEach { residency ->
+									val selected = state.localLlmRamResidency == residency
+									Surface(
+										color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+										shape = NemuriTheme.shapes.chipShape,
+										border = BorderStroke(1.dp, if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
+										modifier = Modifier
+											.weight(1f)
+											.clip(NemuriTheme.shapes.chipShape)
+											.clickable { viewModel.setLocalLlmRamResidency(residency) },
+									) {
+										Text(
+											text = residency.shortLabel,
+											style = MaterialTheme.typography.labelSmall,
+											color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+											textAlign = TextAlign.Center,
+											maxLines = 2,
+											modifier = Modifier
+												.fillMaxWidth()
+												.padding(vertical = 8.dp, horizontal = 4.dp),
+										)
+									}
+								}
+							}
+							Text(
+								text = state.localLlmRamResidency.description,
+								style = MaterialTheme.typography.bodySmall,
+								color = NemuriTheme.colors.textMuted,
+							)
 
 							val dl = state.localDownloadState
 							OutlinedButton(
@@ -865,6 +898,13 @@ fun AiSettingsScreen(
 							}
 						}
 					}
+					SettingsRowDivider()
+					SettingsToggleRow(
+						title = "Flash Zero-Thinking Fast Mode",
+						subtitle = "Injects thinkingBudget = 0 on Gemini Flash / Flash-Lite for lower Text & Vision latency",
+						checked = state.geminiZeroThinkingEnabled,
+						onCheckedChange = viewModel::setGeminiZeroThinkingEnabled,
+					)
 				}
 			}
 
@@ -970,6 +1010,59 @@ fun AiSettingsScreen(
 										}
 										Text(
 											text = depth.shortLabel,
+											style = MaterialTheme.typography.labelLarge,
+											color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+										)
+									}
+								}
+							}
+						}
+					}
+					SettingsRowDivider()
+					Column(
+						modifier = Modifier.padding(14.dp),
+						verticalArrangement = Arrangement.spacedBy(8.dp),
+					) {
+						Text(
+							text = "Smart Stale Auto-Prefetch",
+							style = MaterialTheme.typography.titleSmall,
+							color = NemuriTheme.colors.textPrimary,
+						)
+						Text(
+							text = state.whereWasIPrefetchMode.description,
+							style = MaterialTheme.typography.bodySmall,
+							color = NemuriTheme.colors.textMuted,
+						)
+						Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+							WhereWasIPrefetchMode.entries.forEach { policy ->
+								val selected = state.whereWasIPrefetchMode == policy
+								Surface(
+									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+									shape = NemuriTheme.shapes.chipShape,
+									border = BorderStroke(
+										1.dp,
+										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+									),
+									modifier = Modifier
+										.fillMaxWidth()
+										.clip(NemuriTheme.shapes.chipShape)
+										.clickable { viewModel.setWhereWasIPrefetchMode(policy) },
+								) {
+									Row(
+										modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+										verticalAlignment = Alignment.CenterVertically,
+										horizontalArrangement = Arrangement.spacedBy(6.dp),
+									) {
+										if (selected) {
+											Icon(
+												imageVector = Icons.Default.Check,
+												contentDescription = null,
+												tint = NemuriTheme.colors.cyan,
+												modifier = Modifier.size(14.dp),
+											)
+										}
+										Text(
+											text = policy.shortLabel,
 											style = MaterialTheme.typography.labelLarge,
 											color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
 										)

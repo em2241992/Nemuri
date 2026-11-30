@@ -64,6 +64,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -244,20 +245,28 @@ fun ExploreScreen(
 				}
 			} else if (uiState.sources.isEmpty()) {
 				item(span = { GridItemSpan(maxLineSpan) }) {
+					val hasHiddenLanguages = uiState.languages.any { !it.isEnabled }
+					val isHiddenOnlyByLang = uiState.allEnabledCount == 0 && hasHiddenLanguages
 					val isKindEmpty = uiState.allEnabledCount > 0 && uiState.sourceQuery.isBlank()
 					val emptyTitle = when {
+						isHiddenOnlyByLang -> "All sources hidden by language filter"
 						uiState.allEnabledCount == 0 -> "No extensions installed yet"
 						isKindEmpty && uiState.selectedKind == ExploreCatalogKind.NOVELS -> "No novel plugins installed"
 						isKindEmpty -> "No manga extensions enabled"
 						else -> "No matching sources"
 					}
+					val hiddenSourceCount = uiState.languages.sumOf { it.sourceCount }
 					val emptySubtitle = when {
+						isHiddenOnlyByLang ->
+							"$hiddenSourceCount installed source(s) are currently excluded by your language filter."
 						uiState.allEnabledCount == 0 ->
 							"Open Manage to install Mihon manga APKs or LNReader light novel plugins."
 						isKindEmpty && uiState.selectedKind == ExploreCatalogKind.NOVELS ->
 							"Tap Manage to add LNReader JavaScript novel plugins."
 						isKindEmpty ->
 							"Tap Manage to install Mihon manga extensions or unhide disabled sources."
+						hasHiddenLanguages ->
+							"Clear your search or re-enable hidden source languages to view your sources."
 						else ->
 							"Clear your search or language filter to view your enabled sources."
 					}
@@ -269,8 +278,16 @@ fun ExploreScreen(
 						},
 						title = emptyTitle,
 						subtitle = emptySubtitle,
-						actionLabel = if (uiState.allEnabledCount == 0 || isKindEmpty) "Manage Extensions" else null,
-						onAction = if (uiState.allEnabledCount == 0 || isKindEmpty) onOpenExtensions else null,
+						actionLabel = when {
+							hasHiddenLanguages && (uiState.sourceQuery.isBlank() || isHiddenOnlyByLang) -> "Show All Languages"
+							uiState.allEnabledCount == 0 || isKindEmpty -> "Manage Extensions"
+							else -> null
+						},
+						onAction = when {
+							hasHiddenLanguages && (uiState.sourceQuery.isBlank() || isHiddenOnlyByLang) -> viewModel::resetLanguageFilters
+							uiState.allEnabledCount == 0 || isKindEmpty -> onOpenExtensions
+							else -> null
+						},
 					)
 				}
 			} else {
@@ -499,11 +516,25 @@ fun ExploreScreen(
 				if (uiState.languages.isNotEmpty()) {
 					item {
 						Spacer(modifier = Modifier.height(6.dp))
-						Text(
-							text = "SOURCE LANGUAGES",
-							style = MaterialTheme.typography.labelSmall,
-							color = NemuriTheme.colors.cyan,
-						)
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.SpaceBetween,
+							verticalAlignment = Alignment.CenterVertically,
+						) {
+							Text(
+								text = "SOURCE LANGUAGES",
+								style = MaterialTheme.typography.labelSmall,
+								color = NemuriTheme.colors.cyan,
+							)
+							if (uiState.languages.any { !it.isEnabled }) {
+								TextButton(
+									onClick = viewModel::resetLanguageFilters,
+									contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+								) {
+									Text("Show all", color = MaterialTheme.colorScheme.primary)
+								}
+							}
+						}
 					}
 					items(uiState.languages, key = { it.code }) { lang ->
 						Surface(

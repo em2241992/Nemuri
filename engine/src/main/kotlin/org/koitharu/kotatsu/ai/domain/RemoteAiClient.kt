@@ -80,62 +80,39 @@ class RemoteAiClient @Inject constructor(
 		systemPrompt: String,
 		userPrompt: String,
 		maxTokens: Int = 320,
-	): Result<String> = withContext(Dispatchers.IO) {
-		val apiKey = secretStore.getGeminiApiKey()
-		if (apiKey.isBlank()) {
-			return@withContext Result.failure(IllegalStateException("Gemini API key is not configured"))
-		}
-		val model = settings.aiGeminiModel.trim().ifEmpty { "gemini-2.5-flash" }
-		val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
-		val payload = JSONObject().apply {
-			put(
-				"systemInstruction",
-				JSONObject().put(
-					"parts",
-					JSONArray().put(JSONObject().put("text", systemPrompt)),
-				),
-			)
-			put(
-				"contents",
-				JSONArray().put(
-					JSONObject()
-						.put("role", "user")
-						.put("parts", JSONArray().put(JSONObject().put("text", userPrompt))),
-				),
-			)
-			put(
-				"generationConfig",
-				JSONObject()
-					.put("temperature", 0.3)
-					.put("maxOutputTokens", maxTokens),
-			)
-		}
-		val req = Request.Builder()
-			.url(endpoint)
-			.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-			.header("Accept", "application/json")
-			.header("x-goog-api-key", apiKey)
-			.build()
-		executeJsonPost(req) { body ->
-			val root = JSONObject(body)
-			val candidates = root.optJSONArray("candidates") ?: return@executeJsonPost null
-			if (candidates.length() == 0) return@executeJsonPost null
-			val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-				?: return@executeJsonPost null
-			buildString {
-				for (i in 0 until parts.length()) {
-					val partText = parts.optJSONObject(i)?.optString("text")
-					if (!partText.isNullOrEmpty()) append(partText)
-				}
-			}.trim().takeIf { it.isNotEmpty() }
-		}
-	}
+	): Result<String> = executeGeminiGenerate(
+		systemPrompt = systemPrompt,
+		userParts = JSONArray().put(JSONObject().put("text", userPrompt)),
+		temperature = 0.3,
+		maxTokens = maxTokens,
+	)
 
 	suspend fun generateGeminiVisionRest(
 		systemPrompt: String,
 		userPrompt: String,
 		jpegBase64: String,
 		maxTokens: Int = 420,
+	): Result<String> = executeGeminiGenerate(
+		systemPrompt = systemPrompt,
+		userParts = JSONArray()
+			.put(JSONObject().put("text", userPrompt))
+			.put(
+				JSONObject().put(
+					"inlineData",
+					JSONObject()
+						.put("mimeType", "image/jpeg")
+						.put("data", jpegBase64),
+				),
+			),
+		temperature = 0.2,
+		maxTokens = maxTokens,
+	)
+
+	private suspend fun executeGeminiGenerate(
+		systemPrompt: String,
+		userParts: JSONArray,
+		temperature: Double,
+		maxTokens: Int,
 	): Result<String> = withContext(Dispatchers.IO) {
 		val apiKey = secretStore.getGeminiApiKey()
 		if (apiKey.isBlank()) {
@@ -143,57 +120,66 @@ class RemoteAiClient @Inject constructor(
 		}
 		val model = settings.aiGeminiModel.trim().ifEmpty { "gemini-2.5-flash" }
 		val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
-		val payload = JSONObject().apply {
-			put(
-				"systemInstruction",
-				JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
-			)
-			put(
-				"contents",
-				JSONArray().put(
-					JSONObject()
-						.put("role", "user")
-						.put(
-							"parts",
-							JSONArray()
-								.put(JSONObject().put("text", userPrompt))
-								.put(
-									JSONObject().put(
-										"inlineData",
-										JSONObject()
-											.put("mimeType", "image/jpeg")
-											.put("data", jpegBase64),
-									),
-								),
-						),
-				),
-			)
-			put(
-				"generationConfig",
-				JSONObject()
-					.put("temperature", 0.2)
-					.put("maxOutputTokens", maxTokens),
-			)
+		val injectZeroThinking = settings.isGeminiZeroThinkingEnabled && model.contains("flash", ignoreCase = true)
+
+		fun buildRequest(includeZeroThinking: Boolean): Request {
+			val genConfig = JSONObject()
+				.put("temperature", temperature)
+				.put("maxOutputTokens", maxTokens)
+			if (includeZeroThinking) {
+				genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+			}
+			val payload = JSONObject().apply {
+				put(
+					"systemInstruction",
+					JSONObject().put(
+						"parts",
+						JSONArray().put(JSONObject().put("text", systemPrompt)),
+					),
+				)
+				put(
+					"contents",
+					JSONArray().put(
+						JSONObject()
+							.put("role", "user")
+							.put("parts", userParts),
+					),
+				)
+				put("generationConfig", genConfig)
+			}
+			return Request.Builder()
+				.url(endpoint)
+				.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+				.header("Accept", "application/json")
+				.header("x-goog-api-key", apiKey)
+				.build()
 		}
-		val req = Request.Builder()
-			.url(endpoint)
-			.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-			.header("Accept", "application/json")
-			.header("x-goog-api-key", apiKey)
-			.build()
-		executeJsonPost(req) { body ->
+
+		fun parseResponse(body: String): String? {
 			val root = JSONObject(body)
-			val candidates = root.optJSONArray("candidates") ?: return@executeJsonPost null
-			if (candidates.length() == 0) return@executeJsonPost null
+			val candidates = root.optJSONArray("candidates") ?: return null
+			if (candidates.length() == 0) return null
 			val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-				?: return@executeJsonPost null
-			buildString {
+				?: return null
+			return buildString {
 				for (i in 0 until parts.length()) {
 					val partText = parts.optJSONObject(i)?.optString("text")
 					if (!partText.isNullOrEmpty()) append(partText)
 				}
 			}.trim().takeIf { it.isNotEmpty() }
 		}
+
+		val firstAttempt = executeJsonPost(buildRequest(injectZeroThinking), ::parseResponse)
+		if (injectZeroThinking && firstAttempt.isFailure) {
+			val msg = firstAttempt.exceptionOrNull()?.message.orEmpty()
+			val isThinkingConfigError = msg.startsWith("HTTP 400") &&
+				(msg.contains("thinkingConfig", ignoreCase = true) ||
+					msg.contains("thinkingBudget", ignoreCase = true))
+			if (isThinkingConfigError) {
+				return@withContext executeJsonPost(buildRequest(includeZeroThinking = false), ::parseResponse)
+			}
+		}
+		firstAttempt
 	}
 
 	suspend fun generateOpenAiVision(

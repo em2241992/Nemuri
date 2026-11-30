@@ -111,3 +111,65 @@ data class AiConnectionTestResult(
 	val message: String,
 	val latencyMs: Long,
 )
+
+enum class LocalLlmRamResidency(
+	val key: String,
+	val shortLabel: String,
+	val description: String,
+) {
+	UNLOAD_IN_READER(
+		key = "UNLOAD_IN_READER",
+		shortLabel = "Unload in Reader",
+		description = "Unloads weights when opening Reader to keep max RAM free (Default)",
+	),
+	TTL_5_MIN(
+		key = "TTL_5_MIN",
+		shortLabel = "5-Min Idle TTL",
+		description = "Keeps Local LLM warm in RAM for 5 minutes after last recap or prompt",
+	),
+	PINNED(
+		key = "PINNED",
+		shortLabel = "Keep Pinned",
+		description = "Keeps Local LLM warm in RAM until Android reports low memory",
+	),
+	;
+
+	companion object {
+		fun fromKey(key: String?): LocalLlmRamResidency = when (key?.uppercase()) {
+			"TTL_5_MIN" -> TTL_5_MIN
+			"PINNED" -> PINNED
+			else -> UNLOAD_IN_READER
+		}
+	}
+}
+
+enum class WhereWasIPrefetchMode(
+	val key: String,
+	val shortLabel: String,
+	val description: String,
+) {
+	ON_TAP_ONLY(
+		key = "ON_TAP_ONLY",
+		shortLabel = "Off: On-Tap Only",
+		description = "Opens cached recaps instantly and generates uncached recaps only when tapped",
+	),
+	SMART_STALE_LOCAL_ONLY(
+		key = "SMART_STALE_LOCAL_ONLY",
+		shortLabel = "Smart Stale: Local & Nano Only",
+		description = "Quietly warms Brief recaps on Local/Nano when 3+ chapters read and stale (3+ days) or behind",
+	),
+	SMART_STALE_ALL(
+		key = "SMART_STALE_ALL",
+		shortLabel = "Smart Stale: Local + Cloud Flash-Lite",
+		description = "Quietly warms Brief recaps on Local/Nano or low-latency Cloud Flash backends",
+	),
+	;
+
+	companion object {
+		fun fromKey(key: String?): WhereWasIPrefetchMode = when (key?.uppercase()) {
+			"ON_TAP_ONLY" -> ON_TAP_ONLY
+			"SMART_STALE_ALL" -> SMART_STALE_ALL
+			else -> SMART_STALE_LOCAL_ONLY
+		}
+	}
+}

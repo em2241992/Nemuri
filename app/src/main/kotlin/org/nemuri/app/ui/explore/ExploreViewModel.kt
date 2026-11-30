@@ -320,6 +320,12 @@ class ExploreViewModel @Inject constructor(
 		languageRefreshTrigger.value++
 	}
 
+	fun resetLanguageFilters() {
+		sourcesRepository.setHiddenLanguages(emptySet())
+		languageRefreshTrigger.value++
+		toastManager.show("All source languages enabled")
+	}
+
 	fun getLanguageVariants(tile: ExploreSourceTile): List<SourceLanguageVariant> =
 		sourcesRepository.getSourceLanguageVariants(tile.sourceInfo.mangaSource)
 

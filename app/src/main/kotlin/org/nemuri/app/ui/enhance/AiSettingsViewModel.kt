@@ -20,10 +20,12 @@ import org.koitharu.kotatsu.ai.domain.AiConnectionTestResult
 import org.koitharu.kotatsu.ai.domain.AiMode
 import org.koitharu.kotatsu.ai.domain.LocalLlmAccelerator
 import org.koitharu.kotatsu.ai.domain.LocalLlmClient
+import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
 import org.koitharu.kotatsu.ai.domain.LocalModelDownloadState
 import org.koitharu.kotatsu.ai.domain.NanoAvailability
 import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.RecapDepth
+import org.koitharu.kotatsu.ai.domain.WhereWasIPrefetchMode
 import org.koitharu.kotatsu.ai.domain.WhereWasIRecapUseCase
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.nemuri.app.ui.components.NemuriToastManager
@@ -53,6 +55,7 @@ data class AiSettingsUiState(
 	val nanoDownloadedMb: Long = 0L,
 	val isLocalRuntimeSupported: Boolean = false,
 	val localAccelerator: LocalLlmAccelerator = LocalLlmAccelerator.AUTO,
+	val localLlmRamResidency: LocalLlmRamResidency = LocalLlmRamResidency.UNLOAD_IN_READER,
 	val localDelegateStatus: String = "",
 	val selectedLocalModelId: String = "",
 	val localCatalog: List<LocalModelUiItem> = emptyList(),
@@ -64,10 +67,12 @@ data class AiSettingsUiState(
 	val hasOpenAiKey: Boolean = false,
 	val geminiModel: String = "gemini-2.5-flash",
 	val hasGeminiKey: Boolean = false,
+	val geminiZeroThinkingEnabled: Boolean = true,
 	val hasHuggingFaceToken: Boolean = false,
 	val showRecapCard: Boolean = true,
 	val includeNovelExcerpt: Boolean = true,
 	val recapDepth: RecapDepth = RecapDepth.DETAILED,
+	val whereWasIPrefetchMode: WhereWasIPrefetchMode = WhereWasIPrefetchMode.SMART_STALE_LOCAL_ONLY,
 	val isTestingConnection: Boolean = false,
 	val testResult: AiConnectionTestResult? = null,
 )
@@ -143,6 +148,7 @@ class AiSettingsViewModel @Inject constructor(
 			nanoDownloadedMb = dyn.nanoDownloadedMb,
 			isLocalRuntimeSupported = localClient.isRuntimeSupported,
 			localAccelerator = currentAccel,
+			localLlmRamResidency = LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey),
 			localDelegateStatus = localClient.computeDelegateStatusLabel(currentAccel),
 			selectedLocalModelId = selectedLocalId,
 			localCatalog = catalogItems,
@@ -154,10 +160,12 @@ class AiSettingsViewModel @Inject constructor(
 			hasOpenAiKey = dyn.hasOpenAiKey,
 			geminiModel = settings.aiGeminiModel,
 			hasGeminiKey = dyn.hasGeminiKey,
+			geminiZeroThinkingEnabled = settings.isGeminiZeroThinkingEnabled,
 			hasHuggingFaceToken = dyn.hasHuggingFaceToken,
 			showRecapCard = settings.isAiShowRecapCard,
 			includeNovelExcerpt = settings.isAiIncludeNovelExcerpt,
 			recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
+			whereWasIPrefetchMode = WhereWasIPrefetchMode.fromKey(settings.whereWasIPrefetchModeKey),
 			isTestingConnection = dyn.isTestingConnection,
 			testResult = dyn.testResult,
 		)
@@ -337,6 +345,19 @@ class AiSettingsViewModel @Inject constructor(
 
 	fun setRecapDepth(depth: RecapDepth) {
 		settings.aiRecapDepth = depth.key
+	}
+
+	fun setLocalLlmRamResidency(residency: LocalLlmRamResidency) {
+		settings.localLlmRamResidencyKey = residency.key
+	}
+
+	fun setGeminiZeroThinkingEnabled(enabled: Boolean) {
+		settings.isGeminiZeroThinkingEnabled = enabled
+		dynamicState.update { it.copy(testResult = null) }
+	}
+
+	fun setWhereWasIPrefetchMode(mode: WhereWasIPrefetchMode) {
+		settings.whereWasIPrefetchModeKey = mode.key
 	}
 
 	fun testActiveBackend() {

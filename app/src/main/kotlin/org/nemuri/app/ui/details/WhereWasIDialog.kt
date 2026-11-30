@@ -77,6 +77,7 @@ fun WhereWasIDialog(
 	codexContext: CodexContextSlice?,
 	codexAnswer: CharacterCodexAnswer?,
 	isCodexLoading: Boolean,
+	isCachedInstant: Boolean = false,
 	onSelectDepthAndGenerate: (depth: RecapDepth, quarantineLocked: Boolean, focusQuery: String, forceRefresh: Boolean) -> Unit,
 	onLoadCodexContext: (quarantineLocked: Boolean) -> Unit,
 	onAskCodex: (query: String, quarantineLocked: Boolean) -> Unit,
@@ -483,6 +484,7 @@ fun WhereWasIDialog(
 					val activeRecap = recap
 					if (activeRecap != null) {
 						Row(
+							modifier = Modifier.fillMaxWidth(),
 							verticalAlignment = Alignment.CenterVertically,
 							horizontalArrangement = Arrangement.spacedBy(6.dp),
 						) {
@@ -497,7 +499,52 @@ fun WhereWasIDialog(
 								style = MaterialTheme.typography.labelSmall,
 								fontWeight = FontWeight.SemiBold,
 								color = MaterialTheme.colorScheme.primary,
+								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
+								modifier = Modifier.weight(1f, fill = false),
 							)
+							if (isCachedInstant) {
+								Surface(
+									color = NemuriTheme.colors.tealContainer,
+									shape = pillShape,
+									border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f)),
+								) {
+									Text(
+										text = "⚡ Instant Cached",
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.cyan,
+										modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+									)
+								}
+							}
+							Spacer(Modifier.weight(1f))
+							if (!isGeneratingRecap) {
+								val refreshDepth = if (mode == WhereWasIMode.DETAILED) RecapDepth.DETAILED else RecapDepth.BRIEF
+								Surface(
+									color = NemuriTheme.colors.surfaceElevated,
+									shape = pillShape,
+									border = BorderStroke(1.dp, NemuriTheme.colors.border),
+									modifier = Modifier
+										.clip(pillShape)
+										.clickable {
+											onSelectDepthAndGenerate(
+												refreshDepth,
+												quarantineLocked,
+												focusOrEntityQuery.trim(),
+												true,
+											)
+										},
+								) {
+									Text(
+										text = "🔄 Regenerate",
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.textSecondary,
+										modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+									)
+								}
+							}
 						}
 						Text(
 							text = activeRecap.summaryText,

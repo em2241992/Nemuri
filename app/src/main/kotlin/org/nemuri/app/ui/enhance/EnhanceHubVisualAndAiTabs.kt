@@ -68,9 +68,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.koitharu.kotatsu.ai.domain.AiMode
 import org.koitharu.kotatsu.ai.domain.LocalLlmAccelerator
+import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
 import org.koitharu.kotatsu.ai.domain.NanoAvailability
 import org.koitharu.kotatsu.ai.domain.RecapDepth
+import org.koitharu.kotatsu.ai.domain.WhereWasIPrefetchMode
 import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
+import org.koitharu.kotatsu.reader.domain.NpuHiResPolicy
+import org.koitharu.kotatsu.reader.domain.NpuRamResidency
 import org.koitharu.kotatsu.reader.domain.ReaderShaderConfig
 import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
 import org.koitharu.kotatsu.reader.domain.UpscaleEffect
@@ -241,6 +245,13 @@ internal fun LazyListScope.shadersAndPageTabContent(
 	item {
 		SettingsGroupCard("Page Stitching & Wide Spreads") {
 			SettingsToggleRow(
+				title = "Top Info Strip",
+				subtitle = "Chapter, page %, battery & time while HUD is hidden",
+				checked = uiState.isReaderTopInfoStripEnabled,
+				onCheckedChange = viewModel::setReaderTopInfoStripEnabled,
+			)
+			SettingsRowDivider()
+			SettingsToggleRow(
 				title = "Smart Seamless Page Stitch",
 				subtitle = "Reassemble chopped webtoon/manga slivers cleanly before rendering",
 				checked = uiState.isReaderSeamlessStitchEnabled,
@@ -393,10 +404,41 @@ internal fun LazyListScope.npuUpscalerTabContent(
 			SettingsRowDivider()
 			SettingsToggleRow(
 				title = "Pre-Upscale Ahead",
-				subtitle = "Silently upscale 1–2 upcoming pages + next chapter head into 250 MB WebP cache",
+				subtitle = "Silently upscale upcoming pages into 250 MB WebP cache while reading",
 				checked = uiState.isNeuralPreloadEnabled,
 				enabled = uiState.isNeuralUpscaleSupported,
 				onCheckedChange = viewModel::setNeuralPreloadEnabled,
+			)
+			if (uiState.isNeuralPreloadEnabled) {
+				SettingsRowDivider()
+				HubLabeledChipRow(
+					title = "Look-Ahead Queue",
+					subtitle = "Rolling buffer pages prioritized below active page",
+					options = listOf(0 to "Off", 1 to "1 pg", 2 to "2 (Default)", 3 to "3 pgs"),
+					selected = uiState.npuLookaheadPages,
+					enabled = uiState.isNeuralUpscaleSupported,
+					onSelect = viewModel::setNpuLookaheadPages,
+				)
+			}
+
+			SettingsRowDivider()
+			HubLabeledChipRow(
+				title = "High-Res Input Policy",
+				subtitle = uiState.npuHiResPolicy.description,
+				options = NpuHiResPolicy.entries.map { it to it.shortLabel },
+				selected = uiState.npuHiResPolicy,
+				enabled = uiState.isNeuralUpscaleSupported,
+				onSelect = viewModel::setNpuHiResPolicy,
+			)
+
+			SettingsRowDivider()
+			HubLabeledChipRow(
+				title = "Upscaler RAM Residency",
+				subtitle = uiState.npuRamResidency.description,
+				options = NpuRamResidency.entries.map { it to it.shortLabel },
+				selected = uiState.npuRamResidency,
+				enabled = uiState.isNeuralUpscaleSupported,
+				onSelect = viewModel::setNpuRamResidency,
 			)
 
 			SettingsRowDivider()
@@ -892,6 +934,16 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 				}
 			}
 
+			if (uiState.aiMode == AiMode.GEMINI_API || uiState.hasGeminiKey || uiState.aiMode == AiMode.REMOTE_OPENAI) {
+				SettingsRowDivider()
+				SettingsToggleRow(
+					title = "Gemini Flash Zero-Thinking Fast Mode",
+					subtitle = "Sets thinkingBudget = 0 on Gemini Flash / Flash-Lite for lower Text & Vision latency",
+					checked = uiState.isGeminiZeroThinkingEnabled,
+					onCheckedChange = viewModel::setGeminiZeroThinkingEnabled,
+				)
+			}
+
 			SettingsRowDivider()
 			val nanoContext = LocalContext.current
 			Column(
@@ -1055,7 +1107,7 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 							color = if (uiState.isLocalRuntimeSupported) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textMuted,
 						)
 						Text(
-							text = "LiteRT (.litertlm/.task) & GGUF weights (${uiState.localTotalDiskMb} MB on disk) • 60s idle unload",
+							text = "LiteRT (.litertlm/.task) & GGUF weights (${uiState.localTotalDiskMb} MB on disk) • ${uiState.localLlmRamResidency.shortLabel}",
 							style = MaterialTheme.typography.bodySmall,
 							color = NemuriTheme.colors.textMuted,
 						)
@@ -1140,6 +1192,49 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 							},
 						)
 					}
+
+					Text(
+						text = "Local Text LLM RAM Residency",
+						style = MaterialTheme.typography.labelMedium,
+						color = NemuriTheme.colors.textSecondary,
+					)
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.spacedBy(6.dp),
+					) {
+						val residencyShape = NemuriTheme.shape(10.dp)
+						LocalLlmRamResidency.entries.forEach { policy ->
+							val selected = uiState.localLlmRamResidency == policy
+							Surface(
+								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+								shape = residencyShape,
+								border = BorderStroke(
+									1.dp,
+									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+								),
+								modifier = Modifier
+									.weight(1f)
+									.clip(residencyShape)
+									.clickable { viewModel.setLocalLlmRamResidency(policy) },
+							) {
+								Text(
+									text = policy.shortLabel,
+									style = MaterialTheme.typography.labelSmall,
+									color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+									textAlign = TextAlign.Center,
+									maxLines = 2,
+									modifier = Modifier
+										.fillMaxWidth()
+										.padding(horizontal = 4.dp, vertical = 8.dp),
+								)
+							}
+						}
+					}
+					Text(
+						text = uiState.localLlmRamResidency.description,
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textMuted,
+					)
 
 					val dl = uiState.localDownloadState
 					OutlinedButton(
@@ -1476,7 +1571,7 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 							color = NemuriTheme.colors.textPrimary,
 						)
 						Text(
-							text = "Depth: ${uiState.aiRecapDepth.shortLabel} • Details Card ${if (uiState.isAiShowRecapCard) "On" else "Off"}",
+							text = "Depth: ${uiState.aiRecapDepth.shortLabel} • ${uiState.whereWasIPrefetchMode.shortLabel}",
 							style = MaterialTheme.typography.bodySmall,
 							color = NemuriTheme.colors.textMuted,
 						)
@@ -1621,6 +1716,7 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 internal fun WhereWasIConfigDialog(
 	uiState: EnhanceHubUiState,
 	onSelectDepth: (RecapDepth) -> Unit,
+	onSelectPrefetchMode: (WhereWasIPrefetchMode) -> Unit,
 	onToggleShowCard: (Boolean) -> Unit,
 	onToggleIncludeExcerpt: (Boolean) -> Unit,
 	onDismiss: () -> Unit,
@@ -1706,6 +1802,120 @@ internal fun WhereWasIConfigDialog(
 			subtitle = "Pass a short snippet from your last read EPUB/novel chapter",
 			checked = uiState.isAiIncludeNovelExcerpt,
 			onCheckedChange = onToggleIncludeExcerpt,
+		)
+		HorizontalDivider(color = NemuriTheme.colors.border, modifier = Modifier.padding(vertical = 8.dp))
+		Text(
+			text = "Smart Stale Auto-Prefetch",
+			style = MaterialTheme.typography.titleSmall,
+			color = NemuriTheme.colors.textPrimary,
+		)
+		Text(
+			text = uiState.whereWasIPrefetchMode.description,
+			style = MaterialTheme.typography.bodySmall,
+			color = NemuriTheme.colors.textMuted,
+		)
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(top = 6.dp),
+			verticalArrangement = Arrangement.spacedBy(6.dp),
+		) {
+			val modeShape = NemuriTheme.shape(10.dp)
+			WhereWasIPrefetchMode.entries.forEach { policy ->
+				val selected = uiState.whereWasIPrefetchMode == policy
+				Surface(
+					color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+					shape = modeShape,
+					border = BorderStroke(
+						1.dp,
+						if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+					),
+					modifier = Modifier
+						.fillMaxWidth()
+						.clip(modeShape)
+						.clickable { onSelectPrefetchMode(policy) },
+				) {
+					Row(
+						modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(6.dp),
+					) {
+						if (selected) {
+							Icon(
+								imageVector = Icons.Default.Check,
+								contentDescription = null,
+								tint = NemuriTheme.colors.cyan,
+								modifier = Modifier.size(14.dp),
+							)
+						}
+						Text(
+							text = policy.shortLabel,
+							style = MaterialTheme.typography.labelLarge,
+							color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+						)
+					}
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun <T> HubLabeledChipRow(
+	title: String,
+	subtitle: String,
+	options: List<Pair<T, String>>,
+	selected: T,
+	enabled: Boolean = true,
+	onSelect: (T) -> Unit,
+) {
+	Column(
+		modifier = Modifier
+			.fillMaxWidth()
+			.padding(horizontal = 14.dp, vertical = 12.dp),
+		verticalArrangement = Arrangement.spacedBy(6.dp),
+	) {
+		Text(
+			text = title,
+			style = MaterialTheme.typography.titleSmall,
+			color = NemuriTheme.colors.textPrimary,
+		)
+		Row(
+			modifier = Modifier.fillMaxWidth(),
+			horizontalArrangement = Arrangement.spacedBy(6.dp),
+		) {
+			val chipShape = NemuriTheme.shape(10.dp)
+			options.forEach { (value, label) ->
+				val isSelected = value == selected
+				Surface(
+					color = if (isSelected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+					shape = chipShape,
+					border = BorderStroke(
+						1.dp,
+						if (isSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+					),
+					modifier = Modifier
+						.weight(1f)
+						.clip(chipShape)
+						.clickable(enabled = enabled) { onSelect(value) },
+				) {
+					Text(
+						text = label,
+						style = MaterialTheme.typography.labelSmall,
+						color = if (isSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+						textAlign = TextAlign.Center,
+						maxLines = 2,
+						modifier = Modifier
+							.fillMaxWidth()
+							.padding(horizontal = 4.dp, vertical = 8.dp),
+					)
+				}
+			}
+		}
+		Text(
+			text = subtitle,
+			style = MaterialTheme.typography.bodySmall,
+			color = NemuriTheme.colors.textMuted,
 		)
 	}
 }

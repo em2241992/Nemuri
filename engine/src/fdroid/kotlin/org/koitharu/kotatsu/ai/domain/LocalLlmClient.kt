@@ -39,6 +39,8 @@ class LocalLlmClient @Inject constructor() {
 		UnsupportedOperationException("On-device LiteRT-LM runtime is only included in the GitHub build"),
 	)
 
+	suspend fun onReaderLaunch() = Unit
+
 	suspend fun unloadNow() = Unit
 
 	fun unloadAsync() = Unit

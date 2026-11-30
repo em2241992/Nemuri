@@ -35,7 +35,23 @@ class NemuriNavController(initialTab: AppTab = AppTab.LIBRARY) {
 			selectTab(destination.tab)
 			return
 		}
+		if (backStack.lastOrNull() == destination) return
 		backStack.add(destination)
+	}
+
+	fun completeMigration(oldMangaId: Long, migratedMangaId: Long, migratedSourceName: String?) {
+		if (backStack.lastOrNull() is AppDestination.MigrateManga) {
+			backStack.removeAt(backStack.lastIndex)
+		}
+		while (backStack.lastOrNull() is AppDestination.MangaDetails) {
+			val topDetails = backStack.last() as AppDestination.MangaDetails
+			if (topDetails.mangaId == oldMangaId || topDetails.mangaId == migratedMangaId) {
+				backStack.removeAt(backStack.lastIndex)
+			} else {
+				break
+			}
+		}
+		navigate(AppDestination.MangaDetails(migratedMangaId, migratedSourceName))
 	}
 
 	fun popBackStack(): Boolean {

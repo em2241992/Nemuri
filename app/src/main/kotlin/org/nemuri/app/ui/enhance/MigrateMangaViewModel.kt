@@ -48,12 +48,19 @@ data class MigrationCandidateItem(
 	val chaptersCount: Int,
 )
 
+enum class MigrateStep {
+	SETUP,
+	CANDIDATES,
+}
+
 @Immutable
 data class MigrateMangaUiState(
 	val isLoadingSeed: Boolean = true,
+	val step: MigrateStep = MigrateStep.SETUP,
 	val seed: Manga? = null,
 	val seedChaptersCount: Int = 0,
 	val seedSourceTitle: String = "",
+	val manualQuery: String = "",
 	val availableSources: List<MigrationTargetSource> = emptyList(),
 	val selectedSourceNames: Set<String> = emptySet(),
 	val sourceQuery: String = "",
@@ -113,12 +120,25 @@ class MigrateMangaViewModel @Inject constructor(
 					seed = seed,
 					seedChaptersCount = seed.chaptersCount(),
 					seedSourceTitle = seed.source.getTitle(context),
+					manualQuery = seed.title,
 					availableSources = targets,
 					selectedSourceNames = defaultSelected,
 					isAiEnabled = AiMode.fromKey(settings.aiMode) != AiMode.OFF,
 				)
 			}
 		}
+	}
+
+	fun openSourceSetupStep() {
+		_uiState.update { it.copy(step = MigrateStep.SETUP) }
+	}
+
+	fun returnToCandidatesStep() {
+		_uiState.update { it.copy(step = MigrateStep.CANDIDATES) }
+	}
+
+	fun setManualQuery(query: String) {
+		_uiState.update { it.copy(manualQuery = query) }
 	}
 
 	fun setSourceQuery(query: String) {
@@ -156,9 +176,12 @@ class MigrateMangaViewModel @Inject constructor(
 			return
 		}
 		searchJob?.cancel()
+		val customQuery = state.manualQuery.trim()
+		val useCustomQuery = customQuery.isNotEmpty() && !customQuery.equals(seed.title.trim(), ignoreCase = true)
 		searchJob = viewModelScope.launch(Dispatchers.IO) {
 			_uiState.update {
 				it.copy(
+					step = MigrateStep.CANDIDATES,
 					isSearching = true,
 					hasSearched = true,
 					candidates = emptyList(),
@@ -168,22 +191,47 @@ class MigrateMangaViewModel @Inject constructor(
 			}
 			val seenKeys = HashSet<String>()
 			val found = ArrayList<MigrationCandidateItem>()
-			alternativesUseCaseProvider.get()
-				.invoke(seed, targets = targets, loose = state.looseMatch)
-				.catch { err ->
-					toastManager.show(err.localizedMessage ?: "Source search interrupted")
+			if (useCustomQuery) {
+				val isNovel = seed.source.isNovelSource
+				val enabledSources = sourcesRepository.observeEnabledSources().first()
+					.filter { it.mangaSource != seed.source && it.isNovelSource == isNovel && it.name in targets }
+				val repoFactory = mangaRepositoryFactoryProvider.get()
+				for (sourceInfo in enabledSources) {
+					val hits = runCatchingCancellable {
+						searchHelperFactory.create(sourceInfo.mangaSource)(customQuery, SearchKind.SIMPLE)?.manga.orEmpty()
+					}.getOrDefault(emptyList())
+					for (hit in hits.take(3)) {
+						val dedupeKey = "${hit.source.name}:${hit.id}"
+						if (!seenKeys.add(dedupeKey)) continue
+						val detailed = runCatchingCancellable {
+							repoFactory.create(hit.source).getDetails(hit)
+						}.getOrDefault(hit)
+						found += MigrationCandidateItem(
+							manga = detailed,
+							sourceTitle = detailed.source.getTitle(context),
+							chaptersCount = detailed.chaptersCount(),
+						)
+						_uiState.update { it.copy(candidates = found.sortedByDescending { c -> c.chaptersCount }) }
+					}
 				}
-				.collect { match ->
-					val dedupeKey = "${match.source.name}:${match.id}"
-					if (!seenKeys.add(dedupeKey)) return@collect
-					val item = MigrationCandidateItem(
-						manga = match,
-						sourceTitle = match.source.getTitle(context),
-						chaptersCount = match.chaptersCount(),
-					)
-					found += item
-					_uiState.update { it.copy(candidates = found.sortedByDescending { c -> c.chaptersCount }) }
-				}
+			} else {
+				alternativesUseCaseProvider.get()
+					.invoke(seed, targets = targets, loose = state.looseMatch)
+					.catch { err ->
+						toastManager.show(err.localizedMessage ?: "Source search interrupted")
+					}
+					.collect { match ->
+						val dedupeKey = "${match.source.name}:${match.id}"
+						if (!seenKeys.add(dedupeKey)) return@collect
+						val item = MigrationCandidateItem(
+							manga = match,
+							sourceTitle = match.source.getTitle(context),
+							chaptersCount = match.chaptersCount(),
+						)
+						found += item
+						_uiState.update { it.copy(candidates = found.sortedByDescending { c -> c.chaptersCount }) }
+					}
+			}
 			_uiState.update { it.copy(isSearching = false) }
 		}
 	}

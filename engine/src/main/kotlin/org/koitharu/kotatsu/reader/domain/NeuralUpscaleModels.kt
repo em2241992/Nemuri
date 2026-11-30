@@ -37,3 +37,64 @@ data class NeuralModelDownloadState(
 	val error: String? = null,
 )
 
+enum class UpscalePriority {
+	VISIBLE_NOW,
+	LOOKAHEAD,
+}
+
+enum class NpuHiResPolicy(
+	val key: String,
+	val shortLabel: String,
+	val description: String,
+) {
+	SKIP_1400PX(
+		key = "SKIP_1400PX",
+		shortLabel = "Skip ≥1400px",
+		description = "Bypass NPU on already sharp >= 1400px wide pages for maximum battery & speed (Default)",
+	),
+	CLAMP_1000PX_RECONSTRUCT(
+		key = "CLAMP_1000PX_RECONSTRUCT",
+		shortLabel = "Reconstruct All",
+		description = "Clamp wide pages to 1000px and reconstruct via 2x NPU to 2000px for crisp ink lines",
+	),
+	;
+
+	companion object {
+		fun fromKey(key: String?): NpuHiResPolicy = when (key?.uppercase()) {
+			"CLAMP_1000PX_RECONSTRUCT" -> CLAMP_1000PX_RECONSTRUCT
+			else -> SKIP_1400PX
+		}
+	}
+}
+
+enum class NpuRamResidency(
+	val key: String,
+	val shortLabel: String,
+	val description: String,
+) {
+	READER_OPEN(
+		key = "READER_OPEN",
+		shortLabel = "Warm While Reader Open",
+		description = "Unloads upscaler session when exiting Reader (Default)",
+	),
+	TTL_5_MIN(
+		key = "TTL_5_MIN",
+		shortLabel = "5-Min Idle TTL",
+		description = "Keeps QNN/ORT upscaler session warm for 5 minutes between chapters",
+	),
+	PINNED(
+		key = "PINNED",
+		shortLabel = "Always Pinned in RAM",
+		description = "Keeps upscaler session pinned until Android signals memory pressure",
+	),
+	;
+
+	companion object {
+		fun fromKey(key: String?): NpuRamResidency = when (key?.uppercase()) {
+			"TTL_5_MIN" -> TTL_5_MIN
+			"PINNED" -> PINNED
+			else -> READER_OPEN
+		}
+	}
+}
+

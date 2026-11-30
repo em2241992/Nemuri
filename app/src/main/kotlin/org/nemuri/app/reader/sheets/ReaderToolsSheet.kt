@@ -469,6 +469,12 @@ fun ReaderToolsSheet(
 				color = primary,
 			)
 			ReaderInlineSwitchRow(
+				title = "Top Info Strip",
+				subtitle = "Chapter, page %, battery & time while HUD is hidden",
+				checked = uiState.isTopInfoStripEnabled,
+				onCheckedChange = viewModel::setTopInfoStripEnabled,
+			)
+			ReaderInlineSwitchRow(
 				title = "Keep Screen On",
 				subtitle = "Prevent device sleep while reading",
 				checked = uiState.keepScreenOn,
