@@ -445,15 +445,11 @@ fun ReaderToolsSheet(
 					)
 					ReaderQuickActionTile(
 						icon = Icons.Default.Speed,
-						label = "Status HUD",
-						subtitle = when {
-							!uiState.isStatusHudEnabled -> "Off"
-							uiState.isStatusHudPinned -> "Pinned On"
-							else -> "With Controls"
-						},
-						highlighted = uiState.isStatusHudEnabled,
+						label = "HUD",
+						subtitle = if (uiState.isTopInfoStripEnabled) "Top strip on" else "Off",
+						highlighted = uiState.isTopInfoStripEnabled,
 						onClick = {
-							viewModel.setStatusHudEnabled(!uiState.isStatusHudEnabled)
+							viewModel.setTopInfoStripEnabled(!uiState.isTopInfoStripEnabled)
 						},
 						modifier = Modifier.weight(1f),
 					)
@@ -467,12 +463,6 @@ fun ReaderToolsSheet(
 				style = MaterialTheme.typography.labelSmall,
 				fontWeight = FontWeight.Bold,
 				color = primary,
-			)
-			ReaderInlineSwitchRow(
-				title = "Top Info Strip",
-				subtitle = "Chapter, page %, battery & time while HUD is hidden",
-				checked = uiState.isTopInfoStripEnabled,
-				onCheckedChange = viewModel::setTopInfoStripEnabled,
 			)
 			ReaderInlineSwitchRow(
 				title = "Keep Screen On",

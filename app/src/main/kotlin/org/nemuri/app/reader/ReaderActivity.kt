@@ -2037,7 +2037,7 @@ private fun MangaReaderViewport(
 				},
 		) {
 			val zoomInset = maxWidth * (uiState.defaultWebtoonZoomOutPercent.coerceIn(0, 50) / 200f)
-			val stripGap = if (uiState.isWebtoonGapsEnabled) 12.dp else 0.dp
+			val stripGap = if (uiState.isWebtoonGapsEnabled && !uiState.isSeamlessStitchEnabled) 12.dp else 0.dp
 			LazyColumn(
 				state = listState,
 				verticalArrangement = Arrangement.spacedBy(stripGap),
@@ -2050,7 +2050,10 @@ private fun MangaReaderViewport(
 						translationX = webtoonPanX
 					},
 			) {
-				items(pages, key = { it.id }) { page ->
+				items(
+					pages,
+					key = { page -> "${page.id}:${page.endIndex}:${page.stitchedPages.size}:${uiState.isSeamlessStitchEnabled}" },
+				) { page ->
 					SsivPageView(
 						page = page,
 						bitmapConfig = bitmapConfig,
@@ -2062,6 +2065,8 @@ private fun MangaReaderViewport(
 						isAmoledNightMode = uiState.isAmoledNightMode,
 						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
+						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
+						cachedPageSize = viewModel.getCachedPageSize(page.id),
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = ::handleWebtoonTap,
 						onLongPress = { latestOnLongPressPage(page) },
@@ -2108,6 +2113,7 @@ private fun MangaReaderViewport(
 				manualWholePageIds = uiState.manualWholePageIds,
 				doublePagesSensitivity = uiState.doublePagesSensitivity,
 				sizeProvider = viewModel::getCachedPageSize,
+				isWebtoon = false,
 			)
 		}
 
@@ -2250,6 +2256,7 @@ private fun MangaReaderViewport(
 						isAmoledNightMode = uiState.isAmoledNightMode,
 						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
+						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						splitHalf = slot.splitHalf,
 						cachedPageSize = cachedSize,
 						loadPage = viewModel::loadPageImage,
@@ -2314,6 +2321,7 @@ private fun MangaReaderViewport(
 						isAmoledNightMode = uiState.isAmoledNightMode,
 						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
+						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = { nx, ny -> handlePagedTap(nx * 0.5f, ny) },
 						onLongPress = { latestOnLongPressPage(leftPage) },
@@ -2337,6 +2345,7 @@ private fun MangaReaderViewport(
 						isAmoledNightMode = uiState.isAmoledNightMode,
 						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
+						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = { nx, ny -> handlePagedTap(0.5f + nx * 0.5f, ny) },
 						onLongPress = { latestOnLongPressPage(rightPage) },
@@ -2352,9 +2361,9 @@ private fun MangaReaderViewport(
 
 		val pagerSlotKey: (Int) -> Any = { slotIdx ->
 			val slot = spreadSlots.getOrNull(slotIdx)
-			val primaryId = slot?.let { pages.getOrNull(it.primaryIndex)?.id }
+			val primary = slot?.let { pages.getOrNull(it.primaryIndex) }
 			val secondaryId = slot?.secondaryIndex?.let { pages.getOrNull(it)?.id }
-			"${primaryId ?: slotIdx}:${slot?.splitHalf?.name ?: "W"}:${secondaryId ?: -1}"
+			"${primary?.id ?: slotIdx}:${slot?.splitHalf?.name ?: "W"}:${secondaryId ?: -1}:${uiState.isSeamlessStitchEnabled}"
 		}
 		val pagerFling = PagerDefaults.flingBehavior(
 			state = pagerState,
@@ -2426,6 +2435,7 @@ private fun SsivPageView(
 	isAmoledNightMode: Boolean = false,
 	isAmbientGlowEnabled: Boolean = false,
 	neuralRevision: Int,
+	isSeamlessStitchEnabled: Boolean = true,
 	splitHalf: SplitHalf? = null,
 	cachedPageSize: android.util.Size? = null,
 	loadPage: suspend (ReaderPage, Boolean) -> Result<Pair<Uri, Rect?>>,
@@ -2446,18 +2456,19 @@ private fun SsivPageView(
 	val latestOnTap by rememberUpdatedState(onTapNormalized)
 	val latestOnLongPress by rememberUpdatedState(onLongPress)
 	val latestSmartZoom by rememberUpdatedState(isDoubleTapSmartZoom)
-	val stitchKey = remember(page.id, page.index, page.endIndex, page.stitchedPages.size) {
-		if (page.isStitched) {
-			"${page.id}_${page.index}_${page.endIndex}_${page.stitchedPages.size}"
+	val stitchKey = remember(page.id, page.index, page.endIndex, isSeamlessStitchEnabled, page.stitchedPages) {
+		val sliceSignature = if (page.isStitched && isSeamlessStitchEnabled) {
+			page.stitchedPages.joinToString(",") { "${it.id}:${it.url}" }
 		} else {
-			page.id.toString()
+			""
 		}
+		"${page.id}_${page.index}_${page.endIndex}_stitch=${isSeamlessStitchEnabled}_$sliceSignature"
 	}
-	var retryToken by remember(page.id) { mutableStateOf(0) }
-	var resolved by remember(page.id) { mutableStateOf<Pair<Uri, Rect?>?>(null) }
-	var errorText by remember(page.id) { mutableStateOf<String?>(null) }
-	var errorThrowable by remember(page.id) { mutableStateOf<Throwable?>(null) }
-	var imageReady by remember(page.id) { mutableStateOf(false) }
+	var retryToken by remember(stitchKey) { mutableStateOf(0) }
+	var resolved by remember(stitchKey) { mutableStateOf<Pair<Uri, Rect?>?>(null) }
+	var errorText by remember(stitchKey) { mutableStateOf<String?>(null) }
+	var errorThrowable by remember(stitchKey) { mutableStateOf<Throwable?>(null) }
+	var imageReady by remember(stitchKey) { mutableStateOf(false) }
 
 	val cfPageLauncher = rememberLauncherForActivityResult(CloudFlareActivity.Contract()) { solved ->
 		if (solved) retryToken++
@@ -2623,7 +2634,13 @@ private fun SsivPageView(
 					} else {
 						null
 					}
-					val tagKey = "${uri}_${bitmapConfig.name}_${splitHalf?.name}_${splitRect?.flattenToString()}"
+					val webtoonTrimRegion = bounds?.takeIf { b ->
+						isWebtoon && (
+							b.top > 0 ||
+								(cachedPageSize != null && cachedPageSize.height > 0 && b.bottom < cachedPageSize.height)
+							)
+					}
+					val tagKey = "${stitchKey}_${uri}_${bitmapConfig.name}_${splitHalf?.name}_${splitRect?.flattenToString()}_${webtoonTrimRegion?.flattenToString()}"
 					if (holder.imageKey != tagKey) {
 						holder.imageKey = tagKey
 						imageReady = false
@@ -2635,6 +2652,7 @@ private fun SsivPageView(
 							when {
 								splitRect != null -> src.region(splitRect)
 								uri.isPdfUri() && bounds != null -> src.region(bounds)
+								webtoonTrimRegion != null -> src.region(webtoonTrimRegion)
 								else -> src
 							}
 						}

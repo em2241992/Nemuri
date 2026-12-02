@@ -2,9 +2,9 @@ package org.nemuri.app.reader
 
 import android.graphics.Rect
 import android.util.Size
+import org.koitharu.kotatsu.reader.domain.PageStitcher
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
 import org.nemuri.app.core.config.NemuriTuningDefaults
-import kotlin.math.abs
 
 enum class SplitHalf {
 	LEFT,
@@ -33,18 +33,11 @@ object ReaderSpreadAndSliverEngine {
 	fun isBottomSliver(size: Size): Boolean =
 		size.width > 0 &&
 			size.height > 0 &&
-			(size.height.toFloat() / size.width.toFloat()) < NemuriTuningDefaults.SLIVER_MAX_ASPECT_RATIO
+			size.height < size.width &&
+			(size.height.toFloat() / size.width.toFloat()) <= NemuriTuningDefaults.SLIVER_MAX_ASPECT_RATIO
 
-	fun shouldPreConcatenateSliver(primary: Size, next: Size): Boolean {
-		if (primary.width <= 0 || primary.height <= 0 || next.width <= 0 || next.height <= 0) {
-			return false
-		}
-		val widthDiff = abs(primary.width - next.width).toFloat() / maxOf(primary.width, next.width).toFloat()
-		if (widthDiff > 0.02f) return false
-		val combinedRatio = (primary.height + next.height).toFloat() / primary.width.toFloat()
-		return isBottomSliver(next) ||
-			combinedRatio in NemuriTuningDefaults.COMBINED_PAGE_MIN_RATIO..NemuriTuningDefaults.COMBINED_PAGE_MAX_RATIO
-	}
+	fun shouldPreConcatenateSliver(primary: Size, next: Size): Boolean =
+		PageStitcher.isAbsorbableSliver(primary.width, primary.height, next.width, next.height)
 
 	fun isWideLandscape(size: Size?, sensitivity: Float): Boolean {
 		if (size == null || size.width <= 0 || size.height <= 0) return false
@@ -69,8 +62,12 @@ object ReaderSpreadAndSliverEngine {
 		manualWholePageIds: Set<Long>,
 		doublePagesSensitivity: Float,
 		sizeProvider: (Long) -> Size?,
+		isWebtoon: Boolean = false,
 	): List<PagerSpreadSlot> {
 		if (pages.isEmpty()) return emptyList()
+		if (isWebtoon) {
+			return pages.indices.map { PagerSpreadSlot(primaryIndex = it) }
+		}
 		if (useDoublePages) {
 			val built = ArrayList<PagerSpreadSlot>(pages.size)
 			var i = 0

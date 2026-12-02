@@ -508,9 +508,15 @@ class ReaderViewModel @Inject constructor(
 
 	fun setSeamlessStitchEnabled(enabled: Boolean) {
 		settings.isReaderSeamlessStitchEnabled = enabled
+		stitchedBoundsCache.clear()
 		val anchorChapterId = _uiState.value.currentChapterId
 		val anchorRawIndex = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)?.index ?: latestChapterPageIndex
-		_uiState.update { it.copy(isSeamlessStitchEnabled = enabled) }
+		_uiState.update {
+			it.copy(
+				isSeamlessStitchEnabled = enabled,
+				boundsRevision = it.boundsRevision + 1,
+			)
+		}
 		viewModelScope.launch(Dispatchers.IO) {
 			regroupAllLoadedChapters(
 				isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON,
@@ -838,15 +844,12 @@ class ReaderViewModel @Inject constructor(
 
 	fun getCachedPageSize(pageId: Long): Size? {
 		val page = _uiState.value.pages.firstOrNull { it.id == pageId }
-		if (page != null && page.isStitched) {
+		if (page != null && page.isStitched && settings.isReaderSeamlessStitchEnabled) {
 			stitchedBoundsCache[page.id]?.let { return it }
 			val sliceSizes = page.stitchedPages.mapNotNull { pageBoundsCache[it.id] }
 			if (sliceSizes.size == page.stitchedPages.size && sliceSizes.isNotEmpty()) {
-				val w0 = sliceSizes.first().width.coerceAtLeast(1)
-				val totalH = sliceSizes.sumOf {
-					((it.height.toLong() * w0) / it.width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
-				}
-				if (totalH > 0) return Size(w0, totalH)
+				val layout = PageStitcher.computeStitchedLayout(sliceSizes.map { it.width to it.height })
+				if (layout != null) return Size(layout.width, layout.height)
 			}
 		}
 		return pageBoundsCache[pageId]
@@ -1898,7 +1901,8 @@ class ReaderViewModel @Inject constructor(
 		page: ReaderPage,
 		force: Boolean,
 	): Pair<Uri, Rect?> {
-		if (page.isStitched && settings.isReaderSeamlessStitchEnabled) {
+		val stitchActive = settings.isReaderSeamlessStitchEnabled
+		if (page.isStitched && stitchActive) {
 			val sliceUris = ArrayList<Uri>(page.stitchedPages.size)
 			val sliceKnownSizes = ArrayList<Size?>(page.stitchedPages.size)
 			for (slice in page.stitchedPages) {
@@ -1913,19 +1917,19 @@ class ReaderViewModel @Inject constructor(
 				sliceUris += u
 				sliceKnownSizes += size
 			}
+			val sliceSignature = page.stitchedPages.joinToString("|") { "${it.id}:${it.url}" }
+			val cacheKeySeed = "${page.chapterId}_${page.index}_${page.endIndex}_stitch=true_$sliceSignature"
 			val stitched = pageStitcher.compositeSlices(
 				sliceUris = sliceUris,
-				cacheKeySeed = "${page.chapterId}_${page.index}_${page.endIndex}",
+				cacheKeySeed = cacheKeySeed,
 				knownSizes = sliceKnownSizes,
-			)
-			if (stitched != null) {
-				val (stitchedUri, size) = stitched
-				val prevStitched = stitchedBoundsCache.put(page.id, size)
-				if (prevStitched != size) {
-					_uiState.update { it.copy(boundsRevision = it.boundsRevision + 1) }
-				}
-				return stitchedUri to Rect(0, 0, size.width, size.height)
+			) ?: error("Failed to composite stitched chapter slices")
+			val (stitchedUri, size) = stitched
+			val prevStitched = stitchedBoundsCache.put(page.id, size)
+			if (prevStitched != size) {
+				_uiState.update { it.copy(boundsRevision = it.boundsRevision + 1) }
 			}
+			return stitchedUri to Rect(0, 0, size.width, size.height)
 		}
 		val uri = pageLoader.loadPage(page.toMangaPage(), force)
 		val bounds = pageLoader.getImageBounds(uri)
@@ -1934,28 +1938,63 @@ class ReaderViewModel @Inject constructor(
 			val prevSize = pageBoundsCache.put(page.id, size)
 			if (prevSize == null) {
 				_uiState.update { it.copy(boundsRevision = it.boundsRevision + 1) }
-				if (settings.isReaderSeamlessStitchEnabled) {
-					maybeStitchDiscoveredSliver(page.chapterId, size)
+				if (stitchActive) {
+					maybeStitchDiscoveredSliver(page.chapterId, page.id, size)
 				}
 			}
 		}
-		return uri to bounds
+		val isWebtoonNow = _uiState.value.readerMode == ReaderMode.WEBTOON
+		val effectiveBounds = if (isWebtoonNow && stitchActive) {
+			pageStitcher.computeSafeWebtoonTrimBounds(uri, bounds)
+		} else {
+			bounds
+		}
+		return uri to effectiveBounds
 	}
 
-	private fun maybeStitchDiscoveredSliver(chapterId: Long, newlyDiscoveredSize: Size) {
-		val isSliverOrSplit = newlyDiscoveredSize.height < newlyDiscoveredSize.width * 1.15f
-		if (!isSliverOrSplit) return
+	private fun maybeStitchDiscoveredSliver(
+		chapterId: Long,
+		discoveredPageId: Long,
+		newlyDiscoveredSize: Size,
+	) {
+		val isWebtoonNow = _uiState.value.readerMode == ReaderMode.WEBTOON
+		if (isWebtoonNow || !settings.isReaderSeamlessStitchEnabled) return
+		if (newlyDiscoveredSize.width <= 0 || newlyDiscoveredSize.height <= 0) return
 		val rawList = rawPagesByChapter[chapterId] ?: return
-		// Re-group asynchronously only when all adjacent slices around a sliver now have cached bounds
+		val idx = rawList.indexOfFirst { it.id == discoveredPageId }
+		if (idx < 0) return
+		val canPairNext = rawList.getOrNull(idx + 1)?.let { nextPage ->
+			pageBoundsCache[nextPage.id]?.let { nextSize ->
+				PageStitcher.isAbsorbableSliver(
+					primaryWidth = newlyDiscoveredSize.width,
+					primaryHeight = newlyDiscoveredSize.height,
+					nextWidth = nextSize.width,
+					nextHeight = nextSize.height,
+				)
+			}
+		} == true
+		val canPairPrev = idx > 0 && rawList.getOrNull(idx - 1)?.let { prevPage ->
+			pageBoundsCache[prevPage.id]?.let { prevSize ->
+				PageStitcher.isAbsorbableSliver(
+					primaryWidth = prevSize.width,
+					primaryHeight = prevSize.height,
+					nextWidth = newlyDiscoveredSize.width,
+					nextHeight = newlyDiscoveredSize.height,
+				)
+			}
+		} == true
+		if (!canPairNext && !canPairPrev) return
+		// Re-group asynchronously only when an adjacent Paged pair now forms a valid sliver stitch
 		viewModelScope.launch(Dispatchers.IO) {
-			val isWebtoonNow = _uiState.value.readerMode == ReaderMode.WEBTOON
-			val newChapterPages = groupChapterFromCachedBounds(chapterId, rawList, isWebtoonNow)
+			val webtoonActive = _uiState.value.readerMode == ReaderMode.WEBTOON
+			if (webtoonActive || !settings.isReaderSeamlessStitchEnabled) return@launch
+			val newChapterPages = groupChapterFromCachedBounds(chapterId, rawList, isWebtoon = false)
 			val currentPages = _uiState.value.pages
 			val currentChapterSlice = currentPages.filter { it.chapterId == chapterId }
 			if (newChapterPages.size < currentChapterSlice.size) {
 				val anchorCh = _uiState.value.currentChapterId
 				val anchorRaw = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)?.index ?: latestChapterPageIndex
-				regroupAllLoadedChapters(isWebtoonNow, anchorCh, anchorRaw)
+				regroupAllLoadedChapters(false, anchorCh, anchorRaw)
 			}
 		}
 	}
