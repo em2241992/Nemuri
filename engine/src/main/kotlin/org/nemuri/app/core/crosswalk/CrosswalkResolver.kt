@@ -1172,7 +1172,7 @@ class CrosswalkResolver @Inject constructor(
 		private const val BATCH_LIMIT = 50
 		private const val MAX_MU_ENRICH_PER_SYNC = 25
 		private const val ON_DEVICE_THROTTLE_MS = 160L
-		private const val USER_AGENT = "Nemuri/1.0 (+https://github.com/em2241992/nemuri-crosswalk)"
+		private const val USER_AGENT = "Nemuri/1.0 (+https://github.com/em2241992/Nemuri)"
 		private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 		private val UUID_REGEX = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
 		private val SQLITE_MAGIC_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)

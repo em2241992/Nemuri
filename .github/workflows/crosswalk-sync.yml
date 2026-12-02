@@ -3,16 +3,26 @@ name: Build & Publish Master Crosswalk DB
 on:
   schedule:
     - cron: '0 7 * * 0' # Every Sunday at 07:00 UTC
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/crosswalk-sync.yml'
+      - 'tools/crosswalk-builder/**'
   workflow_dispatch:
     inputs:
-      mode:
-        description: 'Sync mode (delta = last 14 days, seed = bootstrap top pages)'
+      max_mangadex_pages:
+        description: 'MangaDex v5 pages to fetch (100/page)'
         required: false
-        default: 'delta'
-        type: choice
-        options:
-          - delta
-          - seed
+        default: '100'
+      max_anilist_pages:
+        description: 'AniList GraphQL pages to fetch (50/page)'
+        required: false
+        default: '200'
+      max_mu_enrich:
+        description: 'MangaUpdates API v1 series enrichment cap per run'
+        required: false
+        default: '500'
 
 permissions:
   contents: write
@@ -29,41 +39,39 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install dependencies
-        run: pip install httpx zstandard
+      - name: Install Python dependencies
+        run: pip install -r tools/crosswalk-builder/requirements.txt
 
-      - name: Download existing crosswalk DB from latest release (if present)
+      - name: Download existing snapshot for incremental enrichment (if present)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p build_crosswalk
-          gh release download crosswalk-latest \
-            --pattern "nemuri_master_crosswalk.db.zst" \
-            --dir build_crosswalk || echo "No existing release found; bootstrapping fresh DB."
-          if [ -f build_crosswalk/nemuri_master_crosswalk.db.zst ]; then
-            python -c "import zstandard as zstd; dctx = zstd.ZstdDecompressor(); dctx.copy_stream(open('build_crosswalk/nemuri_master_crosswalk.db.zst', 'rb'), open('build_crosswalk/nemuri_master_crosswalk.db', 'wb'))"
+          mkdir -p dist
+          if gh release download latest-crosswalk --pattern "crosswalk_snapshot.db.gz" --dir dist; then
+            gzip -df dist/crosswalk_snapshot.db.gz
+          else
+            echo "No prior latest-crosswalk release found; starting fresh snapshot."
           fi
 
-      - name: Run Incremental Crosswalk Builder (AniList GraphQL + MangaDex Links)
+      - name: Build 3-source Crosswalk snapshot DB
         env:
           ANILIST_TOKEN: ${{ secrets.ANILIST_TOKEN }}
-          SYNC_MODE: ${{ github.event.inputs.mode || 'delta' }}
         run: |
-          python scripts/build_crosswalk.py \
-            --db build_crosswalk/nemuri_master_crosswalk.db \
-            --out-zst build_crosswalk/nemuri_master_crosswalk.db.zst \
-            --out-meta build_crosswalk/crosswalk_version.json \
-            --mode "$SYNC_MODE"
+          python tools/crosswalk-builder/build_crosswalk.py \
+            --max-mangadex-pages "${{ github.event.inputs.max_mangadex_pages || '100' }}" \
+            --max-anilist-pages "${{ github.event.inputs.max_anilist_pages || '200' }}" \
+            --max-mu-enrich "${{ github.event.inputs.max_mu_enrich || '500' }}" \
+            --db-out dist/crosswalk_snapshot.db
 
-      - name: Publish rolling crosswalk-latest release
+      - name: Publish rolling latest-crosswalk release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view crosswalk-latest >/dev/null 2>&1 || \
-            gh release create crosswalk-latest \
-              --title "Nemuri Master ID & Alias Crosswalk (Rolling)" \
-              --notes "Automated weekly canonical ID & FTS4 alias crosswalk snapshot."
-          gh release upload crosswalk-latest \
-            build_crosswalk/nemuri_master_crosswalk.db.zst \
-            build_crosswalk/crosswalk_version.json \
+          gh release view latest-crosswalk >/dev/null 2>&1 || \
+            gh release create latest-crosswalk \
+              --title "Nemuri Master Crosswalk Snapshot (Rolling)" \
+              --notes "Automated 3-source (MangaDex + AniList + MangaUpdates) Room v42 SQLite Crosswalk snapshot."
+          gh release upload latest-crosswalk \
+            dist/crosswalk_snapshot.db.gz \
+            dist/crosswalk_snapshot.db \
             --clobber

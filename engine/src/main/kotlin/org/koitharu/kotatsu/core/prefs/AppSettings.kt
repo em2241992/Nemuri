@@ -2282,7 +2282,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_CROSSWALK_SNAPSHOT_URL = "crosswalk_snapshot_url"
 		const val KEY_CROSSWALK_LAST_SYNC_MS = "crosswalk_last_sync_ms"
 		const val DEFAULT_CROSSWALK_SNAPSHOT_URL =
-			"https://github.com/em2241992/nemuri-crosswalk/releases/download/latest-crosswalk/crosswalk_snapshot.db.gz"
+			"https://github.com/em2241992/Nemuri/releases/download/latest-crosswalk/crosswalk_snapshot.db.gz"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")
 
