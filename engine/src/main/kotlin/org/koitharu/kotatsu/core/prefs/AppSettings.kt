@@ -1864,6 +1864,24 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_AI_OCR_LENS_ENABLED, true)
 		set(value) = prefs.edit { putBoolean(KEY_AI_OCR_LENS_ENABLED, value) }
 
+	var crosswalkSnapshotUrl: String
+		get() = prefs.getString(KEY_CROSSWALK_SNAPSHOT_URL, null)
+			?.trim()
+			?.takeIf { it.isNotEmpty() }
+			?: DEFAULT_CROSSWALK_SNAPSHOT_URL
+		set(value) = prefs.edit {
+			val clean = value.trim()
+			if (clean.isEmpty()) {
+				remove(KEY_CROSSWALK_SNAPSHOT_URL)
+			} else {
+				putString(KEY_CROSSWALK_SNAPSHOT_URL, clean)
+			}
+		}
+
+	var crosswalkLastSyncMs: Long
+		get() = prefs.getLong(KEY_CROSSWALK_LAST_SYNC_MS, 0L)
+		set(value) = prefs.edit { putLong(KEY_CROSSWALK_LAST_SYNC_MS, value) }
+
 	fun getMangaListBadges(): Int {
 		val raw = prefs.getStringSet(KEY_MANGA_LIST_BADGES, mangaListBadgesDefault).orEmpty()
 		var result = 0
@@ -2261,6 +2279,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_NPU_RAM_RESIDENCY = "npu_upscale_ram_residency"
 		const val KEY_LOCAL_LLM_RAM_RESIDENCY = "local_llm_ram_residency"
 		const val KEY_WHERE_WAS_I_PREFETCH_MODE = "where_was_i_prefetch_mode"
+		const val KEY_CROSSWALK_SNAPSHOT_URL = "crosswalk_snapshot_url"
+		const val KEY_CROSSWALK_LAST_SYNC_MS = "crosswalk_last_sync_ms"
+		const val DEFAULT_CROSSWALK_SNAPSHOT_URL =
+			"https://github.com/em2241992/nemuri-crosswalk/releases/download/latest-crosswalk/crosswalk_snapshot.db.gz"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")
 

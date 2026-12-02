@@ -17,11 +17,17 @@ abstract class CrosswalkDao {
 	@Query("SELECT COUNT(*) FROM bridge_source_manga")
 	abstract fun observeBridgeCount(): Flow<Int>
 
+	@Query("SELECT COUNT(DISTINCT manga_id) FROM bridge_source_manga")
+	abstract fun observeLinkedMangaCount(): Flow<Int>
+
 	@Query("SELECT COUNT(*) FROM dim_master_crosswalk")
 	abstract suspend fun countMasters(): Int
 
 	@Query("SELECT COUNT(*) FROM bridge_source_manga")
 	abstract suspend fun countBridges(): Int
+
+	@Query("SELECT COUNT(DISTINCT manga_id) FROM bridge_source_manga")
+	abstract suspend fun countLinkedManga(): Int
 
 	@Query("SELECT * FROM dim_master_crosswalk WHERE master_work_id = :masterWorkId LIMIT 1")
 	abstract suspend fun findByMasterId(masterWorkId: Long): MasterCrosswalkEntity?
@@ -46,6 +52,12 @@ abstract class CrosswalkDao {
 
 	@Query("SELECT * FROM dim_master_crosswalk WHERE normalized_aliases_fts != '' LIMIT :limit")
 	abstract suspend fun findAllMasters(limit: Int = 5_000): List<MasterCrosswalkEntity>
+
+	@Query("SELECT m.* FROM dim_master_crosswalk m INNER JOIN bridge_source_manga b ON m.master_work_id = b.master_work_id GROUP BY m.master_work_id")
+	abstract suspend fun findLibraryMasters(): List<MasterCrosswalkEntity>
+
+	@Query("SELECT * FROM dim_master_crosswalk WHERE mangaupdates_id = :mangaUpdatesId LIMIT 1")
+	abstract suspend fun findByMangaUpdatesId(mangaUpdatesId: String): MasterCrosswalkEntity?
 
 	@Query("SELECT DISTINCT master_work_id FROM dim_master_crosswalk_fts WHERE dim_master_crosswalk_fts MATCH :ftsQuery LIMIT :limit")
 	abstract suspend fun searchMasterIdsFts(ftsQuery: String, limit: Int = 12): List<Long>

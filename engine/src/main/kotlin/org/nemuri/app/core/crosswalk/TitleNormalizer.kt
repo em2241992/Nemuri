@@ -56,6 +56,15 @@ object TitleNormalizer {
 		return tokens.joinToString(" ")
 	}
 
+	fun toCleanQuery(raw: String): String {
+		if (raw.isBlank()) return ""
+		val nfkc = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+		var stripped = BRACKETED_TAG_REGEX.replace(nfkc, " ")
+		stripped = EDITION_QUALIFIER_REGEX.replace(stripped, " ")
+		val cleaned = stripped.replace(Regex("""\s+"""), " ").trim()
+		return cleaned.ifBlank { raw.trim() }
+	}
+
 	fun extractAltTitles(altTitle: String?): List<String> {
 		if (altTitle.isNullOrBlank()) return emptyList()
 		return altTitle.split('\n', ';', '|')

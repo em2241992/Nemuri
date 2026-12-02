@@ -1,0 +1,68 @@
+name: Update Master Crosswalk Snapshot
+
+on:
+  schedule:
+    - cron: '0 6 * * 0' # Weekly every Sunday at 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      max_mangadex_pages:
+        description: 'MangaDex v5 pages to fetch (100/page)'
+        required: false
+        default: '100'
+      max_anilist_pages:
+        description: 'AniList GraphQL pages to fetch (50/page)'
+        required: false
+        default: '200'
+      max_mu_enrich:
+        description: 'MangaUpdates API v1 series enrichment cap per run'
+        required: false
+        default: '500'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install -r tools/crosswalk-builder/requirements.txt
+
+      - name: Download existing snapshot for incremental enrichment (if present)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          if gh release download latest-crosswalk --pattern "crosswalk_snapshot.db.gz" --dir dist; then
+            gzip -df dist/crosswalk_snapshot.db.gz
+          else
+            echo "No prior latest-crosswalk release found; starting fresh snapshot."
+          fi
+
+      - name: Build 3-source Crosswalk snapshot DB
+        env:
+          ANILIST_TOKEN: ${{ secrets.ANILIST_TOKEN }}
+        run: |
+          python tools/crosswalk-builder/build_crosswalk.py \
+            --max-mangadex-pages "${{ github.event.inputs.max_mangadex_pages || '100' }}" \
+            --max-anilist-pages "${{ github.event.inputs.max_anilist_pages || '200' }}" \
+            --max-mu-enrich "${{ github.event.inputs.max_mu_enrich || '500' }}" \
+            --db-out dist/crosswalk_snapshot.db
+
+      - name: Publish rolling latest-crosswalk GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-crosswalk
+          name: Nemuri Master Crosswalk Snapshot (Rolling)
+          body: Automated 3-source (MangaDex + AniList + MangaUpdates) Room v42 SQLite Crosswalk snapshot.
+          files: |
+            dist/crosswalk_snapshot.db.gz
+            dist/crosswalk_snapshot.db
