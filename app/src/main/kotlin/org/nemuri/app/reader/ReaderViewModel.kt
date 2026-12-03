@@ -366,6 +366,7 @@ class ReaderViewModel @Inject constructor(
 	private var chapterLoadJob: Job? = null
 	private var autosaveJob: Job? = null
 	private var neuralPreloadJob: Job? = null
+	private var lastPreloadGlobalIndex: Int = -1
 	private var spotOcrJob: Job? = null
 	private var fullPageOcrJob: Job? = null
 	private val bookmarkTargetFlow = MutableStateFlow<Triple<Manga, Long, Int>?>(null)
@@ -924,6 +925,13 @@ class ReaderViewModel @Inject constructor(
 			}
 		}
 
+		// Cancel stale network & neural lookahead jobs when jumping/scrubbing outside [P - 2, P + 3].
+		val isLargeJump = lastPreloadGlobalIndex >= 0 && kotlin.math.abs(globalIndex - lastPreloadGlobalIndex) > 2
+		if (isLargeJump || switchedChapter) {
+			pageLoader.retainPagesInWindow(pages = pages, centerIndex = globalIndex, radiusBefore = 2, radiusAfter = 3)
+		}
+		lastPreloadGlobalIndex = globalIndex
+
 		// Cancel stale neural lookahead jobs behind or far ahead of the current page immediately.
 		val lookaheadWindow = settings.npuUpscaleLookaheadPages.coerceAtLeast(1)
 		pageUpscaleEngine.cancelStaleLookahead(
@@ -1017,7 +1025,11 @@ class ReaderViewModel @Inject constructor(
 	}
 
 	fun jumpToMangaPage(globalIndex: Int) {
-		val clamped = globalIndex.coerceIn(0, (_uiState.value.pages.size - 1).coerceAtLeast(0))
+		val pages = _uiState.value.pages
+		val clamped = globalIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+		if (pages.isNotEmpty()) {
+			pageLoader.retainPagesInWindow(pages = pages, centerIndex = clamped, radiusBefore = 2, radiusAfter = 3)
+		}
 		onMangaPageSelected(clamped)
 		_pagerJumpCommand.tryEmit(clamped)
 	}

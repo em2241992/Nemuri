@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -66,6 +67,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +75,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -87,10 +91,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.SubcomposeAsyncImage
+import kotlinx.coroutines.flow.filter
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.favicon.faviconUri
 import org.koitharu.kotatsu.explore.data.SourcesSortOrder
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.navigation.AppTab
+import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.HeaderSquareAction
 import org.nemuri.app.ui.components.NemuriEmptyState
@@ -127,6 +134,19 @@ fun ExploreScreen(
 	var showSortAndLanguageSheet by remember { mutableStateOf(false) }
 	var actionTargetTile by remember { mutableStateOf<ExploreSourceTile?>(null) }
 	var languagePickerTile by remember { mutableStateOf<ExploreSourceTile?>(null) }
+	val gridState = rememberLazyGridState()
+	val searchFocusRequester = remember { FocusRequester() }
+	val tabReselectEvents = LocalTabReselectEvents.current
+	LaunchedEffect(tabReselectEvents) {
+		tabReselectEvents.filter { it == AppTab.EXPLORE }.collect {
+			val scrolledDown = gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
+			if (scrolledDown) {
+				if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
+			} else {
+				runCatching { searchFocusRequester.requestFocus() }
+			}
+		}
+	}
 
 	Column(modifier = Modifier.fillMaxSize()) {
 		// Top Search Header with consolidated Tune (Display / Filter) and Settings icons
@@ -136,6 +156,7 @@ fun ExploreScreen(
 			onSearchSubmit = { onOpenGlobalSearch(uiState.sourceQuery.trim()) },
 			onTuneClick = { showSortAndLanguageSheet = true },
 			onSettingsClick = onOpenSettings,
+			searchFocusRequester = searchFocusRequester,
 		)
 
 		// Segmented Tabs: Manga | Novels | Manage
@@ -201,6 +222,7 @@ fun ExploreScreen(
 		}
 
 		LazyVerticalGrid(
+			state = gridState,
 			columns = columnsSpec,
 			modifier = Modifier.fillMaxSize(),
 			contentPadding = PaddingValues(
@@ -732,6 +754,7 @@ private fun ExploreTopBar(
 	onSearchSubmit: () -> Unit,
 	onTuneClick: () -> Unit,
 	onSettingsClick: () -> Unit,
+	searchFocusRequester: FocusRequester? = null,
 ) {
 	val searchShape = NemuriTheme.shape(24.dp)
 	val pillShape = NemuriTheme.pillShape()
@@ -800,7 +823,11 @@ private fun ExploreTopBar(
 							cursorBrush = SolidColor(NemuriTheme.colors.cyan),
 							keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
 							keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-							modifier = Modifier.fillMaxWidth(),
+							modifier = Modifier
+								.fillMaxWidth()
+								.let { base ->
+									if (searchFocusRequester != null) base.focusRequester(searchFocusRequester) else base
+								},
 						)
 					}
 

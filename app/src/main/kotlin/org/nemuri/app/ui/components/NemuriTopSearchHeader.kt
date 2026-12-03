@@ -35,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextRange
@@ -133,6 +135,7 @@ fun NemuriTopSearchHeader(
 	onPillTrailingClick: (() -> Unit)? = null,
 	onTuneClick: (() -> Unit)? = null,
 	onSettingsClick: () -> Unit,
+	searchFocusRequester: FocusRequester? = null,
 	modifier: Modifier = Modifier,
 ) {
 	Surface(
@@ -219,7 +222,11 @@ fun NemuriTopSearchHeader(
 							cursorBrush = SolidColor(NemuriTheme.colors.cyan),
 							keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
 							keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-							modifier = Modifier.fillMaxWidth(),
+							modifier = Modifier
+								.fillMaxWidth()
+								.let { base ->
+									if (searchFocusRequester != null) base.focusRequester(searchFocusRequester) else base
+								},
 						)
 					}
 

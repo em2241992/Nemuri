@@ -3,6 +3,7 @@ package org.nemuri.app.ui.details
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.PowerManager
 import android.text.format.DateUtils
 import androidx.compose.runtime.Immutable
 import androidx.core.text.HtmlCompat
@@ -77,6 +78,8 @@ import org.koitharu.kotatsu.reader.domain.DetectReaderModeUseCase
 import org.koitharu.kotatsu.reader.domain.PageLoader
 import org.koitharu.kotatsu.reader.domain.PageUpscaleEngine
 import org.nemuri.app.core.ai.WhereWasICacheStore
+import org.nemuri.app.core.cache.ChapterPageManifestCache
+import org.nemuri.app.core.cache.MangaSeedCache
 import org.koitharu.kotatsu.core.ui.util.reverseAsync
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.details.data.MangaDetails
@@ -329,6 +332,8 @@ class MangaDetailsViewModel @Inject constructor(
 	private var recapJob: Job? = null
 	private var smartPrefetchJob: Job? = null
 	private var recapPrefetchObserverJob: Job? = null
+	private var manifestPreResolveJob: Job? = null
+	private var preResolvedManifestChapterId: Long = 0L
 	private var prewarmJob: Job? = null
 	private val sessionPrefetchedRecapKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 	private var translateJob: Job? = null
@@ -521,6 +526,8 @@ class MangaDetailsViewModel @Inject constructor(
 		recapJob?.cancel()
 		smartPrefetchJob?.cancel()
 		recapPrefetchObserverJob?.cancel()
+		manifestPreResolveJob?.cancel()
+		preResolvedManifestChapterId = 0L
 		translateJob?.cancel()
 		generatingRecapFlow.value = false
 		selectedRecapDepthFlow.value = null
@@ -537,11 +544,28 @@ class MangaDetailsViewModel @Inject constructor(
 		relatedFlow.value = emptyList()
 		refreshActiveAiEngineLabel()
 
-		val cachedManga = MangaTransferCache.get(mangaId)
+		val cachedManga = MangaSeedCache.get(mangaId) ?: MangaTransferCache.get(mangaId)
 		val savedOrder = settings.getChaptersSortOrder(mangaId)
 		controlsFlow.value = DetailsChapterControls(sortOrder = savedOrder)
 		if (cachedManga != null) {
 			rawDetailsFlow.value = MangaDetails(cachedManga).withChaptersOrder(savedOrder)
+			_uiState.update { current ->
+				current.copy(
+					mangaId = mangaId,
+					manga = cachedManga,
+					title = cachedManga.title,
+					altTitle = cachedManga.altTitle?.takeIf { it.isNotBlank() && it != cachedManga.title },
+					coverUrl = if (!settings.isBackdropEnabled) {
+						cachedManga.largeCoverUrl ?: cachedManga.coverUrl
+					} else {
+						cachedManga.coverUrl
+					},
+					backdropUrl = cachedManga.largeCoverUrl ?: cachedManga.coverUrl,
+					sourceTitle = cachedManga.source.getTitle(context),
+					authorsLabel = cachedManga.authors.joinToString(", "),
+					isLoading = false,
+				)
+			}
 		} else {
 			rawDetailsFlow.value = null
 		}
@@ -1810,7 +1834,50 @@ class MangaDetailsViewModel @Inject constructor(
 			}.flowOn(Dispatchers.Default)
 				.collect { state ->
 					_uiState.value = state
+					if (state.details?.isLoaded == true) {
+						val targetManga = state.manga
+						val targetChapterId = state.primaryChapterId
+						val targetChapter = if (targetManga != null && targetChapterId != null) {
+							state.details.allChapters.firstOrNull { it.id == targetChapterId }
+						} else {
+							null
+						}
+						if (targetManga != null && targetChapter != null) {
+							preResolvePrimaryChapterManifest(targetManga, targetChapter)
+						}
+					}
 				}
+		}
+	}
+
+	private fun preResolvePrimaryChapterManifest(manga: Manga, chapter: MangaChapter) {
+		if (preResolvedManifestChapterId == chapter.id) return
+		if (chapter.source == LocalMangaSource ||
+			manga.isEpub ||
+			manga.url.endsWith(".pdf", ignoreCase = true) ||
+			manga.source.isNovelSource
+		) {
+			return
+		}
+		val powerManager = context.getSystemService(PowerManager::class.java)
+		if (powerManager?.isPowerSaveMode == true) return
+		if (ChapterPageManifestCache.get(chapter.id) != null) {
+			preResolvedManifestChapterId = chapter.id
+			return
+		}
+		preResolvedManifestChapterId = chapter.id
+		manifestPreResolveJob?.cancel()
+		manifestPreResolveJob = viewModelScope.launch(Dispatchers.IO) {
+			runCatchingCancellable {
+				val pages = mangaRepositoryFactory.create(chapter.source).getPages(manga, chapter)
+				if (pages.isNotEmpty()) {
+					ChapterPageManifestCache.put(chapter.id, pages)
+				}
+			}.onFailure {
+				if (preResolvedManifestChapterId == chapter.id) {
+					preResolvedManifestChapterId = 0L
+				}
+			}
 		}
 	}
 

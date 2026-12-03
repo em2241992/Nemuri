@@ -2,11 +2,18 @@ package org.nemuri.app.navigation
 
 import android.content.Intent
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import org.koitharu.kotatsu.core.nav.AppRouter
+
+val LocalTabReselectEvents = compositionLocalOf<SharedFlow<AppTab>> {
+	MutableSharedFlow()
+}
 
 const val EXTRA_OPEN_MIGRATE_MANGA_ID = "nemuri.extra.OPEN_MIGRATE_MANGA_ID"
 

@@ -13,6 +13,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaPage
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
+import org.nemuri.app.core.cache.ChapterPageManifestCache
 import javax.inject.Inject
 
 private const val PAGES_TRIM_THRESHOLD = 120
@@ -68,8 +69,18 @@ class ChaptersLoader @Inject constructor(
 		val nextId = findAdjacentChapter(manga, currentId, isNext = true)?.id ?: return null
 		val chapter = mutex.withLock { chapters[nextId] } ?: return null
 		if (chapter.source.isNovelSource) return null
+		val cachedPages = ChapterPageManifestCache.get(nextId)
+		if (!cachedPages.isNullOrEmpty()) {
+			return cachedPages.mapIndexed { index, page ->
+				ReaderPage(page, index, nextId)
+			}
+		}
 		val repo = mangaRepositoryFactory.create(chapter.source) as? CachingMangaRepository ?: return null
-		return repo.getPages(checkNotNull(this.manga), chapter).mapIndexed { index, page ->
+		return repo.getPages(checkNotNull(this.manga), chapter).also { pages ->
+			if (pages.isNotEmpty()) {
+				ChapterPageManifestCache.put(nextId, pages)
+			}
+		}.mapIndexed { index, page ->
 			ReaderPage(page, index, nextId)
 		}
 	}
@@ -86,6 +97,7 @@ class ChaptersLoader @Inject constructor(
 
 	/** Chapters whose download was just deleted are read from the source again. */
 	suspend fun onDownloadsDeleted(ids: Set<Long>) = mutex.withLock {
+		ids.forEach(ChapterPageManifestCache::invalidate)
 		manga?.chapters?.forEach {
 			if (it.id in ids) {
 				chapters.put(it.id, it)
@@ -128,8 +140,18 @@ class ChaptersLoader @Inject constructor(
 	private suspend fun loadChapter(chapterId: Long): List<ReaderPage> {
 		// init() refills the list while the details refresh, which preloading no longer waits for
 		val chapter = checkNotNull(mutex.withLock { chapters[chapterId] }) { "Requested chapter not found" }
+		val cachedPages = ChapterPageManifestCache.get(chapterId)
+		if (!cachedPages.isNullOrEmpty()) {
+			return cachedPages.mapIndexed { index, page ->
+				ReaderPage(page, index, chapterId)
+			}
+		}
 		val repo = mangaRepositoryFactory.create(chapter.source)
-		return repo.getPages(checkNotNull(manga), chapter).mapIndexed { index, page ->
+		return repo.getPages(checkNotNull(manga), chapter).also { pages ->
+			if (pages.isNotEmpty()) {
+				ChapterPageManifestCache.put(chapterId, pages)
+			}
+		}.mapIndexed { index, page ->
 			ReaderPage(page, index, chapterId)
 		}
 	}

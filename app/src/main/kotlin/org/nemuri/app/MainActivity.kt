@@ -45,12 +45,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.reader.ui.ReaderState
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.AppDestination
 import org.nemuri.app.navigation.AppTab
 import org.nemuri.app.navigation.ExternalIntentOutcome
 import org.nemuri.app.navigation.ExternalIntentRouter
+import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.navigation.NemuriNavController
 import org.nemuri.app.navigation.NemuriShellUiState
@@ -233,6 +236,17 @@ private fun NemuriAppRoot(
 	val reduceMotion = LocalReducedMotion.current
 	val saveableStateHolder = rememberSaveableStateHolder()
 	var backGestureProgress by remember { mutableFloatStateOf(0f) }
+	val tabReselectFlow = remember { MutableSharedFlow<AppTab>(extraBufferCapacity = 4) }
+	val handleSelectTab: (AppTab) -> Unit = { clickedTab ->
+		if (navController.currentDestination is AppDestination.TabRoot &&
+			navController.currentTab == clickedTab
+		) {
+			NemuriHaptics.tick(context)
+			tabReselectFlow.tryEmit(clickedTab)
+		} else {
+			navController.selectTab(clickedTab)
+		}
+	}
 
 	PredictiveBackHandler(
 		enabled = !isOnboardingActive &&
@@ -256,6 +270,7 @@ private fun NemuriAppRoot(
 			LocalSharedTransitionScope provides this,
 			LocalLayoutStudioPrefs provides layoutPrefs,
 			LocalDensity provides scaledDensity,
+			LocalTabReselectEvents provides tabReselectFlow,
 		) {
 			val dockToastBottom = if (!isWideLayout && showRootNavChrome) {
 				rememberRootTabBottomPadding(hasBottomDock = true, extraBottom = 4.dp)
@@ -274,7 +289,7 @@ private fun NemuriAppRoot(
 							currentTab = navController.currentTab,
 							unreadFeedCount = shellState.unreadFeedCount,
 							hasExtensionUpdates = shellState.hasExtensionUpdates,
-							onSelectTab = navController::selectTab,
+							onSelectTab = handleSelectTab,
 							modifier = Modifier.fillMaxHeight(),
 						)
 					}
@@ -679,7 +694,7 @@ private fun NemuriAppRoot(
 							recentReads = shellState.recentReads,
 							isCompactHeight = layoutPrefs.isNavBarCompact,
 							labelVisibility = layoutPrefs.navLabelVisibility,
-							onSelectTab = navController::selectTab,
+							onSelectTab = handleSelectTab,
 							onContinueReading = handleContinueReading,
 							onToggleIncognito = shellViewModel::toggleIncognito,
 						)
@@ -692,7 +707,7 @@ private fun NemuriAppRoot(
 							recentReads = shellState.recentReads,
 							isCompactHeight = layoutPrefs.isNavBarCompact,
 							labelVisibility = layoutPrefs.navLabelVisibility,
-							onSelectTab = navController::selectTab,
+							onSelectTab = handleSelectTab,
 							onContinueReading = handleContinueReading,
 							onToggleIncognito = shellViewModel::toggleIncognito,
 						)

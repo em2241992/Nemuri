@@ -8,6 +8,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -74,10 +75,11 @@ interface NetworkModule {
 			// parallelism one download uses, leaving nothing for the reader or covers to the same host:
 			// they queued behind it instead of running. 8 keeps a browser-like posture (6-8 per host)
 			// while leaving room for reading during a download; callers stay the real limit.
+			connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
 			dispatcher(
 				Dispatcher().apply {
-					maxRequests = 64
-					maxRequestsPerHost = 8
+					maxRequests = 48
+					maxRequestsPerHost = 6
 				},
 			)
 			connectTimeout(20, TimeUnit.SECONDS)

@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -66,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -85,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.filter
 import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.prefs.CoverAspectRatio
@@ -95,6 +100,8 @@ import org.koitharu.kotatsu.core.prefs.QuickScrollButtonsMode
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.nemuri.app.browser.CloudFlareActivity
 import org.nemuri.app.browser.NemuriBrowserActivity
+import org.nemuri.app.navigation.AppTab
+import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.CornerSafeCoverProgressBar
 import org.nemuri.app.ui.components.LayoutStudioPrefs
@@ -150,6 +157,47 @@ fun FeedScreen(
 	var showClearDialog by remember { mutableStateOf(false) }
 	var showHomeSourcePicker by remember { mutableStateOf(false) }
 	var showFeedDisplaySheet by remember { mutableStateOf(false) }
+	val hubListState = rememberLazyListState()
+	val updatesListState = rememberLazyListState()
+	val galleryGridState = rememberLazyGridState()
+	val forYouListState = rememberLazyListState()
+	val searchFocusRequester = remember { FocusRequester() }
+	val tabReselectEvents = LocalTabReselectEvents.current
+
+	LaunchedEffect(tabReselectEvents, uiState.mode) {
+		tabReselectEvents.filter { it == AppTab.FEED }.collect {
+			when (uiState.mode) {
+				FeedScreenMode.HUB -> {
+					if (hubListState.firstVisibleItemIndex > 0 || hubListState.firstVisibleItemScrollOffset > 0) {
+						if (hubListState.firstVisibleItemIndex > 30) hubListState.scrollToItem(0) else hubListState.animateScrollToItem(0)
+					} else {
+						runCatching { searchFocusRequester.requestFocus() }
+					}
+				}
+				FeedScreenMode.UPDATES -> {
+					if (updatesListState.firstVisibleItemIndex > 0 || updatesListState.firstVisibleItemScrollOffset > 0) {
+						if (updatesListState.firstVisibleItemIndex > 30) updatesListState.scrollToItem(0) else updatesListState.animateScrollToItem(0)
+					} else {
+						runCatching { searchFocusRequester.requestFocus() }
+					}
+				}
+				FeedScreenMode.GALLERY -> {
+					if (galleryGridState.firstVisibleItemIndex > 0 || galleryGridState.firstVisibleItemScrollOffset > 0) {
+						if (galleryGridState.firstVisibleItemIndex > 30) galleryGridState.scrollToItem(0) else galleryGridState.animateScrollToItem(0)
+					} else {
+						runCatching { searchFocusRequester.requestFocus() }
+					}
+				}
+				FeedScreenMode.FOR_YOU -> {
+					if (forYouListState.firstVisibleItemIndex > 0 || forYouListState.firstVisibleItemScrollOffset > 0) {
+						if (forYouListState.firstVisibleItemIndex > 30) forYouListState.scrollToItem(0) else forYouListState.animateScrollToItem(0)
+					} else {
+						runCatching { searchFocusRequester.requestFocus() }
+					}
+				}
+			}
+		}
+	}
 
 	val cfLauncher = rememberLauncherForActivityResult(CloudFlareActivity.Contract()) { solved ->
 		if (solved) viewModel.refreshHomeSource()
@@ -176,6 +224,7 @@ fun FeedScreen(
 			activeFilterCount = activeTuneCount,
 			onTuneClick = { showFeedDisplaySheet = true },
 			onSettingsClick = onOpenSettings,
+			searchFocusRequester = searchFocusRequester,
 		)
 
 		uiState.availableUpdate?.let { update ->
@@ -259,6 +308,7 @@ fun FeedScreen(
 				) {
 					FeedHubView(
 						uiState = uiState,
+						listState = hubListState,
 						cornerRadiusDp = layoutPrefs.cardCornerRadiusDp,
 						aspectRatio = layoutPrefs.coverAspectRatio.ratio,
 						swipeEnabled = layoutPrefs.isSwipeActionsEnabled,
@@ -313,6 +363,7 @@ fun FeedScreen(
 				) {
 					FeedUpdatesListView(
 						uiState = uiState,
+						listState = updatesListState,
 						swipeEnabled = layoutPrefs.isSwipeActionsEnabled,
 						bottomPadding = actionPillBottomPadding,
 						onOpenDetails = onOpenDetails,
@@ -341,6 +392,7 @@ fun FeedScreen(
 				) {
 					FeedGalleryStreamView(
 						uiState = uiState,
+						gridState = galleryGridState,
 						layoutPrefs = layoutPrefs,
 						gridColumns = feedGridColumns,
 						bottomPadding = baseBottomPadding,
@@ -360,6 +412,7 @@ fun FeedScreen(
 				) {
 					FeedForYouView(
 						uiState = uiState,
+						listState = forYouListState,
 						layoutPrefs = layoutPrefs,
 						gridColumns = feedGridColumns,
 						bottomPadding = baseBottomPadding,
@@ -955,6 +1008,7 @@ private fun FeedHubView(
 	onMarkOrDismissEntry: (FeedEntryItem) -> Unit,
 	onEnableSuggestions: () -> Unit,
 	onDismissSuggestions: () -> Unit,
+	listState: LazyListState = rememberLazyListState(),
 ) {
 	val hasAnyContent = uiState.showSuggestionsOptIn ||
 		uiState.continueReading.isNotEmpty() ||
@@ -963,7 +1017,6 @@ private fun FeedHubView(
 		uiState.discoveryPreview.isNotEmpty() ||
 		uiState.recentlyAdded.isNotEmpty()
 
-	val listState = rememberLazyListState()
 	val scrollAdapter = rememberNemuriScrollAdapter(listState)
 
 	Box(modifier = Modifier.fillMaxSize()) {
@@ -1443,8 +1496,8 @@ private fun FeedUpdatesListView(
 	onOpenClearAllDialog: () -> Unit,
 	onDownload: (FeedEntryItem) -> Unit,
 	onMarkOrDismiss: (FeedEntryItem) -> Unit,
+	listState: LazyListState = rememberLazyListState(),
 ) {
-	val listState = rememberLazyListState()
 	val scrollAdapter = rememberNemuriScrollAdapter(listState)
 	val updatesDateLabels = remember(uiState.groups) {
 		buildList {
@@ -1591,6 +1644,7 @@ private fun FeedGalleryStreamView(
 	onOpenDetails: (Manga, String?) -> Unit,
 	onOpenChapter: (Manga, Long) -> Unit,
 	onCheckNow: () -> Unit,
+	gridState: LazyGridState = rememberLazyGridState(),
 ) {
 	if (uiState.galleryEntries.isEmpty()) {
 		Box(
@@ -1622,7 +1676,6 @@ private fun FeedGalleryStreamView(
 	val badgeInset = cornerSafeBadgeInset(safeCorner)
 	val hInset = cornerSafeHorizontalPadding(safeCorner)
 	val bInset = cornerSafeBottomPadding(safeCorner)
-	val gridState = rememberLazyGridState()
 	val gridAdapter = rememberNemuriScrollAdapter(gridState)
 
 	Box(modifier = Modifier.fillMaxSize()) {
@@ -1775,6 +1828,7 @@ private fun FeedForYouView(
 	onRefresh: () -> Unit,
 	onEnableSuggestions: () -> Unit,
 	onDismissSuggestions: () -> Unit,
+	listState: LazyListState = rememberLazyListState(),
 ) {
 	if (uiState.enabledSources.isEmpty()) {
 		Column(
@@ -1818,7 +1872,6 @@ private fun FeedForYouView(
 		uiState.discoveryGridItems.chunked(gridColumns.coerceIn(2, 6))
 	}
 
-	val listState = rememberLazyListState()
 	val scrollAdapter = rememberNemuriScrollAdapter(listState)
 	val forYouCalloutLabels = remember(uiState.showSuggestionsOptIn, uiState.discoveryGenres, uiState.discoverySections, gridRows) {
 		buildList {

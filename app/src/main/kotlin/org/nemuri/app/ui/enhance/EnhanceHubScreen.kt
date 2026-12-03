@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -46,6 +47,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,10 +64,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.filter
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
 import org.koitharu.kotatsu.reader.domain.ReaderShaderConfig
 import org.nemuri.app.BuildConfig
 import org.nemuri.app.core.config.NemuriTuningDefaults
+import org.nemuri.app.navigation.AppTab
+import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.ui.components.AiUpscalePreviewSheet
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
 import org.nemuri.app.ui.components.NemuriSegmentedTabBar
@@ -108,6 +113,15 @@ fun EnhanceHubScreen(
 	var selectedTab by rememberSaveable { mutableStateOf(EnhanceHubTab.OVERVIEW) }
 	var showAiPreviewSheet by rememberSaveable { mutableStateOf(false) }
 	var showRecapDialog by rememberSaveable { mutableStateOf(false) }
+	val listState = rememberLazyListState()
+	val tabReselectEvents = LocalTabReselectEvents.current
+	LaunchedEffect(tabReselectEvents) {
+		tabReselectEvents.filter { it == AppTab.ENHANCE }.collect {
+			if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+				if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+			}
+		}
+	}
 
 	Column(modifier = Modifier.fillMaxSize()) {
 		NemuriTopSearchHeader(
@@ -139,6 +153,7 @@ fun EnhanceHubScreen(
 		)
 
 		LazyColumn(
+			state = listState,
 			modifier = Modifier.fillMaxSize(),
 			contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
 			verticalArrangement = Arrangement.spacedBy(14.dp),

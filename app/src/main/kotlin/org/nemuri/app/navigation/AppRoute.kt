@@ -3,6 +3,7 @@ package org.nemuri.app.navigation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.core.cache.MangaSeedCache
 import java.util.concurrent.ConcurrentHashMap
 
 enum class AppTab(val label: String) {
@@ -57,6 +58,7 @@ object MangaTransferCache {
 	private val cache = ConcurrentHashMap<Long, Manga>()
 
 	fun put(manga: Manga) {
+		MangaSeedCache.put(manga)
 		if (cache.size >= MAX_ENTRIES) {
 			val oldestKey = cache.keys().asSequence().firstOrNull()
 			if (oldestKey != null) {
@@ -66,7 +68,7 @@ object MangaTransferCache {
 		cache[manga.id] = manga
 	}
 
-	fun get(mangaId: Long): Manga? = cache[mangaId]
+	fun get(mangaId: Long): Manga? = cache[mangaId] ?: MangaSeedCache.get(mangaId)
 }
 
 object PendingScrobblerAuth {

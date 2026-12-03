@@ -75,6 +75,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -105,8 +107,11 @@ import org.koitharu.kotatsu.core.prefs.MangaCardStyle
 import org.koitharu.kotatsu.core.prefs.QuickScrollButtonsMode
 import org.koitharu.kotatsu.core.prefs.SelectionMenuStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.filter
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.navigation.AppTab
+import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaComfortableGridCard
@@ -162,6 +167,29 @@ fun LibraryScreen(
 			uiState.listMode == ListMode.DETAILED_LIST -> MangaCardStyle.DETAILED_LIST
 		layoutPrefs.cardStyle == MangaCardStyle.COMFORTABLE -> MangaCardStyle.COMFORTABLE
 		else -> MangaCardStyle.COMPACT
+	}
+	val listState = rememberLazyListState()
+	val gridState = rememberLazyGridState()
+	val searchFocusRequester = remember { FocusRequester() }
+	val tabReselectEvents = LocalTabReselectEvents.current
+	LaunchedEffect(tabReselectEvents, effectiveCardStyle) {
+		tabReselectEvents.filter { it == AppTab.LIBRARY }.collect {
+			val isList = effectiveCardStyle == MangaCardStyle.DETAILED_LIST
+			val scrolledDown = if (isList) {
+				listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+			} else {
+				gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
+			}
+			if (scrolledDown) {
+				if (isList) {
+					if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+				} else {
+					if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
+				}
+			} else {
+				runCatching { searchFocusRequester.requestFocus() }
+			}
+		}
 	}
 
 	val orderedIds = remember(uiState.items) { uiState.items.map { it.manga.id } }
@@ -242,6 +270,7 @@ fun LibraryScreen(
 					onPillTrailingClick = viewModel::checkForUpdatesNow,
 					onTuneClick = { showDisplaySheet = true },
 					onSettingsClick = onOpenSettings,
+					searchFocusRequester = searchFocusRequester,
 				)
 			}
 
@@ -476,7 +505,6 @@ fun LibraryScreen(
 				}
 
 				effectiveCardStyle == MangaCardStyle.DETAILED_LIST -> {
-					val listState = rememberLazyListState()
 					val listAdapter = rememberNemuriScrollAdapter(listState)
 					Box(modifier = Modifier.fillMaxSize()) {
 						LazyColumn(
@@ -541,7 +569,6 @@ fun LibraryScreen(
 				}
 
 				else -> {
-					val gridState = rememberLazyGridState()
 					val gridAdapter = rememberNemuriScrollAdapter(gridState)
 					Box(modifier = Modifier.fillMaxSize()) {
 						LazyVerticalGrid(

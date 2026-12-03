@@ -63,15 +63,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.filter
 import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.navigation.AppTab
+import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaListRow
@@ -117,6 +121,20 @@ fun HistoryScreen(
 			)
 			if (result == SnackbarResult.ActionPerformed) {
 				viewModel.undoDelete(event.handle)
+			}
+		}
+	}
+
+	val listState = rememberLazyListState()
+	val searchFocusRequester = remember { FocusRequester() }
+	val tabReselectEvents = LocalTabReselectEvents.current
+	LaunchedEffect(tabReselectEvents) {
+		tabReselectEvents.filter { it == AppTab.HISTORY }.collect {
+			val scrolledDown = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+			if (scrolledDown) {
+				if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+			} else {
+				runCatching { searchFocusRequester.requestFocus() }
 			}
 		}
 	}
@@ -167,6 +185,7 @@ fun HistoryScreen(
 					placeholder = "Search history…",
 					onTuneClick = { showOptionsSheet = true },
 					onSettingsClick = onOpenSettings,
+					searchFocusRequester = searchFocusRequester,
 				)
 			}
 
@@ -219,7 +238,6 @@ fun HistoryScreen(
 				}
 
 				else -> {
-					val listState = rememberLazyListState()
 					val listAdapter = rememberNemuriScrollAdapter(listState)
 					val safeRowCorner = layoutPrefs.cardCornerRadiusDp.coerceIn(8, 18)
 					val historyDateLabels = remember(uiState.groups, uiState.groupByDate) {

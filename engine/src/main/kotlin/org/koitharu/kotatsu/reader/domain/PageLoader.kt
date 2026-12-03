@@ -106,6 +106,39 @@ class PageLoader @Inject constructor(
 	private val edgeDetector = EdgeDetector(context)
 
 	/**
+	 * Immediately cancels pending/in-flight page downloads whose page index in [current]'s chapter
+	 * falls outside `[centerRawIndex - radiusBefore, centerRawIndex + radiusAfter]`, leaving already
+	 * completed disk cache files intact so scrubber jumps devote bandwidth to the visible viewport.
+	 */
+	@AnyThread
+	fun retainPagesInWindow(
+		pages: List<ReaderPage>,
+		centerIndex: Int,
+		radiusBefore: Int = 2,
+		radiusAfter: Int = 3,
+	) {
+		val centerPage = pages.getOrNull(centerIndex) ?: return
+		val minIdx = centerPage.index - radiusBefore
+		val maxIdx = centerPage.index + radiusAfter
+		val keepIds = HashSet<Long>()
+		for (p in pages) {
+			if (p.chapterId == centerPage.chapterId && p.index in minIdx..maxIdx) {
+				keepIds.add(p.id)
+			}
+		}
+		synchronized(tasks) {
+			preloadJob?.cancel()
+			preloadJob = null
+			preloadPageId = 0L
+			tasks.forEach { id, task ->
+				if (task.isActive && id !in keepIds && !isShown(id)) {
+					task.cancel()
+				}
+			}
+		}
+	}
+
+	/**
 	 * Mihon's preloading: the pages around [current] first, then the rest of its chapter a few more at a time,
 	 * then [nextChapter] one page at a time. Near the chapter's end the next chapter's first pages come before
 	 * the pages already passed. Without "Content preloading" only the pages next to [current] load, plus the
@@ -129,8 +162,8 @@ class PageLoader @Inject constructor(
 				val forwardChunks = if (online) {
 					buildList {
 						chapter.getOrNull(index)?.let(::add)
-						chapter.getOrNull(index - 1)?.let(::add)
 						chapter.getOrNull(index + 1)?.let(::add)
+						chapter.getOrNull(index - 1)?.let(::add)
 						if (index < chapter.lastIndex - 1) addAll(chapter.subList(index + 2, chapter.size))
 					}.filter { it.index in window }.rollingChunked(3, 5)
 				} else {
@@ -159,6 +192,10 @@ class PageLoader @Inject constructor(
 					tasks.forEach { id, task ->
 						if (task.isActive && id !in keep && !isShown(id)) task.cancel()
 					}
+				}
+				chapter.getOrNull(index)?.let { currentPage ->
+					// Always prioritize visible page P first before starting neighbor/forward prefetch
+					preloadOnce(currentPage, pace = false, checkDisk = true)?.join()
 				}
 				forwardChunks.forEachIndexed { i, chunk ->
 					// The first chunk is what the reader shows now, so it never waits for a source's slowdown

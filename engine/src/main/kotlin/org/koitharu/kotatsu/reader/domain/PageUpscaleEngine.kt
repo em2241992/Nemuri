@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,6 +68,29 @@ class PageUpscaleEngine @Inject constructor(
 	private val activeAuxiliaryJobs = ConcurrentHashMap.newKeySet<Job>()
 	@Volatile
 	private var warmJob: Job? = null
+	private val idleTimerLock = Any()
+	@Volatile
+	private var idleEvictionJob: Job? = null
+
+	private fun cancelIdleEviction() {
+		synchronized(idleTimerLock) {
+			idleEvictionJob?.cancel()
+			idleEvictionJob = null
+		}
+	}
+
+	private fun scheduleIdleEvictionIfIdle() {
+		if (!runner.isSupported || inFlight.isNotEmpty()) return
+		synchronized(idleTimerLock) {
+			idleEvictionJob?.cancel()
+			idleEvictionJob = engineScope.launch {
+				delay(IDLE_SESSION_TIMEOUT_MS)
+				if (inFlight.isEmpty()) {
+					runCatching { runner.closeSession() }
+				}
+			}
+		}
+	}
 
 	private data class InFlightTask(
 		val pageIndex: Int,
@@ -95,11 +119,13 @@ class PageUpscaleEngine @Inject constructor(
 		val resolvedModel = modelManager.resolveActiveReadyModel(isWebtoon = isWebtoon) ?: return
 		if (isBatterySaverOrLowRam()) return
 		val accel = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator)
+		cancelIdleEviction()
 		warmJob?.cancel()
 		warmJob = engineScope.launch {
 			runCatching {
 				runner.warmSession(resolvedModel.second, accel)
 			}
+			scheduleIdleEvictionIfIdle()
 		}
 	}
 
@@ -150,10 +176,11 @@ class PageUpscaleEngine @Inject constructor(
 			}
 		}
 		val residency = NpuRamResidency.fromKey(settings.npuRamResidencyKey)
-		if (residency == NpuRamResidency.READER_OPEN) {
+		if (!settings.isNeuralUpscaleEnabled || residency == NpuRamResidency.READER_OPEN) {
 			releaseSession()
 		} else {
 			runner.onReaderClosed(residency)
+			scheduleIdleEvictionIfIdle()
 		}
 	}
 
@@ -267,6 +294,7 @@ class PageUpscaleEngine @Inject constructor(
 					}
 				}
 
+				cancelIdleEviction()
 				upscaled = runner.upscaleBitmap2x(
 					source = decoded,
 					modelFile = modelFile,
@@ -310,6 +338,7 @@ class PageUpscaleEngine @Inject constructor(
 				decoded?.recycle()
 				upscaled?.recycle()
 				inFlight.remove(key, ownTask)
+				scheduleIdleEvictionIfIdle()
 			}
 		}
 		ownTask.job = workerJob
@@ -326,6 +355,7 @@ class PageUpscaleEngine @Inject constructor(
 		cacheDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
 
 	suspend fun clearCache() = withContext(Dispatchers.IO) {
+		cancelIdleEviction()
 		inFlight.values.forEach {
 			it.job?.cancel()
 			it.deferred.complete(null)
@@ -337,6 +367,7 @@ class PageUpscaleEngine @Inject constructor(
 	}
 
 	suspend fun releaseSession() {
+		cancelIdleEviction()
 		inFlight.values.forEach {
 			it.job?.cancel()
 			it.deferred.complete(null)
@@ -475,5 +506,6 @@ class PageUpscaleEngine @Inject constructor(
 		private const val MAX_SOURCE_PIXELS = 4_800_000L
 		private const val MAX_DISK_CACHE_BYTES = 250L * 1024L * 1024L
 		private const val TARGET_AFTER_TRIM_BYTES = 180L * 1024L * 1024L
+		private const val IDLE_SESSION_TIMEOUT_MS = 180_000L
 	}
 }
