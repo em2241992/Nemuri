@@ -33,6 +33,10 @@ class NeuralUpscaleRunner @Inject constructor() {
 
 	fun onTrimMemory(level: Int) = Unit
 
+	fun cancelAllUpscales() = Unit
+
+	suspend fun warmSession(modelFile: File, accelerator: NeuralAccelerator) = Unit
+
 	suspend fun closeSession() = Unit
 
 	companion object {

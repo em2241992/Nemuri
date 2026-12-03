@@ -65,7 +65,7 @@ import kotlin.math.roundToInt
 
 /**
  * Dedicated Enhance & AI Upscaling modal sheet. Contains strictly visual, shader,
- * NPU super-resolution, color correction, and smart-stitch controls — zero typography or Quick Actions.
+ * NPU super-resolution, color correction, and Live Split Compare controls.
  */
 @Composable
 fun ReaderEnhanceSheet(
@@ -88,7 +88,7 @@ fun ReaderEnhanceSheet(
 
 	NemuriModalSheet(
 		title = "Enhance & AI Upscaling",
-		subtitle = "Neural NPU 2x • GPU Shaders • Scan Levels & Stitch",
+		subtitle = "Neural NPU 2x • GPU Shaders & Scan Levels",
 		onDismiss = onDismiss,
 	) {
 		Column(

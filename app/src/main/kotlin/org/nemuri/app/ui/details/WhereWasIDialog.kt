@@ -21,11 +21,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -489,7 +489,7 @@ fun WhereWasIDialog(
 							horizontalArrangement = Arrangement.spacedBy(6.dp),
 						) {
 							Icon(
-								imageVector = Icons.Default.AutoAwesome,
+								imageVector = Icons.Rounded.Bookmark,
 								contentDescription = null,
 								tint = MaterialTheme.colorScheme.primary,
 								modifier = Modifier.size(14.dp),

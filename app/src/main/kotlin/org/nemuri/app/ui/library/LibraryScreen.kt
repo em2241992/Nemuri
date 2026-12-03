@@ -218,12 +218,14 @@ fun LibraryScreen(
 				}
 			} else {
 				val trimmedLibraryQuery = uiState.query.trim()
-				NemuriTopSearchHeader(
+					val localContext = androidx.compose.ui.platform.LocalContext.current
+					NemuriTopSearchHeader(
 					query = uiState.query,
 					onQueryChange = viewModel::setQuery,
 					placeholder = "Search titles, tags, or ask by Resonance…",
 					onSearchSubmit = {
 						if (trimmedLibraryQuery.isNotEmpty()) {
+							org.nemuri.app.core.os.NemuriHaptics.click(localContext)
 							onOpenGlobalSearch(trimmedLibraryQuery)
 						}
 					},
@@ -231,6 +233,7 @@ fun LibraryScreen(
 					queryActionContentDescription = "Search in Online Catalogues",
 					onQueryActionClick = {
 						if (trimmedLibraryQuery.isNotEmpty()) {
+							org.nemuri.app.core.os.NemuriHaptics.click(localContext)
 							onOpenGlobalSearch(trimmedLibraryQuery)
 						}
 					},
@@ -460,7 +463,7 @@ fun LibraryScreen(
 							"Explore extensions or import local CBZ/EPUB/PDF files to build your shelf."
 						},
 						actionLabel = when {
-							trimmedQuery.isNotEmpty() -> "Search \"$trimmedQuery\" in Online Catalogues"
+							trimmedQuery.isNotEmpty() -> "Search \"$trimmedQuery\" across all installed catalogues"
 							!isFiltered -> "Open Explore"
 							else -> null
 						},
@@ -1613,13 +1616,17 @@ private fun LibraryGlobalSearchFooterPill(
 			.padding(top = 6.dp, bottom = 4.dp),
 		contentAlignment = Alignment.Center,
 	) {
-		Surface(
+			val hapticsContext = androidx.compose.ui.platform.LocalContext.current
+			Surface(
 			color = accent.copy(alpha = 0.14f),
 			shape = pillShape,
 			border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
 			modifier = Modifier
 				.clip(pillShape)
-				.clickable(onClick = onClick),
+				.clickable {
+					org.nemuri.app.core.os.NemuriHaptics.click(hapticsContext)
+					onClick()
+				},
 		) {
 			Row(
 				modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1633,11 +1640,12 @@ private fun LibraryGlobalSearchFooterPill(
 					modifier = Modifier.size(18.dp),
 				)
 				Text(
-					text = "Search \"$query\" in Online Catalogues",
+					text = "Search \"$query\" across all installed catalogues",
 					style = MaterialTheme.typography.labelLarge,
 					color = accent,
 					maxLines = 1,
 					overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+					modifier = Modifier.weight(1f, fill = false),
 				)
 				Icon(
 					imageVector = Icons.AutoMirrored.Rounded.ArrowForward,

@@ -123,6 +123,7 @@ class NeuralUpscaleRunner @Inject constructor(
 	private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 	private var idleCloseJob: Job? = null
 	private val activeVisibleWaiters = AtomicInteger(0)
+	private val upscaleEpoch = AtomicInteger(0)
 
 	// ONNX Runtime state
 	private var cachedOrtEnv: OrtEnvironment? = null
@@ -198,11 +199,16 @@ class NeuralUpscaleRunner @Inject constructor(
 
 		val isTflite = modelFile.name.endsWith(".tflite", ignoreCase = true)
 		val isVisible = priority == UpscalePriority.VISIBLE_NOW
+		val expectedEpoch = upscaleEpoch.get()
 		if (isVisible) {
 			activeVisibleWaiters.incrementAndGet()
 		}
 		try {
 			sessionMutex.withLock {
+				coroutineContext.ensureActive()
+				if (upscaleEpoch.get() != expectedEpoch) {
+					throw CancellationException("NPU upscaling cancelled")
+				}
 				idleCloseJob?.cancel()
 				try {
 					if (isTflite) {
@@ -216,6 +222,7 @@ class NeuralUpscaleRunner @Inject constructor(
 							modelFile = modelFile,
 							accelerator = accelerator,
 							priority = priority,
+							expectedEpoch = expectedEpoch,
 						)
 					} else {
 						runOnnxPaged2x(
@@ -228,6 +235,7 @@ class NeuralUpscaleRunner @Inject constructor(
 							modelFile = modelFile,
 							accelerator = accelerator,
 							priority = priority,
+							expectedEpoch = expectedEpoch,
 						)
 					}
 				} finally {
@@ -280,6 +288,26 @@ class NeuralUpscaleRunner @Inject constructor(
 		}
 	}
 
+	fun cancelAllUpscales() {
+		upscaleEpoch.incrementAndGet()
+	}
+
+	suspend fun warmSession(modelFile: File, accelerator: NeuralAccelerator) {
+		if (!modelFile.isFile) return
+		withContext(Dispatchers.IO) {
+			sessionMutex.withLock {
+				coroutineContext.ensureActive()
+				idleCloseJob?.cancel()
+				if (modelFile.name.endsWith(".tflite", ignoreCase = true)) {
+					getOrCreateLitertLocked(modelFile, accelerator)
+				} else {
+					val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
+					getOrCreateOrtSessionLocked(env, modelFile, accelerator, forceCpu = false)
+				}
+			}
+		}
+	}
+
 	suspend fun closeSession() {
 		withContext(Dispatchers.IO) {
 			sessionMutex.withLock {
@@ -301,6 +329,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		modelFile: File,
 		accelerator: NeuralAccelerator,
 		priority: UpscalePriority,
+		expectedEpoch: Int,
 	) {
 		val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
 		var session = getOrCreateOrtSessionLocked(env, modelFile, accelerator, forceCpu = false)
@@ -322,6 +351,9 @@ class NeuralUpscaleRunner @Inject constructor(
 			val ch = (srcH - y0).coerceAtMost(coreTile)
 			for (tx in 0 until tilesX) {
 				coroutineContext.ensureActive()
+				if (upscaleEpoch.get() != expectedEpoch) {
+					throw CancellationException("NPU upscaling cancelled")
+				}
 				if (priority == UpscalePriority.LOOKAHEAD && activeVisibleWaiters.get() > 0) {
 					throw CancellationException("Yielding NPU to active visible page")
 				}
@@ -544,6 +576,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		modelFile: File,
 		accelerator: NeuralAccelerator,
 		priority: UpscalePriority,
+		expectedEpoch: Int,
 	) {
 		val (compiled, spec, inBufs, outBufs) = getOrCreateLitertLocked(modelFile, accelerator)
 		val inBuffer = inBufs.first()
@@ -573,6 +606,9 @@ class NeuralUpscaleRunner @Inject constructor(
 			val ch = (srcH - y0).coerceAtMost(coreH)
 			for (tx in 0 until tilesX) {
 				coroutineContext.ensureActive()
+				if (upscaleEpoch.get() != expectedEpoch) {
+					throw CancellationException("NPU upscaling cancelled")
+				}
 				if (priority == UpscalePriority.LOOKAHEAD && activeVisibleWaiters.get() > 0) {
 					throw CancellationException("Yielding NPU to active visible page")
 				}

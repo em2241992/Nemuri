@@ -5,13 +5,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import org.koitharu.kotatsu.bookmarks.domain.BookmarksRepository
-import org.koitharu.kotatsu.core.model.getLocalizedTitle
+import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.core.ai.AiPromptVault
+import org.nemuri.app.core.crosswalk.TitleNormalizer
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 data class CodexContextSlice(
@@ -40,7 +48,10 @@ data class CharacterCodexAnswer(
 class CharacterCodexUseCase @Inject constructor(
 	private val bookmarksRepository: BookmarksRepository,
 	private val aiRouter: NemuriAiRouter,
+	@BaseHttpClient private val okHttpClientProvider: Provider<OkHttpClient>,
 ) {
+
+	private val characterRosterCache = ConcurrentHashMap<Long, List<String>>()
 
 	suspend fun prepareContext(
 		manga: Manga,
@@ -106,6 +117,12 @@ class CharacterCodexUseCase @Inject constructor(
 		val plainSynopsis = stripHtml(descriptionText?.toString().orEmpty())
 
 		val generated = if (aiRouter.isAiEnabled()) {
+			val knownRoster = characterRosterCache[manga.id]
+				?: fetchCanonicalCharacterRoster(manga.title, manga.altTitles.toList()).also { fetched ->
+					if (fetched.isNotEmpty()) {
+						characterRosterCache[manga.id] = fetched
+					}
+				}
 			val (systemPrompt, userPrompt) = AiPromptVault.buildCharacterCodexPrompt(
 				mangaTitle = manga.title,
 				entityQuery = trimmed,
@@ -113,9 +130,11 @@ class CharacterCodexUseCase @Inject constructor(
 				quarantinedSynopsis = plainSynopsis,
 				readChapterTitles = readTitles,
 				readBookmarkNotes = contextSlice.quarantinedBookmarkNotes,
+				knownCharacterRoster = knownRoster,
+				canonicalAltTitles = manga.altTitles.toList(),
 			)
 			withTimeoutOrNull(18_000L) {
-				runCatchingCancellable { aiRouter.generate(systemPrompt, userPrompt, maxTokens = 160).getOrNull() }.getOrNull()
+				runCatchingCancellable { aiRouter.generate(systemPrompt, userPrompt, maxTokens = 180).getOrNull() }.getOrNull()
 			}
 		} else {
 			null
@@ -132,6 +151,79 @@ class CharacterCodexUseCase @Inject constructor(
 			engineUsed = generated?.engineUsed ?: "Local Codex",
 			isAiGenerated = generated != null,
 		)
+	}
+
+	suspend fun fetchCanonicalCharacterRoster(
+		title: String,
+		altTitles: List<String> = emptyList(),
+	): List<String> = withContext(Dispatchers.IO) {
+		val candidates = (listOf(title) + altTitles)
+			.map { TitleNormalizer.toCleanQuery(it) }
+			.filter { it.length >= 2 }
+			.distinct()
+			.take(2)
+		if (candidates.isEmpty()) return@withContext emptyList()
+		withTimeoutOrNull(ANILIST_ROSTER_TIMEOUT_MS) {
+			for (searchTitle in candidates) {
+				val roster = runCatchingCancellable { fetchAniListCharacterRoster(searchTitle) }
+					.getOrDefault(emptyList())
+				if (roster.isNotEmpty()) {
+					return@withTimeoutOrNull roster
+				}
+			}
+			emptyList()
+		}.orEmpty()
+	}
+
+	private fun fetchAniListCharacterRoster(searchTitle: String): List<String> {
+		val query = """
+			query (${'$'}search: String) {
+				Media(search: ${'$'}search, type: MANGA, sort: SEARCH_MATCH) {
+					title { romaji english native }
+					characters(sort: [ROLE, RELEVANCE, ID], perPage: 12) {
+						edges {
+							role
+							node { name { full native } }
+						}
+					}
+				}
+			}
+		""".trimIndent()
+		val payload = JSONObject().apply {
+			put("query", query)
+			put("variables", JSONObject().put("search", searchTitle))
+		}
+		val request = Request.Builder()
+			.url("https://graphql.anilist.co")
+			.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+			.build()
+		val bodyText = okHttpClientProvider.get().newCall(request).execute().use { resp ->
+			if (resp.isSuccessful) resp.body.string() else null
+		} ?: return emptyList()
+
+		val edges = JSONObject(bodyText)
+			.optJSONObject("data")
+			?.optJSONObject("Media")
+			?.optJSONObject("characters")
+			?.optJSONArray("edges") ?: return emptyList()
+
+		return buildList(edges.length()) {
+			for (i in 0 until edges.length()) {
+				val edge = edges.optJSONObject(i) ?: continue
+				val role = edge.optString("role").takeIf(String::isNotBlank) ?: "CHARACTER"
+				if (role != "MAIN" && role != "SUPPORTING" && role != "CHARACTER") continue
+				val nameObj = edge.optJSONObject("node")?.optJSONObject("name") ?: continue
+				val fullName = nameObj.optString("full").trim()
+				if (fullName.isEmpty()) continue
+				val nativeName = nameObj.optString("native").trim()
+				val formatted = if (nativeName.isNotEmpty() && !nativeName.equals(fullName, ignoreCase = true)) {
+					"- $fullName ($nativeName) [$role]"
+				} else {
+					"- $fullName [$role]"
+				}
+				add(formatted)
+			}
+		}
 	}
 
 	private fun buildOfflineCodexFallback(
@@ -164,6 +256,8 @@ class CharacterCodexUseCase @Inject constructor(
 
 	companion object {
 
+		private const val ANILIST_ROSTER_TIMEOUT_MS = 2_500L
+		private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 		private val CAP_ENTITY_REGEX = Regex("""\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b""")
 		private val ENTITY_STOP_WORDS = setOf(
 			"Chapter", "Episode", "Volume", "Vol", "Part", "Act", "Prologue", "Epilogue",

@@ -1371,8 +1371,8 @@ fun ReadingSettingsScreen(
 				)
 				SettingsRowDivider()
 				SettingsToggleRow(
-					title = "Seamless Page Stitching",
-					subtitle = "Reassemble uneven chopped slivers into whole pages before rendering",
+					title = "Smart Swap",
+					subtitle = "Auto-swap sliced chapters with horizontal slivers to seamless 0dp Webtoon mode",
 					checked = state.isReaderSeamlessStitchEnabled,
 					onCheckedChange = viewModel::setReaderSeamlessStitchEnabled,
 				)

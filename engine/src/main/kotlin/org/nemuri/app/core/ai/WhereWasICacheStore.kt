@@ -37,6 +37,7 @@ class WhereWasICacheStore internal constructor(
 		val isAiGenerated: Boolean,
 		val updatedAt: Long,
 		val lastAccessedAt: Long,
+		val promptVersion: String = "",
 	)
 
 	private val lock = Any()
@@ -104,14 +105,16 @@ class WhereWasICacheStore internal constructor(
 			isAiGenerated = entity.isAiGenerated,
 			updatedAt = entity.updatedAt,
 			lastAccessedAt = now,
+			promptVersion = PROMPT_SCHEMA_VERSION,
 		)
 		persistLocked()
 	}
 
 	fun invalidateManga(mangaId: Long) = synchronized(lock) {
 		ensureLoadedLocked()
-		val prefix = "$mangaId:"
-		val removed = entries.keys.removeAll { it.startsWith(prefix) }
+		val versionedPrefix = "$PROMPT_SCHEMA_VERSION:$mangaId:"
+		val legacyPrefix = "$mangaId:"
+		val removed = entries.keys.removeAll { it.startsWith(versionedPrefix) || it.startsWith(legacyPrefix) }
 		if (removed) {
 			persistLocked()
 		}
@@ -150,6 +153,7 @@ class WhereWasICacheStore internal constructor(
 			json.decodeFromString<List<CachedRecapEntry>>(cacheFile.readText())
 		}.getOrElse { emptyList() }
 		parsed
+			.filter { it.promptVersion == PROMPT_SCHEMA_VERSION }
 			.sortedBy { it.lastAccessedAt }
 			.forEach { item ->
 				entries[buildKey(item.mangaId, item.lastReadChapterId, item.isDetailed)] = item
@@ -180,10 +184,11 @@ class WhereWasICacheStore internal constructor(
 	)
 
 	private fun buildKey(mangaId: Long, lastReadChapterId: Long, isDetailed: Boolean): String =
-		"$mangaId:$lastReadChapterId:$isDetailed"
+		"$PROMPT_SCHEMA_VERSION:$mangaId:$lastReadChapterId:$isDetailed"
 
 	companion object {
 		const val MAX_ENTRIES = 500
+		const val PROMPT_SCHEMA_VERSION = "v2_recent_focus"
 		private const val CACHE_FILE_NAME = "where_was_i_cache.json"
 	}
 }

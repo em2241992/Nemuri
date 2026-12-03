@@ -43,6 +43,8 @@ import org.koitharu.kotatsu.explore.data.SourcesSortOrder
 import org.koitharu.kotatsu.favourites.domain.model.CategoriesOrder
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.SortOrder
+import org.nemuri.app.core.os.HapticStrength
+import org.nemuri.app.core.os.NemuriHaptics
 import org.koitharu.kotatsu.parsers.util.find
 import org.koitharu.kotatsu.parsers.util.mapNotNullToSet
 import org.koitharu.kotatsu.parsers.util.mapToSet
@@ -1769,9 +1771,32 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_NEURAL_UPSCALE_PRELOAD, true)
 		set(value) = prefs.edit { putBoolean(KEY_NEURAL_UPSCALE_PRELOAD, value) }
 
+	var hapticStrength: HapticStrength
+		get() {
+			val storedKey = prefs.getString(KEY_HAPTIC_STRENGTH, null)
+			val resolved = if (!storedKey.isNullOrBlank()) {
+				HapticStrength.fromKey(storedKey)
+			} else if (prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true)) {
+				HapticStrength.STRONG
+			} else {
+				HapticStrength.OFF
+			}
+			NemuriHaptics.updateCachedStrength(resolved)
+			return resolved
+		}
+		set(value) {
+			NemuriHaptics.updateCachedStrength(value)
+			prefs.edit {
+				putString(KEY_HAPTIC_STRENGTH, value.key)
+				putBoolean(KEY_HAPTIC_FEEDBACK, value != HapticStrength.OFF)
+			}
+		}
+
 	var isHapticFeedbackEnabled: Boolean
-		get() = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true)
-		set(value) = prefs.edit { putBoolean(KEY_HAPTIC_FEEDBACK, value) }
+		get() = hapticStrength != HapticStrength.OFF
+		set(value) {
+			hapticStrength = if (value) HapticStrength.STRONG else HapticStrength.OFF
+		}
 
 	var isAutoUnloadLlmOnReaderLaunch: Boolean
 		get() = localLlmRamResidencyKey == "UNLOAD_IN_READER"
@@ -1975,6 +2000,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_APP_ICON = "app_icon"
 		const val KEY_THEME_AMOLED = "amoled_theme"
 		const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
+		const val KEY_HAPTIC_STRENGTH = "nemuri_haptic_strength"
 		const val KEY_HIDE_STATUS_BAR = "hide_status_bar"
 		const val KEY_OFFLINE_DISABLED = "no_offline"
 		const val KEY_PAGES_CACHE_CLEAR = "pages_cache_clear"

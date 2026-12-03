@@ -85,7 +85,10 @@ class DetectReaderModeUseCase @Inject constructor(
 			}.awaitAll().filterNotNull()
 		}
 		check(sampledDimensions.isNotEmpty()) { "No pages could be sampled for webtoon detection" }
-		return shouldUseWebtoonForDimensions(sampledDimensions)
+		return shouldUseWebtoonForDimensions(
+			dimensions = sampledDimensions,
+			allowSliceSlivers = settings.isReaderSeamlessStitchEnabled,
+		)
 	}
 
 	private suspend fun getImageSize(url: String, page: MangaPage, repository: MangaRepository): Size {
@@ -137,9 +140,12 @@ class DetectReaderModeUseCase @Inject constructor(
 		fun isHorizontalSliceSliver(width: Int, height: Int): Boolean =
 			width > 0 && height > 0 && (height.toFloat() / width.toFloat()) <= SLICE_SLIVER_MAX_RATIO
 
-		fun shouldUseWebtoonForDimensions(dimensions: List<Pair<Int, Int>>): Boolean {
+		fun shouldUseWebtoonForDimensions(
+			dimensions: List<Pair<Int, Int>>,
+			allowSliceSlivers: Boolean = true,
+		): Boolean {
 			if (dimensions.isEmpty()) return false
-			if (dimensions.any { (w, h) -> isHorizontalSliceSliver(w, h) }) {
+			if (allowSliceSlivers && dimensions.any { (w, h) -> isHorizontalSliceSliver(w, h) }) {
 				return true
 			}
 			return dimensions.count { (w, h) -> w * MIN_WEBTOON_RATIO < h } * 2 > dimensions.size

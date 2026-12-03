@@ -90,14 +90,14 @@ fun BrokenSourcesScreen(
 	)
 
 	val stepTitle = when (uiState.step) {
-		BrokenWizardStep.SOURCES -> "1. Select Sources to Repair"
+		BrokenWizardStep.SOURCES -> "1. Select Sources to Swap"
 		BrokenWizardStep.TARGETS -> "2. Prioritize Target Sources"
 		BrokenWizardStep.REVIEW -> "3. Review & Confirm"
 		BrokenWizardStep.MANUAL_PICK -> "Manual Match: ${uiState.manualPickSeed?.title ?: "Select"}"
 	}
 
 	SettingsScaffold(
-		title = "Fix-It / Smart Replace",
+		title = "ReSource • Mass Source Swap",
 		subtitle = stepTitle,
 		onBack = handleStepBack,
 	) {
@@ -549,10 +549,10 @@ fun BrokenSourcesScreen(
 			onDismissRequest = viewModel::dismissBatchConfirmDialog,
 			containerColor = NemuriTheme.colors.sheet,
 			titleContentColor = NemuriTheme.colors.textPrimary,
-			title = { Text("Confirm Smart Replace") },
+			title = { Text("Confirm ReSource Swap") },
 			text = {
 				Text(
-					text = "Migrate $count selected title(s) to their proposed working sources while preserving favourites, reading history, bookmarks, and trackers?",
+					text = "Swap $count selected title(s) to their proposed healthy sources while preserving favourites, reading history, bookmarks, and trackers?",
 					color = NemuriTheme.colors.textMuted,
 				)
 			},
@@ -563,7 +563,7 @@ fun BrokenSourcesScreen(
 						containerColor = NemuriTheme.colors.cyan,
 						contentColor = NemuriTheme.colors.onCyan,
 					),
-				) { Text("Migrate ($count)") }
+				) { Text("ReSource ($count)") }
 			},
 			dismissButton = {
 				TextButton(onClick = viewModel::dismissBatchConfirmDialog) {

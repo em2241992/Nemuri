@@ -1947,6 +1947,10 @@ class MangaDetailsViewModel @Inject constructor(
 		_codexUiState.update { it.copy(answer = null) }
 	}
 
+	fun showToast(message: String) {
+		toastManager.show(message)
+	}
+
 	private fun chapterDisplayName(chapter: MangaChapter): String =
 		chapter.getLocalizedTitle(context.resources).ifBlank {
 			chapter.title?.takeIf { it.isNotBlank() } ?: "Chapter ${chapter.number.toInt()}"

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -27,6 +26,7 @@ import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +51,8 @@ import org.koitharu.kotatsu.core.prefs.ReaderMode
 import org.koitharu.kotatsu.core.prefs.ReaderScrubberEdge
 import org.koitharu.kotatsu.core.prefs.ReaderTapZoneMode
 import org.koitharu.kotatsu.core.prefs.SelectionMenuStyle
+import org.nemuri.app.core.os.HapticStrength
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.reader.ReaderUiState
 import org.nemuri.app.reader.ReaderViewModel
 import org.nemuri.app.reader.WideSplitMode
@@ -345,7 +347,10 @@ fun ReaderToolsSheet(
 						subtitle = if (uiState.isBookmarked) "Tap to remove" else "Add marker",
 						highlighted = uiState.isBookmarked,
 						highlightTint = NemuriTheme.colors.amber,
-						onClick = viewModel::toggleBookmark,
+						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
+							viewModel.toggleBookmark()
+						},
 						modifier = Modifier.weight(1f),
 					)
 					ReaderQuickActionTile(
@@ -354,6 +359,7 @@ fun ReaderToolsSheet(
 						subtitle = if (uiState.isAutoScrollEnabled) "Active" else "Play pill",
 						highlighted = uiState.isAutoScrollEnabled,
 						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
 							val turningOn = !uiState.isAutoScrollEnabled
 							viewModel.toggleAutoScroll()
 							if (turningOn) onAutoScrollStarted()
@@ -366,6 +372,7 @@ fun ReaderToolsSheet(
 						subtitle = "To Gallery",
 						enabled = !uiState.isTextMode && currentPage != null,
 						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
 							viewModel.savePageToGallery(currentPage)
 							onDismiss()
 						},
@@ -383,6 +390,7 @@ fun ReaderToolsSheet(
 						subtitle = "Send image",
 						enabled = !uiState.isTextMode && currentPage != null,
 						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
 							viewModel.sharePage(currentPage) { chooser ->
 								runCatching { context.startActivity(chooser) }
 							}
@@ -400,22 +408,26 @@ fun ReaderToolsSheet(
 							else -> "To Landscape"
 						},
 						highlighted = isOrientationLocked,
-						onClick = onToggleManualRotate,
+						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
+							onToggleManualRotate()
+						},
 						modifier = Modifier.weight(1f),
 					)
 					ReaderQuickActionTile(
-						icon = Icons.Default.AutoAwesome,
+						icon = Icons.Rounded.Bookmark,
 						label = "Where Was I?",
 						subtitle = "Recap & Codex",
 						enabled = uiState.isCharacterCodexEnabled,
 						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
 							onOpenWhereWasI()
 							onDismiss()
 						},
 						modifier = Modifier.weight(1f),
 					)
 				}
-				// Row 3: OCR & SFX Lens | Smart Stitch | Status HUD
+				// Row 3: OCR & SFX Lens | Smart Swap | Status HUD
 				Row(
 					modifier = Modifier.fillMaxWidth(),
 					horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -427,6 +439,7 @@ fun ReaderToolsSheet(
 						highlighted = uiState.isOcrLensActive || uiState.isFullPageTranslateVisible,
 						enabled = !uiState.isTextMode && uiState.isOcrLensEnabled,
 						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
 							onOpenOcrLens()
 							onDismiss()
 						},
@@ -434,11 +447,12 @@ fun ReaderToolsSheet(
 					)
 					ReaderQuickActionTile(
 						icon = Icons.Default.AutoFixHigh,
-						label = "Smart Stitch",
-						subtitle = if (uiState.isSeamlessStitchEnabled) "0px seams" else "Off",
+						label = "Smart Swap",
+						subtitle = if (uiState.isSeamlessStitchEnabled) "Auto-swap on" else "Off",
 						highlighted = uiState.isSeamlessStitchEnabled,
 						enabled = !uiState.isTextMode,
 						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
 							viewModel.setSeamlessStitchEnabled(!uiState.isSeamlessStitchEnabled)
 						},
 						modifier = Modifier.weight(1f),
@@ -449,6 +463,7 @@ fun ReaderToolsSheet(
 						subtitle = if (uiState.isTopInfoStripEnabled) "Top strip on" else "Off",
 						highlighted = uiState.isTopInfoStripEnabled,
 						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
 							viewModel.setTopInfoStripEnabled(!uiState.isTopInfoStripEnabled)
 						},
 						modifier = Modifier.weight(1f),
@@ -478,10 +493,51 @@ fun ReaderToolsSheet(
 			)
 			ReaderInlineSwitchRow(
 				title = "Haptic Feedback",
-				subtitle = "Subtle tactile pulse on chapter transitions and gestures",
+				subtitle = "Hardware tactile pulse on chapter transitions, scrubber ticks, and gestures",
 				checked = uiState.isHapticsEnabled,
-				onCheckedChange = viewModel::setHapticFeedbackEnabled,
+				onCheckedChange = { enabled ->
+					viewModel.setHapticFeedbackEnabled(enabled)
+					if (enabled) {
+						NemuriHaptics.click(context)
+					}
+				},
 			)
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(bottom = 4.dp),
+				horizontalArrangement = Arrangement.spacedBy(6.dp),
+			) {
+				val strengthShape = NemuriTheme.shape(10.dp)
+				HapticStrength.entries.forEach { strength ->
+					val selected = uiState.hapticStrength == strength
+					Surface(
+						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+						shape = strengthShape,
+						border = BorderStroke(
+							1.dp,
+							if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+						),
+						modifier = Modifier
+							.weight(1f)
+							.clip(strengthShape)
+							.clickable {
+								viewModel.setHapticStrength(strength)
+								NemuriHaptics.click(context, strength)
+							},
+					) {
+						Text(
+							text = strength.label,
+							style = MaterialTheme.typography.labelMedium,
+							fontSize = 11.5.sp,
+							color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+							maxLines = 1,
+							textAlign = TextAlign.Center,
+							modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+						)
+					}
+				}
+			}
 			if (!uiState.isTextMode) {
 				ReaderInlineSwitchRow(
 					title = "Show Page Numbers",

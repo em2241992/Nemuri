@@ -50,10 +50,17 @@ class PageStitcherTest {
 		assertFalse(DetectReaderModeUseCase.isHorizontalSliceSliver(2000, 1400))
 		assertFalse(DetectReaderModeUseCase.isHorizontalSliceSliver(0, 300))
 
-		// Sliced strip chapter (one sampled slice <= 0.45f aspect) selects Webtoon mode
+		// Sliced strip chapter (one sampled slice <= 0.45f aspect) selects Webtoon mode ONLY when Smart Swap is ON
 		assertTrue(
 			DetectReaderModeUseCase.shouldUseWebtoonForDimensions(
 				listOf(1000 to 1400, 1000 to 350, 1000 to 1400),
+				allowSliceSlivers = true,
+			),
+		)
+		assertFalse(
+			DetectReaderModeUseCase.shouldUseWebtoonForDimensions(
+				listOf(1000 to 1400, 1000 to 350, 1000 to 1400),
+				allowSliceSlivers = false,
 			),
 		)
 		// Standard portrait manga chapter stays non-webtoon

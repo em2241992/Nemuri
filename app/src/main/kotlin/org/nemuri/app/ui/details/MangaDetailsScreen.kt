@@ -1,5 +1,8 @@
 package org.nemuri.app.ui.details
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -52,7 +55,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
@@ -60,6 +62,7 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -163,11 +167,13 @@ import kotlin.math.roundToInt
 import org.nemuri.app.browser.CloudFlareActivity
 import org.nemuri.app.browser.NemuriBrowserActivity
 import org.nemuri.app.browser.isLikelyChallengeErrorMessage
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.reader.ReaderActivity
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaCompactGridCard
 import org.nemuri.app.ui.components.MangaCoverImage
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriErrorState
 import org.nemuri.app.ui.components.NemuriListNavigationOverlay
 import org.nemuri.app.ui.components.NemuriLoadingState
@@ -195,6 +201,7 @@ fun MangaDetailsScreen(
 	onOpenMigrate: (Long) -> Unit = {},
 	onOpenAiSettings: () -> Unit = {},
 	onOpenTrackerSettings: () -> Unit = {},
+	onOpenGlobalSearch: (String) -> Unit = {},
 	sharedCoverKey: String? = null,
 	viewModel: MangaDetailsViewModel = viewModel(),
 ) {
@@ -221,6 +228,7 @@ fun MangaDetailsScreen(
 	var showCoverLightbox by remember { mutableStateOf(false) }
 	var showResonanceDialog by remember { mutableStateOf(false) }
 	var showWhereWasIDialog by rememberSaveable { mutableStateOf(false) }
+	var showTitleActionsDialog by rememberSaveable { mutableStateOf(false) }
 	var showDownloadSheet by remember { mutableStateOf(false) }
 	var showChaptersFilterSheet by remember { mutableStateOf(false) }
 	var showDisplayOptionsSheet by remember { mutableStateOf(false) }
@@ -229,6 +237,14 @@ fun MangaDetailsScreen(
 	var newCategoryName by rememberSaveable { mutableStateOf("") }
 	var chapterMenuTarget by remember { mutableStateOf<ChapterRowItem?>(null) }
 	var pendingNsfwLaunch by remember { mutableStateOf<PendingNsfwLaunch?>(null) }
+
+	fun copyTextWithFeedback(label: String, text: String, toastMessage: String) {
+		if (text.isBlank()) return
+		val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+		clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+		NemuriHaptics.heavyClick(context)
+		viewModel.showToast(toastMessage)
+	}
 
 	fun launchReaderSession(targetManga: Manga, chapterId: Long?, incognito: Boolean) {
 		runCatching {
@@ -470,6 +486,20 @@ fun MangaDetailsScreen(
 								onOpenMigrate = { onOpenMigrate(uiState.mangaId) },
 								onOpenSourceBrowse = { onOpenSourceBrowse(manga.source.name, null) },
 								onCoverClick = { showCoverLightbox = true },
+								onTitleClick = {
+									NemuriHaptics.click(context)
+									showTitleActionsDialog = true
+								},
+								onTitleLongClick = {
+									copyTextWithFeedback("Manga title", uiState.title, "Copied title to clipboard")
+								},
+								onAuthorClick = {
+									NemuriHaptics.click(context)
+									onOpenGlobalSearch(uiState.authorsLabel)
+								},
+								onAuthorLongClick = {
+									copyTextWithFeedback("Manga author", uiState.authorsLabel, "Copied author to clipboard")
+								},
 							)
 
 							DetailsUiMode.COMPACT -> DetailsCompactHeader(
@@ -481,6 +511,20 @@ fun MangaDetailsScreen(
 								onOpenCategories = { showCategorySheet = true },
 								onOpenSourceBrowse = { onOpenSourceBrowse(manga.source.name, null) },
 								onCoverClick = { showCoverLightbox = true },
+								onTitleClick = {
+									NemuriHaptics.click(context)
+									showTitleActionsDialog = true
+								},
+								onTitleLongClick = {
+									copyTextWithFeedback("Manga title", uiState.title, "Copied title to clipboard")
+								},
+								onAuthorClick = {
+									NemuriHaptics.click(context)
+									onOpenGlobalSearch(uiState.authorsLabel)
+								},
+								onAuthorLongClick = {
+									copyTextWithFeedback("Manga author", uiState.authorsLabel, "Copied author to clipboard")
+								},
 							)
 
 							DetailsUiMode.ULTRA_COMPACT -> DetailsUltraCompactHeader(
@@ -492,6 +536,20 @@ fun MangaDetailsScreen(
 								onOpenCategories = { showCategorySheet = true },
 								onOpenSourceBrowse = { onOpenSourceBrowse(manga.source.name, null) },
 								onCoverClick = { showCoverLightbox = true },
+								onTitleClick = {
+									NemuriHaptics.click(context)
+									showTitleActionsDialog = true
+								},
+								onTitleLongClick = {
+									copyTextWithFeedback("Manga title", uiState.title, "Copied title to clipboard")
+								},
+								onAuthorClick = {
+									NemuriHaptics.click(context)
+									onOpenGlobalSearch(uiState.authorsLabel)
+								},
+								onAuthorLongClick = {
+									copyTextWithFeedback("Manga author", uiState.authorsLabel, "Copied author to clipboard")
+								},
 							)
 						}
 					}
@@ -1106,6 +1164,123 @@ fun MangaDetailsScreen(
 			},
 			onDismiss = { showResonanceDialog = false },
 		)
+	}
+
+	if (showTitleActionsDialog) {
+		val rowShape = NemuriTheme.shapes.tileShape
+		NemuriCenteredDialog(
+			title = "Title Actions",
+			subtitle = uiState.title,
+			onDismiss = { showTitleActionsDialog = false },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.End,
+				) {
+					TextButton(onClick = { showTitleActionsDialog = false }) {
+						Text("Close", color = NemuriTheme.colors.textMuted)
+					}
+				}
+			},
+		) {
+			Column(
+				modifier = Modifier.fillMaxWidth(),
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				Surface(
+					color = NemuriTheme.colors.surfaceElevated,
+					shape = rowShape,
+					modifier = Modifier
+						.fillMaxWidth()
+						.clip(rowShape)
+						.clickable {
+							NemuriHaptics.click(context)
+							showTitleActionsDialog = false
+							onOpenGlobalSearch(uiState.title)
+						},
+				) {
+					Row(
+						modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(12.dp),
+					) {
+						Icon(
+							imageVector = Icons.Default.Search,
+							contentDescription = null,
+							tint = MaterialTheme.colorScheme.primary,
+							modifier = Modifier.size(18.dp),
+						)
+						Text(
+							text = "Search Across All Catalogues",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = NemuriTheme.colors.textPrimary,
+						)
+					}
+				}
+				Surface(
+					color = NemuriTheme.colors.surfaceElevated,
+					shape = rowShape,
+					modifier = Modifier
+						.fillMaxWidth()
+						.clip(rowShape)
+						.clickable {
+							NemuriHaptics.click(context)
+							showTitleActionsDialog = false
+							onOpenMigrate(uiState.mangaId)
+						},
+				) {
+					Row(
+						modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(12.dp),
+					) {
+						Icon(
+							imageVector = Icons.Default.SwapHoriz,
+							contentDescription = null,
+							tint = NemuriTheme.colors.cyan,
+							modifier = Modifier.size(18.dp),
+						)
+						Text(
+							text = "ReSource / Compare Sources",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = NemuriTheme.colors.textPrimary,
+						)
+					}
+				}
+				Surface(
+					color = NemuriTheme.colors.surfaceElevated,
+					shape = rowShape,
+					modifier = Modifier
+						.fillMaxWidth()
+						.clip(rowShape)
+						.clickable {
+							showTitleActionsDialog = false
+							copyTextWithFeedback("Manga title", uiState.title, "Copied title to clipboard")
+						},
+				) {
+					Row(
+						modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(12.dp),
+					) {
+						Icon(
+							imageVector = Icons.Default.ContentCopy,
+							contentDescription = null,
+							tint = NemuriTheme.colors.textSecondary,
+							modifier = Modifier.size(18.dp),
+						)
+						Text(
+							text = "Copy Title to Clipboard",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = NemuriTheme.colors.textPrimary,
+						)
+					}
+				}
+			}
+		}
 	}
 
 	if (showWhereWasIDialog) {
@@ -2048,6 +2223,10 @@ private fun DetailsExpressiveHeader(
 	onOpenMigrate: () -> Unit,
 	onOpenSourceBrowse: () -> Unit,
 	onCoverClick: () -> Unit = {},
+	onTitleClick: () -> Unit = {},
+	onTitleLongClick: () -> Unit = {},
+	onAuthorClick: () -> Unit = {},
+	onAuthorLongClick: () -> Unit = {},
 ) {
 	val coverShape = NemuriTheme.shape(12.dp)
 	val actionShape = NemuriTheme.shape(8.dp)
@@ -2124,6 +2303,13 @@ private fun DetailsExpressiveHeader(
 					textAlign = TextAlign.Center,
 					maxLines = 2,
 					overflow = TextOverflow.Ellipsis,
+					modifier = Modifier
+						.clip(NemuriTheme.shapes.chipShape)
+						.combinedClickable(
+							onClick = onTitleClick,
+							onLongClick = onTitleLongClick,
+						)
+						.padding(horizontal = 6.dp, vertical = 2.dp),
 				)
 				if (uiState.altTitle != null) {
 					Text(
@@ -2143,6 +2329,13 @@ private fun DetailsExpressiveHeader(
 						textAlign = TextAlign.Center,
 						maxLines = 1,
 						overflow = TextOverflow.Ellipsis,
+						modifier = Modifier
+							.clip(NemuriTheme.shapes.chipShape)
+							.combinedClickable(
+								onClick = onAuthorClick,
+								onLongClick = onAuthorLongClick,
+							)
+							.padding(horizontal = 6.dp, vertical = 1.dp),
 					)
 				}
 			}
@@ -2785,6 +2978,10 @@ private fun DetailsCompactHeader(
 	onOpenCategories: () -> Unit,
 	onOpenSourceBrowse: () -> Unit,
 	onCoverClick: () -> Unit = {},
+	onTitleClick: () -> Unit = {},
+	onTitleLongClick: () -> Unit = {},
+	onAuthorClick: () -> Unit = {},
+	onAuthorLongClick: () -> Unit = {},
 ) {
 	val coverShape = NemuriTheme.shape(10.dp)
 
@@ -2855,6 +3052,13 @@ private fun DetailsCompactHeader(
 							color = MaterialTheme.colorScheme.onSurface,
 							maxLines = 3,
 							overflow = TextOverflow.Ellipsis,
+							modifier = Modifier
+								.clip(NemuriTheme.shapes.chipShape)
+								.combinedClickable(
+									onClick = onTitleClick,
+									onLongClick = onTitleLongClick,
+								)
+								.padding(end = 4.dp, bottom = 1.dp),
 						)
 						if (uiState.authorsLabel.isNotBlank()) {
 							Spacer(modifier = Modifier.height(3.dp))
@@ -2864,6 +3068,13 @@ private fun DetailsCompactHeader(
 								color = MaterialTheme.colorScheme.onSurfaceVariant,
 								maxLines = 1,
 								overflow = TextOverflow.Ellipsis,
+								modifier = Modifier
+									.clip(NemuriTheme.shapes.chipShape)
+									.combinedClickable(
+										onClick = onAuthorClick,
+										onLongClick = onAuthorLongClick,
+									)
+									.padding(end = 4.dp, top = 1.dp, bottom = 1.dp),
 							)
 						}
 					}
@@ -2903,6 +3114,10 @@ private fun DetailsUltraCompactHeader(
 	onOpenCategories: () -> Unit,
 	onOpenSourceBrowse: () -> Unit,
 	onCoverClick: () -> Unit = {},
+	onTitleClick: () -> Unit = {},
+	onTitleLongClick: () -> Unit = {},
+	onAuthorClick: () -> Unit = {},
+	onAuthorLongClick: () -> Unit = {},
 ) {
 	val thumbShape = NemuriTheme.shape(8.dp)
 	val barShape = NemuriTheme.shape(8.dp)
@@ -2952,6 +3167,13 @@ private fun DetailsUltraCompactHeader(
 					color = MaterialTheme.colorScheme.onSurface,
 					maxLines = 2,
 					overflow = TextOverflow.Ellipsis,
+					modifier = Modifier
+						.clip(NemuriTheme.shapes.chipShape)
+						.combinedClickable(
+							onClick = onTitleClick,
+							onLongClick = onTitleLongClick,
+						)
+						.padding(end = 4.dp, bottom = 1.dp),
 				)
 				if (uiState.authorsLabel.isNotBlank()) {
 					Text(
@@ -2960,6 +3182,13 @@ private fun DetailsUltraCompactHeader(
 						color = MaterialTheme.colorScheme.onSurfaceVariant,
 						maxLines = 1,
 						overflow = TextOverflow.Ellipsis,
+						modifier = Modifier
+							.clip(NemuriTheme.shapes.chipShape)
+							.combinedClickable(
+								onClick = onAuthorClick,
+								onLongClick = onAuthorLongClick,
+							)
+							.padding(end = 4.dp, top = 1.dp, bottom = 1.dp),
 					)
 				}
 			}
@@ -3178,7 +3407,7 @@ private fun DetailsAiActionPillsRow(
 					horizontalArrangement = Arrangement.Center,
 				) {
 					Icon(
-						imageVector = Icons.Default.AutoAwesome,
+						imageVector = Icons.Rounded.Bookmark,
 						contentDescription = null,
 						tint = NemuriTheme.colors.cyan,
 						modifier = Modifier.size(15.dp),
@@ -3245,7 +3474,7 @@ private fun WhereWasIRecapCard(
 					modifier = Modifier.weight(1f),
 				) {
 					Icon(
-						imageVector = Icons.Default.AutoAwesome,
+						imageVector = Icons.Rounded.Bookmark,
 						contentDescription = null,
 						tint = MaterialTheme.colorScheme.primary,
 						modifier = Modifier.size(18.dp),

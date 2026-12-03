@@ -64,6 +64,7 @@ import org.koitharu.kotatsu.bookmarks.domain.Bookmark
 import org.koitharu.kotatsu.bookmarks.domain.BookmarksRepository
 import org.nemuri.app.core.config.NemuriTuningDefaults
 import org.nemuri.app.core.cover.CoverVaultManager
+import org.nemuri.app.core.os.HapticStrength
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.core.model.getLocalizedTitle
@@ -216,6 +217,7 @@ data class ReaderUiState(
 	val manualSplitPageIds: Set<Long> = emptySet(),
 	val manualWholePageIds: Set<Long> = emptySet(),
 	val isHapticsEnabled: Boolean = true,
+	val hapticStrength: HapticStrength = HapticStrength.STRONG,
 	val chapterCrossoverTitle: String? = null,
 	val chapterCrossoverToken: Int = 0,
 	val isCharacterCodexEnabled: Boolean = true,
@@ -330,6 +332,7 @@ class ReaderViewModel @Inject constructor(
 					else -> WideSplitMode.AUTO
 				},
 				isHapticsEnabled = settings.isHapticFeedbackEnabled,
+				hapticStrength = settings.hapticStrength,
 				isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
 				isOcrLensEnabled = settings.isOcrLensEnabled,
 				recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
@@ -377,7 +380,15 @@ class ReaderViewModel @Inject constructor(
 	private val pageBoundsCache = java.util.concurrent.ConcurrentHashMap<Long, Size>()
 	private val prebufferedChapterIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 	@Volatile
+	private var loadedMangaId: Long = -1L
+	@Volatile
 	private var userSelectedReaderModeInSession = false
+	@Volatile
+	private var openedViaAutoModeDetection = false
+	@Volatile
+	private var preSmartSwapReaderMode: ReaderMode? = null
+	@Volatile
+	private var detectedHorizontalSliceInChapter = false
 	private val autoWebtoonSwitchTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
 
 	init {
@@ -417,6 +428,7 @@ class ReaderViewModel @Inject constructor(
 					AppSettings.KEY_READER_WIDE_SPLIT,
 					AppSettings.KEY_READER_WIDE_SPLIT_MANUAL,
 					AppSettings.KEY_HAPTIC_FEEDBACK,
+					AppSettings.KEY_HAPTIC_STRENGTH,
 					AppSettings.KEY_AI_CHARACTER_CODEX_ENABLED,
 					AppSettings.KEY_AI_OCR_LENS_ENABLED,
 					AppSettings.KEY_READER_SCREEN_ON,
@@ -499,6 +511,7 @@ class ReaderViewModel @Inject constructor(
 	fun setReaderMode(mode: ReaderMode) {
 		val manga = _uiState.value.manga ?: return
 		userSelectedReaderModeInSession = true
+		preSmartSwapReaderMode = null
 		val anchorRawIndex = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)?.index ?: latestChapterPageIndex
 		_uiState.update { it.copy(readerMode = mode) }
 		viewModelScope.launch(Dispatchers.IO) {
@@ -510,6 +523,48 @@ class ReaderViewModel @Inject constructor(
 	fun setSeamlessStitchEnabled(enabled: Boolean) {
 		settings.isReaderSeamlessStitchEnabled = enabled
 		_uiState.update { it.copy(isSeamlessStitchEnabled = enabled) }
+		val manga = _uiState.value.manga ?: return
+		if (manga.isEpub || _uiState.value.isTextMode) return
+		if (!enabled) {
+			val restoreMode = preSmartSwapReaderMode ?: if (
+				detectedHorizontalSliceInChapter &&
+				openedViaAutoModeDetection &&
+				_uiState.value.readerMode == ReaderMode.WEBTOON
+			) {
+				settings.defaultReaderMode.takeUnless { it == ReaderMode.WEBTOON } ?: ReaderMode.STANDARD
+			} else {
+				null
+			}
+			preSmartSwapReaderMode = null
+			autoWebtoonSwitchTriggered.set(false)
+			if (restoreMode != null && _uiState.value.readerMode != restoreMode) {
+				val anchorRawIndex = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)?.index ?: latestChapterPageIndex
+				_uiState.update { it.copy(readerMode = restoreMode) }
+				viewModelScope.launch(Dispatchers.IO) {
+					runCatching { mangaDataRepository.saveReaderMode(manga, restoreMode) }
+					regroupAllLoadedChapters(
+						isWebtoon = restoreMode == ReaderMode.WEBTOON,
+						anchorChapterId = _uiState.value.currentChapterId,
+						anchorRawIndex = anchorRawIndex,
+					)
+				}
+			}
+		} else if (detectedHorizontalSliceInChapter && _uiState.value.readerMode != ReaderMode.WEBTOON) {
+			val priorMode = _uiState.value.readerMode
+			preSmartSwapReaderMode = priorMode
+			userSelectedReaderModeInSession = false
+			autoWebtoonSwitchTriggered.set(true)
+			val anchorRawIndex = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)?.index ?: latestChapterPageIndex
+			_uiState.update { it.copy(readerMode = ReaderMode.WEBTOON) }
+			viewModelScope.launch(Dispatchers.IO) {
+				runCatching { mangaDataRepository.saveReaderMode(manga, ReaderMode.WEBTOON) }
+				regroupAllLoadedChapters(
+					isWebtoon = true,
+					anchorChapterId = _uiState.value.currentChapterId,
+					anchorRawIndex = anchorRawIndex,
+				)
+			}
+		}
 	}
 
 	fun setTapZoneMode(mode: ReaderTapZoneMode) {
@@ -639,6 +694,7 @@ class ReaderViewModel @Inject constructor(
 					else -> WideSplitMode.AUTO
 				},
 				isHapticsEnabled = settings.isHapticFeedbackEnabled,
+				hapticStrength = settings.hapticStrength,
 				isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
 				isOcrLensEnabled = settings.isOcrLensEnabled,
 				recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
@@ -678,7 +734,23 @@ class ReaderViewModel @Inject constructor(
 
 	fun setHapticFeedbackEnabled(enabled: Boolean) {
 		settings.isHapticFeedbackEnabled = enabled
-		_uiState.update { it.copy(isHapticsEnabled = enabled) }
+		val strength = settings.hapticStrength
+		_uiState.update {
+			it.copy(
+				isHapticsEnabled = enabled && strength != HapticStrength.OFF,
+				hapticStrength = strength,
+			)
+		}
+	}
+
+	fun setHapticStrength(strength: HapticStrength) {
+		settings.hapticStrength = strength
+		_uiState.update {
+			it.copy(
+				hapticStrength = strength,
+				isHapticsEnabled = strength != HapticStrength.OFF,
+			)
+		}
 	}
 
 	fun setPagesGridColumns(columns: Int) {
@@ -843,6 +915,8 @@ class ReaderViewModel @Inject constructor(
 
 		val switchedChapter = page.chapterId != activeChapter?.id
 		if (switchedChapter) {
+			detectedHorizontalSliceInChapter = false
+			autoWebtoonSwitchTriggered.set(false)
 			val ch = activeBranchChapters.firstOrNull { it.id == page.chapterId }
 				?: chaptersLoader.peekChapter(page.chapterId)
 			if (ch != null) {
@@ -1062,14 +1136,25 @@ class ReaderViewModel @Inject constructor(
 
 	fun setNeuralUpscaleEnabled(enabled: Boolean) {
 		settings.isNeuralUpscaleEnabled = enabled
-		if (enabled && upscaleModelManager.resolveActiveReadyModel() == null) {
-			toastManager.show("Download a Neural 2x model below to activate super-resolution")
+		if (!enabled) {
+			neuralPreloadJob?.cancel()
+			neuralPreloadJob = null
+			pageUpscaleEngine.cancelAllInFlightUpscales()
+		} else {
+			if (upscaleModelManager.resolveActiveReadyModel(isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON) == null) {
+				toastManager.show("Download a Neural 2x model below to activate super-resolution")
+			} else {
+				pageUpscaleEngine.warmSessionAsync(isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON)
+			}
 		}
 		_uiState.update {
 			it.copy(
 				isNeuralUpscaleEnabled = enabled,
 				neuralRevision = it.neuralRevision + 1,
 			)
+		}
+		if (enabled) {
+			scheduleNeuralPreloadAhead(_uiState.value.pages, _uiState.value.currentPageIndex)
 		}
 	}
 
@@ -1852,6 +1937,9 @@ class ReaderViewModel @Inject constructor(
 		withContext(Dispatchers.IO) {
 			runCatchingCancellable {
 				val (uri, bounds) = resolveLogicalPageUri(page, force = force)
+				if (!_uiState.value.isNeuralUpscaleEnabled || !settings.isNeuralUpscaleEnabled) {
+					return@runCatchingCancellable uri to bounds
+				}
 				val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
 				val pageIdx = _uiState.value.pages.indexOfFirst { it.id == page.id }.let {
 					if (it >= 0) it else page.index
@@ -1882,16 +1970,19 @@ class ReaderViewModel @Inject constructor(
 		if (bounds != null && !bounds.isEmpty) {
 			val size = Size(bounds.width(), bounds.height())
 			val prevSize = pageBoundsCache.put(page.id, size)
-			if (prevSize == null) {
-				_uiState.update { it.copy(boundsRevision = it.boundsRevision + 1) }
-				if (settings.isReaderModeDetectionEnabled &&
+			if (DetectReaderModeUseCase.isHorizontalSliceSliver(size.width, size.height)) {
+				detectedHorizontalSliceInChapter = true
+				if (_uiState.value.isSeamlessStitchEnabled &&
+					settings.isReaderModeDetectionEnabled &&
 					!userSelectedReaderModeInSession &&
 					_uiState.value.readerMode != ReaderMode.WEBTOON &&
-					settings.defaultReaderMode != ReaderMode.WEBTOON &&
-					DetectReaderModeUseCase.isHorizontalSliceSliver(size.width, size.height)
+					settings.defaultReaderMode != ReaderMode.WEBTOON
 				) {
 					autoSwitchToWebtoonOnSliceDetected()
 				}
+			}
+			if (prevSize == null) {
+				_uiState.update { it.copy(boundsRevision = it.boundsRevision + 1) }
 			}
 		}
 		return uri to bounds
@@ -1899,8 +1990,11 @@ class ReaderViewModel @Inject constructor(
 
 	private fun autoSwitchToWebtoonOnSliceDetected() {
 		val manga = _uiState.value.manga ?: return
-		if (manga.isEpub || _uiState.value.readerMode == ReaderMode.WEBTOON) return
+		if (!uiState.value.isSeamlessStitchEnabled) return
+		val currentMode = _uiState.value.readerMode
+		if (manga.isEpub || currentMode == ReaderMode.WEBTOON) return
 		if (!autoWebtoonSwitchTriggered.compareAndSet(false, true)) return
+		preSmartSwapReaderMode = currentMode
 		val anchorRawIndex = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)?.index ?: latestChapterPageIndex
 		_uiState.update { it.copy(readerMode = ReaderMode.WEBTOON) }
 		viewModelScope.launch(Dispatchers.IO) {
@@ -2150,6 +2244,13 @@ class ReaderViewModel @Inject constructor(
 		fullPageOcrJob?.cancel()
 		activeChapter = chapter
 		val manga = details.toManga()
+		if (loadedMangaId != manga.id) {
+			loadedMangaId = manga.id
+			preSmartSwapReaderMode = null
+			userSelectedReaderModeInSession = false
+		}
+		detectedHorizontalSliceInChapter = false
+		autoWebtoonSwitchTriggered.set(false)
 		val isTextMode = manga.isEpub ||
 			manga.source.isNovelSource ||
 			chapter.url.substringBefore('#').endsWith(".epub", ignoreCase = true)
@@ -2214,8 +2315,9 @@ class ReaderViewModel @Inject constructor(
 						persistProgressNow()
 					}
 				} else {
-					val resolvedMode = mangaDataRepository.getReaderMode(manga.id)
-						?: detectReaderModeUseCase(manga, initialState)
+					val savedMode = mangaDataRepository.getReaderMode(manga.id)
+					openedViaAutoModeDetection = (savedMode == null)
+					val resolvedMode = savedMode ?: detectReaderModeUseCase(manga, initialState)
 					chaptersLoader.init(details)
 					val loadedOk = chaptersLoader.loadSingleChapter(chapter.id)
 					val rawSnapshot = chaptersLoader.snapshot().distinctBy { it.id }

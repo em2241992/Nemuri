@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.parsers.util.almostEquals
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
+import org.nemuri.app.core.crosswalk.TitleNormalizer
 import javax.inject.Inject
 
 private const val MAX_PARALLELISM = 4
@@ -31,11 +32,24 @@ internal fun Manga.normalizedTitles(): List<String> = (altTitles + title).mapNot
 	raw.lowercase().replace(BRACKETED, " ").replace(NON_WORD, " ").trim().removePrefix("the ").ifEmpty { null }
 }.distinct()
 
+internal fun Manga.cleanCrosswalkSlugs(): Set<String> = (altTitles + title)
+	.mapNotNull { TitleNormalizer.normalize(it).takeIf(String::isNotEmpty) }
+	.toSet()
+
 /** [loose] also accepts one title inside the other as whole words (a subtitle, a sequel). */
-internal fun Manga.matchesTitles(refNames: List<String>, loose: Boolean): Boolean = normalizedTitles().any { name ->
-	refNames.any { ref ->
-		name.almostEquals(ref, MATCH_THRESHOLD) || loose && minOf(name.length, ref.length) >= MIN_LOOSE_LENGTH &&
-			(" $name ".contains(" $ref ") || " $ref ".contains(" $name "))
+internal fun Manga.matchesTitles(
+	refNames: List<String>,
+	refSlugs: Set<String> = emptySet(),
+	loose: Boolean,
+): Boolean {
+	if (refSlugs.isNotEmpty() && cleanCrosswalkSlugs().any { it in refSlugs }) {
+		return true
+	}
+	return normalizedTitles().any { name ->
+		refNames.any { ref ->
+			name.almostEquals(ref, MATCH_THRESHOLD) || loose && minOf(name.length, ref.length) >= MIN_LOOSE_LENGTH &&
+				(" $name ".contains(" $ref ") || " $ref ".contains(" $name "))
+		}
 	}
 }
 
@@ -65,6 +79,8 @@ class AlternativesUseCase @Inject constructor(
 			return emptyFlow()
 		}
 		val refNames = manga.normalizedTitles()
+		val refSlugs = manga.cleanCrosswalkSlugs()
+		val searchTitle = TitleNormalizer.toCleanQuery(manga.title).ifBlank { manga.title }
 		val semaphore = Semaphore(MAX_PARALLELISM)
 		return channelFlow {
 			for (source in sources) {
@@ -72,15 +88,15 @@ class AlternativesUseCase @Inject constructor(
 					val searchHelper = searchHelperFactory.create(source)
 					val list = runCatchingCancellable {
 						semaphore.withPermit {
-							searchHelper(manga.title, SearchKind.SIMPLE)?.manga
+							searchHelper(searchTitle, SearchKind.SIMPLE)?.manga
 						}
 					}.getOrNull()
 					// A source may return several same-name results; load details for all of them
 					// and offer only the one whose best branch (scanlator) has the most chapters.
 					// Close matches win over loose ones, so a sequel never beats the title itself.
 					val others = list?.filter { it.id != manga.id }.orEmpty()
-					val candidates = others.filter { it.matchesTitles(refNames, loose = false) }.ifEmpty {
-						if (loose) others.filter { it.matchesTitles(refNames, loose = true) } else emptyList()
+					val candidates = others.filter { it.matchesTitles(refNames, refSlugs, loose = false) }.ifEmpty {
+						if (loose) others.filter { it.matchesTitles(refNames, refSlugs, loose = true) } else emptyList()
 					}
 					if (candidates.isEmpty()) {
 						return@launch

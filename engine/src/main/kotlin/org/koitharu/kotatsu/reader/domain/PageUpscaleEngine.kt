@@ -64,6 +64,9 @@ class PageUpscaleEngine @Inject constructor(
 	val cacheBytesFlow: StateFlow<Long> = _cacheBytesFlow.asStateFlow()
 
 	private val inFlight = ConcurrentHashMap<String, InFlightTask>()
+	private val activeAuxiliaryJobs = ConcurrentHashMap.newKeySet<Job>()
+	@Volatile
+	private var warmJob: Job? = null
 
 	private data class InFlightTask(
 		val pageIndex: Int,
@@ -71,6 +74,34 @@ class PageUpscaleEngine @Inject constructor(
 		@Volatile var priority: UpscalePriority = UpscalePriority.LOOKAHEAD,
 		var job: Job? = null,
 	)
+
+	fun cancelAllInFlightUpscales() {
+		runner.cancelAllUpscales()
+		warmJob?.cancel()
+		warmJob = null
+		activeAuxiliaryJobs.forEach { it.cancel() }
+		activeAuxiliaryJobs.clear()
+		inFlight.values.forEach { task ->
+			task.job?.cancel()
+			task.deferred.complete(null)
+		}
+		inFlight.clear()
+	}
+
+	fun cancelInFlightJobs() = cancelAllInFlightUpscales()
+
+	fun warmSessionAsync(isWebtoon: Boolean = false) {
+		if (!runner.isSupported || !settings.isNeuralUpscaleEnabled) return
+		val resolvedModel = modelManager.resolveActiveReadyModel(isWebtoon = isWebtoon) ?: return
+		if (isBatterySaverOrLowRam()) return
+		val accel = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator)
+		warmJob?.cancel()
+		warmJob = engineScope.launch {
+			runCatching {
+				runner.warmSession(resolvedModel.second, accel)
+			}
+		}
+	}
 
 	/**
 	 * Immediately cancels queued/running neural lookahead tasks whose raw/logical page index
@@ -92,7 +123,7 @@ class PageUpscaleEngine @Inject constructor(
 		pageIndex: Int = 0,
 	) {
 		if (!runner.isSupported || !settings.isNeuralUpscaleEnabled) return
-		engineScope.launch {
+		val job = engineScope.launch {
 			runCatching {
 				upscalePageIfEnabled(
 					sourceUri = sourceUri,
@@ -103,6 +134,8 @@ class PageUpscaleEngine @Inject constructor(
 				)
 			}
 		}
+		activeAuxiliaryJobs.add(job)
+		job.invokeOnCompletion { activeAuxiliaryJobs.remove(job) }
 	}
 
 	suspend fun onReaderOpened() {
@@ -243,6 +276,10 @@ class PageUpscaleEngine @Inject constructor(
 				)
 				decoded.recycle()
 				decoded = null
+				if (!settings.isNeuralUpscaleEnabled) {
+					ownTask.deferred.complete(null)
+					return@launch
+				}
 
 				val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
 					Bitmap.CompressFormat.WEBP_LOSSY

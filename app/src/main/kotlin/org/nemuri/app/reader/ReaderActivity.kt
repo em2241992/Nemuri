@@ -251,6 +251,8 @@ import org.nemuri.app.browser.NemuriBrowserActivity
 import org.nemuri.app.browser.WebViewChallengeAction
 import org.nemuri.app.browser.toBrowserIntent
 import org.nemuri.app.browser.toWebViewChallengeAction
+import org.nemuri.app.core.os.HapticStrength
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.EXTRA_OPEN_MIGRATE_MANGA_ID
 import org.nemuri.app.reader.sheets.ReaderCompactChoiceRow
 import org.nemuri.app.reader.sheets.ReaderEnhanceSheet
@@ -483,12 +485,7 @@ private fun ReaderRootScreen(
 		val label = uiState.chapterCrossoverTitle
 		if (uiState.chapterCrossoverToken > 0 && !label.isNullOrBlank()) {
 			if (uiState.isHapticsEnabled) {
-				val hapticConstant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-					HapticFeedbackConstants.CONFIRM
-				} else {
-					HapticFeedbackConstants.VIRTUAL_KEY
-				}
-				view.performHapticFeedback(hapticConstant)
+				NemuriHaptics.heavyClick(context, uiState.hapticStrength)
 			}
 			visibleCrossoverTitle = label
 			kotlinx.coroutines.delay(1_800L)
@@ -676,7 +673,7 @@ private fun ReaderRootScreen(
 					onToggleHud = { showHud = !showHud },
 					onLongPressPage = { page ->
 						if (uiState.isHapticsEnabled) {
-							haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+							NemuriHaptics.heavyClick(context, uiState.hapticStrength)
 						}
 						quickActionPage = page
 					},
@@ -970,6 +967,7 @@ private fun ReaderRootScreen(
 				totalDisplayNumber = totalDisplayNum,
 				isRtl = isScrubberRtl,
 				isHapticsEnabled = uiState.isHapticsEnabled,
+				hapticStrength = uiState.hapticStrength,
 				canGoPrevChapter = uiState.hasPrevChapter,
 				canGoNextChapter = uiState.hasNextChapter,
 				screenWidthPx = screenWidthPx,
@@ -4210,6 +4208,7 @@ private fun ReaderMovableCapsuleScrubber(
 	totalDisplayNumber: Int,
 	isRtl: Boolean,
 	isHapticsEnabled: Boolean = true,
+	hapticStrength: HapticStrength = HapticStrength.STRONG,
 	canGoPrevChapter: Boolean,
 	canGoNextChapter: Boolean,
 	screenWidthPx: Float,
@@ -4221,7 +4220,7 @@ private fun ReaderMovableCapsuleScrubber(
 	onTrackScrubStateChange: (Boolean) -> Unit = {},
 	onSnapEdge: (ReaderScrubberEdge) -> Unit,
 ) {
-	val haptic = LocalHapticFeedback.current
+	val context = LocalContext.current
 	val capsuleBg = NemuriTheme.colors.dock.copy(alpha = 0.90f)
 	val capsuleBorder = BorderStroke(1.dp, NemuriTheme.colors.border.copy(alpha = 0.85f))
 	val accentColor = NemuriTheme.colors.cyan
@@ -4269,7 +4268,7 @@ private fun ReaderMovableCapsuleScrubber(
 		if (targetIdx != trackScrubIdx) {
 			trackScrubIdx = targetIdx
 			if (isHapticsEnabled) {
-				haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+				NemuriHaptics.tick(context, hapticStrength)
 			}
 		}
 	}
@@ -4288,7 +4287,7 @@ private fun ReaderMovableCapsuleScrubber(
 			detectDragGesturesAfterLongPress(
 				onDragStart = { startLocal ->
 					if (isHapticsEnabled) {
-						haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+						NemuriHaptics.heavyClick(context, hapticStrength)
 					}
 					dragDelta = Offset.Zero
 					dragFingerRoot = rootTopLeft + startLocal
@@ -4307,7 +4306,7 @@ private fun ReaderMovableCapsuleScrubber(
 					val candidate = resolveSnapEdge(nx, ny)
 					if (candidate != lastSnapCandidate) {
 						if (isHapticsEnabled) {
-							haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+							NemuriHaptics.tick(context, hapticStrength)
 						}
 						lastSnapCandidate = candidate
 					}

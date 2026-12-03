@@ -111,4 +111,59 @@ class CharacterCodexUseCaseTest {
 		assertFalse(fullPrompt.contains("Midnight Assassin"))
 		assertFalse(fullPrompt.contains("SecretAssassinName"))
 	}
+
+	@Test
+	fun buildWhereWasIPrompt_briefModeFocusesOnRecentFiveChaptersWithoutUnreadLeaks() {
+		val allChapters = listOf(
+			chapter(1L, 1f, "Awakening"),
+			chapter(2L, 2f, "Double Dungeon"),
+			chapter(3L, 3f, "System Quest"),
+			chapter(4L, 4f, "Red Gate Ambush"),
+			chapter(5L, 5f, "High Orc Citadel"),
+			chapter(6L, 6f, "Jeju Island Raid"),
+			chapter(7L, 7f, "UnreadShadowMonarchFinale"),
+		)
+		val (quarantinedRead, _) = AiPromptVault.quarantineReadChapters(allChapters, currentChapterId = 6L)
+		val recentFiveLabels = quarantinedRead.takeLast(5).map { ch ->
+			"Ch. ${ch.number.toInt()}: ${ch.title}"
+		}
+
+		val (systemPrompt, userPrompt) = AiPromptVault.buildWhereWasIPrompt(
+			mangaTitle = "Solo Leveling",
+			lastReadChapterLabel = "Ch. 6: Jeju Island Raid",
+			narrativeStorySheet = "E-rank hunter Jin-Woo gains the System and rises in strength.",
+			recentReadChapters = recentFiveLabels,
+			isDetailed = false,
+			spoilerRule = "Stop strictly at Ch. 6.",
+		)
+
+		assertTrue(systemPrompt.contains("Sentence 1 (Premise Anchor)"))
+		assertTrue(systemPrompt.contains("Sentences 2–3 (What Recently Happened)"))
+		assertTrue(userPrompt.contains("Ch. 2: Double Dungeon"))
+		assertTrue(userPrompt.contains("Ch. 6: Jeju Island Raid"))
+		assertFalse(userPrompt.contains("Ch. 1: Awakening"))
+		assertFalse(userPrompt.contains("UnreadShadowMonarchFinale"))
+	}
+
+	@Test
+	fun buildCharacterCodexPrompt_includesCanonicalRosterAndForbidsGenericPlaceholders() {
+		val (systemPrompt, userPrompt) = AiPromptVault.buildCharacterCodexPrompt(
+			mangaTitle = "Solo Leveling",
+			entityQuery = "Who is he?",
+			lastReadChapterLabel = "Ch. 12",
+			quarantinedSynopsis = "Hunters awaken magical abilities to battle dungeon monsters.",
+			readChapterTitles = listOf("Gate Opening", "Double Dungeon"),
+			readBookmarkNotes = emptyList(),
+			knownCharacterRoster = listOf(
+				"Sung Jin-Woo (MAIN) — E-rank hunter who unlocks the System.",
+				"Cha Hae-In (SUPPORTING) — S-rank swordswoman.",
+			),
+			canonicalAltTitles = listOf("Ore dake Level Up na Ken"),
+		)
+
+		assertTrue(userPrompt.contains("Sung Jin-Woo"))
+		assertTrue(userPrompt.contains("Cha Hae-In"))
+		assertTrue(systemPrompt.contains("The Protagonist"))
+		assertTrue(systemPrompt.contains("proper character names", ignoreCase = true))
+	}
 }

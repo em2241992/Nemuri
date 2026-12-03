@@ -943,18 +943,65 @@ private fun BrokenSourceRepairStatusCard(
 	onOpenBrokenSources: () -> Unit,
 ) {
 	val healthy = brokenSourcesCount == 0
-	EnhanceToolCard(
-		icon = Icons.Default.Build,
-		title = "Extension / Source Repair & Recovery",
-		subtitle = if (healthy) {
-			"All library extensions are active • Tap to inspect or batch-migrate sources"
-		} else {
-			"$brokenSourcesCount unavailable source(s) affecting $brokenTitlesCount title(s) • 1-tap Smart Repair ready"
-		},
-		badge = if (healthy) "Healthy" else "$brokenTitlesCount affected",
-		badgeTint = if (healthy) NemuriTheme.colors.healthy else NemuriTheme.colors.amber,
-		onClick = onOpenBrokenSources,
-	)
+	SettingsGroupCard("ReSource • Mass Source Swap") {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(14.dp),
+			verticalArrangement = Arrangement.spacedBy(10.dp),
+		) {
+			Row(
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(10.dp),
+			) {
+				Surface(
+					color = if (healthy) NemuriTheme.colors.tealContainer else NemuriTheme.colors.amber.copy(alpha = 0.16f),
+					shape = NemuriTheme.shape(10.dp),
+					modifier = Modifier.size(38.dp),
+				) {
+					Box(contentAlignment = Alignment.Center) {
+						Icon(
+							imageVector = Icons.Default.Build,
+							contentDescription = null,
+							tint = if (healthy) NemuriTheme.colors.healthy else NemuriTheme.colors.amber,
+							modifier = Modifier.size(20.dp),
+						)
+					}
+				}
+				Column(modifier = Modifier.weight(1f)) {
+					Text(
+						text = if (healthy) {
+							"All extensions active • Ready for batch swap"
+						} else {
+							"$brokenSourcesCount unavailable source(s) affecting $brokenTitlesCount title(s)"
+						},
+						style = MaterialTheme.typography.titleSmall,
+						color = NemuriTheme.colors.textPrimary,
+					)
+					Text(
+						text = "Scan dead, slow, or obsolete sources and batch-swap library titles to healthy catalogues",
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textMuted,
+					)
+				}
+			}
+			Button(
+				onClick = onOpenBrokenSources,
+				colors = ButtonDefaults.buttonColors(
+					containerColor = NemuriTheme.colors.cyan,
+					contentColor = NemuriTheme.colors.onCyan,
+				),
+				shape = NemuriTheme.shape(12.dp),
+				modifier = Modifier
+					.fillMaxWidth()
+					.height(44.dp),
+			) {
+				Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+				Spacer(Modifier.width(8.dp))
+				Text("Launch ReSource", fontWeight = FontWeight.Bold)
+			}
+		}
+	}
 }
 
 @Composable

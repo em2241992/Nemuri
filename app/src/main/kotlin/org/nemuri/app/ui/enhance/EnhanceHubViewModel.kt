@@ -48,6 +48,7 @@ import org.koitharu.kotatsu.stats.domain.StatsPeriod
 import org.nemuri.app.core.cover.CoverVaultManager
 import org.nemuri.app.core.cover.CoverVaultStats
 import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.os.HapticStrength
 import org.nemuri.app.core.tracker.HiatusMonitor
 import org.nemuri.app.core.tracker.HiatusReturnEntry
 import org.nemuri.app.reader.WideSplitMode
@@ -111,6 +112,7 @@ data class EnhanceHubUiState(
 	val isReaderInkLevelsEnabled: Boolean = false,
 	val isReaderAmoledNightMode: Boolean = false,
 	val isReaderAmbientGlowEnabled: Boolean = false,
+	val hapticStrength: HapticStrength = HapticStrength.STRONG,
 	val activeShaderLabel: String = "Off",
 	val isWarmBedtimePresetActive: Boolean = false,
 	val sampleCoverUrl: String? = null,
@@ -472,6 +474,7 @@ class EnhanceHubViewModel @Inject constructor(
 			isReaderInkLevelsEnabled = settings.isReaderInkLevelsEnabled,
 			isReaderAmoledNightMode = settings.isReaderAmoledNightMode,
 			isReaderAmbientGlowEnabled = settings.isReaderAmbientGlowEnabled,
+			hapticStrength = settings.hapticStrength,
 			activeShaderLabel = activeUpscalerLabel,
 			isWarmBedtimePresetActive = settings.readerColorFilter?.isBookBackground == true,
 			sampleCoverUrl = extra.sampleCoverUrl,
@@ -686,6 +689,10 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun setReaderAmbientGlowEnabled(enabled: Boolean) {
 		settings.isReaderAmbientGlowEnabled = enabled
+	}
+
+	fun setHapticStrength(strength: HapticStrength) {
+		settings.hapticStrength = strength
 	}
 
 	fun applyBedtimeWarmPreset(enabled: Boolean) {

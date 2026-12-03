@@ -80,6 +80,8 @@ import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
 import org.koitharu.kotatsu.reader.domain.UpscaleEffect
 import org.nemuri.app.core.ai.AiModelRegistry
 import org.nemuri.app.core.config.NemuriTuningDefaults
+import org.nemuri.app.core.os.HapticStrength
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.reader.WideSplitMode
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
 import org.nemuri.app.ui.components.InlineAiUpscaleSplitPreview
@@ -252,8 +254,8 @@ internal fun LazyListScope.shadersAndPageTabContent(
 			)
 			SettingsRowDivider()
 			SettingsToggleRow(
-				title = "Smart Seamless Page Stitch",
-				subtitle = "Reassemble chopped webtoon/manga slivers cleanly before rendering",
+				title = "Smart Swap",
+				subtitle = "Auto-swap sliced chapters with horizontal slivers to seamless Webtoon mode",
 				checked = uiState.isReaderSeamlessStitchEnabled,
 				onCheckedChange = viewModel::setReaderSeamlessStitchEnabled,
 			)
@@ -299,6 +301,62 @@ internal fun LazyListScope.shadersAndPageTabContent(
 						) {
 							Text(
 								text = label,
+								style = MaterialTheme.typography.labelMedium,
+								fontSize = 11.5.sp,
+								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
+								textAlign = TextAlign.Center,
+								modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+							)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	item {
+		SettingsGroupCard("Hardware Haptics") {
+			val context = LocalContext.current
+			Column(
+				modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				Text(
+					text = "Haptic Strength",
+					style = MaterialTheme.typography.titleSmall,
+					color = NemuriTheme.colors.textPrimary,
+				)
+				Text(
+					text = "Drive direct hardware actuator pulses across Reader gestures, scrubber ticks, and action taps",
+					style = MaterialTheme.typography.bodySmall,
+					color = NemuriTheme.colors.textMuted,
+				)
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+				) {
+					val pillShape = NemuriTheme.shape(10.dp)
+					HapticStrength.entries.forEach { strength ->
+						val selected = uiState.hapticStrength == strength
+						Surface(
+							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+							shape = pillShape,
+							border = BorderStroke(
+								1.dp,
+								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+							),
+							modifier = Modifier
+								.weight(1f)
+								.clip(pillShape)
+								.clickable {
+									viewModel.setHapticStrength(strength)
+									NemuriHaptics.click(context, strength)
+								},
+						) {
+							Text(
+								text = strength.label,
 								style = MaterialTheme.typography.labelMedium,
 								fontSize = 11.5.sp,
 								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,

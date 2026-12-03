@@ -611,6 +611,9 @@ private fun NemuriAppRoot(
 											onOpenTrackerSettings = {
 												navController.navigate(AppDestination.Settings(SettingsSection.TRACKERS))
 											},
+											onOpenGlobalSearch = { query ->
+												navController.navigate(AppDestination.GlobalSearch(query))
+											},
 										)
 
 										is AppDestination.Reader -> {

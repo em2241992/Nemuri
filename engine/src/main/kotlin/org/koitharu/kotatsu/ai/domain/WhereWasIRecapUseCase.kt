@@ -158,11 +158,13 @@ class WhereWasIRecapUseCase @Inject constructor(
 		}
 
 		val existing = if (useDefaultPersistentCache) dao.find(manga.id) else null
+		val hasV2BriefInStore = !isDetailed && cacheStore.peek(manga.id, targetChapterId, isDetailed = false) != null
 		if (!forceRefresh &&
 			existing != null &&
 			existing.lastChapterId == targetChapterId &&
 			existing.chaptersReadCount == readCount &&
 			existing.parsedDepth() == depth &&
+			(isDetailed || hasV2BriefInStore || !existing.isAiGenerated) &&
 			!isStaleDeletedLocalLabel(existing.engineUsed) &&
 			(existing.isAiGenerated || !aiRouter.isAiEnabled())
 		) {
@@ -205,6 +207,20 @@ class WhereWasIRecapUseCase @Inject constructor(
 			} ?: if (readCount > 0) "Chapter $readCount" else "Chapter 1"
 		}
 
+		val recentFiveChapters = readChapters.takeLast(5).mapIndexed { idx, ch ->
+			val chNum = if (ch.number > 0f) {
+				if (ch.number % 1f == 0f) ch.number.toInt().toString() else ch.number.toString()
+			} else {
+				((readCount - readChapters.takeLast(5).size) + idx + 1).toString()
+			}
+			val cleanTitle = ch.title?.trim()?.takeIf { it.isNotEmpty() }
+			if (cleanTitle != null && !cleanTitle.contains("Chapter $chNum", ignoreCase = true)) {
+				"Ch. $chNum ($cleanTitle)"
+			} else {
+				cleanTitle ?: "Ch. $chNum"
+			}
+		}
+
 		val aiResult = if (aiRouter.isAiEnabled()) {
 			val spoilerRule = if (quarantineLocked) {
 				"NEVER reveal, foreshadow, or hint at anything occurring after $lastReadChapterTitle."
@@ -215,20 +231,6 @@ class WhereWasIRecapUseCase @Inject constructor(
 				" Focus specifically on: \"$cleanFocus\"."
 			} else {
 				""
-			}
-			val systemPrompt = when (depth) {
-				RecapDepth.BRIEF ->
-					"You write Nemuri's 'Where Was I?' quick hook for a returning reader. " +
-						"Respond in STRICTLY 2 punchy sentences (~35–55 words total): name who the lead is, the core hook, " +
-						"and the checkpoint ($lastReadChapterTitle). Zero filler, zero bullet lists, zero headers. $spoilerRule$focusClause"
-
-				RecapDepth.DETAILED ->
-					"You write Nemuri's deep, structured 'Where Was I?' story recap for a returning reader ($lastReadChapterTitle). " +
-						"Format your answer into 3 clearly titled bullet sections so it is dramatically richer than a short blurb:\n" +
-						"• Characters & Dynamics: Name the protagonist, key allies/rivals, abilities, and relationships.\n" +
-						"• Story Progression So Far: Weave concrete plot beats and chapter/volume milestones from the chapters provided ($lastReadChapterTitle).\n" +
-						"• Where You Left Off: Anchor the exact stakes and tension around $lastReadChapterTitle.\n" +
-						"$spoilerRule$focusClause"
 			}
 
 			val narrativeStorySheet = buildNarrativeStorySheet(
@@ -243,31 +245,21 @@ class WhereWasIRecapUseCase @Inject constructor(
 				novelExcerpt = novelExcerpt,
 			)
 
-			val rawUserPrompt = when (depth) {
-				RecapDepth.BRIEF -> buildString {
-					appendLine(narrativeStorySheet)
-					appendLine()
-					append(
-						"Write STRICTLY 2 punchy sentences (~35–55 words) for \"${manga.title}\": who the lead is, the core hook, " +
-							"and the checkpoint ($lastReadChapterTitle).$focusClause $spoilerRule",
-					)
-				}
-
-				RecapDepth.DETAILED -> buildString {
-					appendLine(narrativeStorySheet)
-					appendLine()
-					append(
-						"Write a structured 3-part breakdown for \"${manga.title}\" using these exact bullet headings: " +
-							"• Characters & Dynamics, • Story Progression So Far, and • Where You Left Off (anchored at $lastReadChapterTitle).$focusClause $spoilerRule",
-					)
-				}
-			}
+			val (systemPrompt, rawUserPrompt) = AiPromptVault.buildWhereWasIPrompt(
+				mangaTitle = manga.title,
+				lastReadChapterLabel = lastReadChapterTitle,
+				narrativeStorySheet = narrativeStorySheet,
+				recentReadChapters = recentFiveChapters,
+				isDetailed = isDetailed,
+				spoilerRule = spoilerRule,
+				focusClause = focusClause,
+			)
 
 			aiRouter.summarizeRecap(
 				systemPrompt = systemPrompt,
 				userPrompt = rawUserPrompt,
 				articleText = narrativeStorySheet,
-				maxTokens = if (depth == RecapDepth.BRIEF) 140 else 550,
+				maxTokens = if (depth == RecapDepth.BRIEF) 180 else 550,
 				recapDepth = depth,
 			).getOrNull()
 		} else {

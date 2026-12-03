@@ -67,6 +67,57 @@ object AiPromptVault {
 		return systemPrompt to userPrompt
 	}
 
+	fun buildWhereWasIPrompt(
+		mangaTitle: String,
+		lastReadChapterLabel: String,
+		narrativeStorySheet: String,
+		recentReadChapters: List<String>,
+		isDetailed: Boolean,
+		spoilerRule: String,
+		focusClause: String = "",
+	): Pair<String, String> {
+		val recentFive = recentReadChapters.takeLast(5)
+		val recentFiveSummary = if (recentFive.isNotEmpty()) {
+			recentFive.joinToString(", ")
+		} else {
+			lastReadChapterLabel
+		}
+		if (!isDetailed) {
+			val systemPrompt = "You write Nemuri's spoiler-safe 'Where Was I?' brief for \"$mangaTitle\" stopping strictly at $lastReadChapterLabel. " +
+				"Respond in STRICTLY 3 sentences (~55–80 words total) with a 2-beat arc:\n" +
+				"- Sentence 1 (Premise Anchor): State the core premise/setting hook and where the protagonist stands.\n" +
+				"- Sentences 2–3 (What Recently Happened): Highlight the specific plot events, conflict, or turning point from the most recently read chapters ($recentFiveSummary) leading directly up to $lastReadChapterLabel.\n" +
+				"NEVER repeat a generic back-cover blurb without describing what happened in the latest read chapters, zero bullet lists, zero headers. $spoilerRule$focusClause"
+			val userPrompt = buildString {
+				appendLine(narrativeStorySheet)
+				appendLine()
+				appendLine("Most Recent Read Chapters (<= $lastReadChapterLabel): $recentFiveSummary")
+				append(
+					"Write a 2-beat 3-sentence 'Where Was I?' brief (~55–80 words) for \"$mangaTitle\" anchored at $lastReadChapterLabel: " +
+						"1 sentence for core premise/setting + 2 sentences for what specifically happened across $recentFiveSummary.$focusClause $spoilerRule",
+				)
+			}
+			return systemPrompt to userPrompt
+		}
+
+		val systemPrompt = "You write Nemuri's deep, structured 'Where Was I?' story recap for a returning reader ($lastReadChapterLabel). " +
+			"Format your answer into 3 clearly titled bullet sections so it is dramatically richer than a short blurb:\n" +
+			"• Characters & Dynamics: Name the protagonist, key allies/rivals, abilities, and relationships.\n" +
+			"• Story Progression So Far: Weave concrete plot beats and chapter/volume milestones from the chapters provided ($recentFiveSummary -> $lastReadChapterLabel).\n" +
+			"• Where You Left Off: Anchor the exact stakes and tension around $lastReadChapterLabel.\n" +
+			"$spoilerRule$focusClause"
+		val userPrompt = buildString {
+			appendLine(narrativeStorySheet)
+			appendLine()
+			appendLine("Most Recent Read Chapters (<= $lastReadChapterLabel): $recentFiveSummary")
+			append(
+				"Write a structured 3-part breakdown for \"$mangaTitle\" using these exact bullet headings: " +
+					"• Characters & Dynamics, • Story Progression So Far, and • Where You Left Off (anchored at $lastReadChapterLabel).$focusClause $spoilerRule",
+			)
+		}
+		return systemPrompt to userPrompt
+	}
+
 	fun buildCharacterCodexPrompt(
 		mangaTitle: String,
 		entityQuery: String,
@@ -74,13 +125,24 @@ object AiPromptVault {
 		quarantinedSynopsis: String,
 		readChapterTitles: List<String>,
 		readBookmarkNotes: List<String>,
+		knownCharacterRoster: List<String> = emptyList(),
+		canonicalAltTitles: List<String> = emptyList(),
 	): Pair<String, String> {
 		val systemPrompt = "You are Nemuri's spoiler-safe 'Who Is This Again?' Character & Term Codex for \"$mangaTitle\". " +
-			"Answer the reader's query in STRICTLY 2 punchy sentences using ONLY facts present in the provided synopsis, read chapter milestones up to $lastReadChapterLabel, and read bookmark notes. " +
+			"Answer the reader's query in STRICTLY 2 punchy sentences using ONLY facts present in the provided synopsis, verified character roster, read chapter milestones up to $lastReadChapterLabel, and read bookmark notes. " +
+			"CRITICAL RULE: You MUST use actual proper character names from this series (e.g., 'Sung Jin-Woo', 'Frieren', 'Fern', 'Guts'). " +
+			"NEVER output generic anonymous role placeholders such as 'The Protagonist', 'Main Character', 'The Heroine', or 'Supporting Ally'. " +
 			"STRICT SPOILER QUARANTINE: NEVER invent, reveal, or hint at anything occurring after $lastReadChapterLabel. If uncertain, describe only what has appeared by $lastReadChapterLabel."
 		val userPrompt = buildString {
 			appendLine("Query: $entityQuery")
+			if (canonicalAltTitles.isNotEmpty()) {
+				appendLine("Canonical Alt Titles: ${canonicalAltTitles.take(6).joinToString(", ")}")
+			}
 			appendLine("Quarantined Progress Limit: $lastReadChapterLabel")
+			if (knownCharacterRoster.isNotEmpty()) {
+				appendLine("Verified Series Character Roster (Use these exact proper names):")
+				knownCharacterRoster.take(12).forEach { appendLine(it) }
+			}
 			if (quarantinedSynopsis.isNotBlank()) {
 				appendLine("Premise: ${quarantinedSynopsis.take(520)}")
 			}
