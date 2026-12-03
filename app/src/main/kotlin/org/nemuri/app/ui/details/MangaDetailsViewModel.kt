@@ -1062,7 +1062,7 @@ class MangaDetailsViewModel @Inject constructor(
 	}
 
 	private fun prewarmChapterPageOne(targetManga: Manga, chapterId: Long?) {
-		if (!pageUpscaleEngine.isSupported || !settings.isNeuralUpscaleEnabled) return
+		if (!pageUpscaleEngine.isSupported || !settings.isNeuralUpscaleEnabled || settings.npuUpscaleLookaheadPages <= 0) return
 		if (targetManga.source.isNovelSource || targetManga.isEpub) return
 		val details = rawDetailsFlow.value ?: return
 		val state = uiState.value

@@ -1,7 +1,5 @@
 package org.nemuri.app.ui.enhance
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,10 +27,8 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Memory
@@ -46,7 +42,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -468,30 +463,20 @@ private fun LazyListScope.libraryCareTabContent(
 		)
 	}
 
-	// 1. Master Title & ID Crosswalk Card
+	// 1. Canonical Crosswalk & Title Normalizer Card
 	item {
-		val importSnapshotLauncher = rememberLauncherForActivityResult(
-			contract = ActivityResultContracts.OpenDocument(),
-		) { uri ->
-			if (uri != null) {
-				viewModel.importCrosswalkSnapshotUri(uri)
-			}
-		}
-		var snapshotUrlDraft by remember(uiState.crosswalkSnapshotUrl) {
-			mutableStateOf(uiState.crosswalkSnapshotUrl)
-		}
 		val indexedFormatted = remember(uiState.crosswalkMasterCount) {
 			NumberFormat.getIntegerInstance(Locale.getDefault()).format(uiState.crosswalkMasterCount)
 		}
 		val lastSyncText = remember(uiState.crosswalkLastSyncMs) {
 			if (uiState.crosswalkLastSyncMs <= 0L) {
-				"Not yet synced"
+				"Not yet matched"
 			} else {
-				"Last synced ${SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()).format(Date(uiState.crosswalkLastSyncMs))}"
+				"Last matched ${SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()).format(Date(uiState.crosswalkLastSyncMs))}"
 			}
 		}
 
-		SettingsGroupCard("Master Title & ID Crosswalk") {
+		SettingsGroupCard("Canonical Crosswalk & Title Normalizer") {
 			Column(
 				modifier = Modifier
 					.fillMaxWidth()
@@ -518,12 +503,12 @@ private fun LazyListScope.libraryCareTabContent(
 					}
 					Column(modifier = Modifier.weight(1f)) {
 						Text(
-							text = "Indexed Canonical Series: $indexedFormatted • Linked Library Manga: ${uiState.crosswalkLinkedMangaCount}",
+							text = "Indexed Series: $indexedFormatted • Linked Library Manga: ${uiState.crosswalkLinkedMangaCount}",
 							style = MaterialTheme.typography.titleSmall,
 							color = NemuriTheme.colors.textPrimary,
 						)
 						Text(
-							text = "$lastSyncText • AniList, MAL, Kitsu, MangaDex & MangaUpdates",
+							text = "$lastSyncText • In-Memory TitleNormalizer & Local Trackers",
 							style = MaterialTheme.typography.bodySmall,
 							color = NemuriTheme.colors.textMuted,
 						)
@@ -538,28 +523,8 @@ private fun LazyListScope.libraryCareTabContent(
 					)
 				}
 
-				OutlinedTextField(
-					value = snapshotUrlDraft,
-					onValueChange = { snapshotUrlDraft = it },
-					label = { Text("Snapshot URL (.db or .db.gz)") },
-					singleLine = true,
-					enabled = !uiState.isSyncingCrosswalk,
-					trailingIcon = {
-						TextButton(
-							onClick = {
-								viewModel.resetCrosswalkSnapshotUrl()
-								snapshotUrlDraft = org.koitharu.kotatsu.core.prefs.AppSettings.DEFAULT_CROSSWALK_SNAPSHOT_URL
-							},
-							enabled = !uiState.isSyncingCrosswalk,
-						) {
-							Text("Reset", style = MaterialTheme.typography.labelSmall)
-						}
-					},
-					modifier = Modifier.fillMaxWidth(),
-				)
-
 				Button(
-					onClick = { viewModel.syncCrosswalkSnapshotFromUrl(snapshotUrlDraft) },
+					onClick = viewModel::matchAndLinkCrosswalkTitles,
 					enabled = !uiState.isSyncingCrosswalk,
 					colors = ButtonDefaults.buttonColors(
 						containerColor = NemuriTheme.colors.cyan,
@@ -577,53 +542,11 @@ private fun LazyListScope.libraryCareTabContent(
 							modifier = Modifier.size(16.dp),
 						)
 						Spacer(Modifier.width(8.dp))
-						Text("Syncing Crosswalk…", fontWeight = FontWeight.Bold)
+						Text("Matching Library Titles…", fontWeight = FontWeight.Bold)
 					} else {
-						Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
+						Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
 						Spacer(Modifier.width(8.dp))
-						Text("Sync GitHub Snapshot", fontWeight = FontWeight.Bold)
-					}
-				}
-
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					OutlinedButton(
-						onClick = viewModel::resolveCrosswalkLibraryOnDevice,
-						enabled = !uiState.isSyncingCrosswalk,
-						shape = NemuriTheme.shape(12.dp),
-						contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-						modifier = Modifier
-							.weight(1f)
-							.height(42.dp),
-					) {
-						Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-						Spacer(Modifier.width(6.dp))
-						Text(
-							text = "Resolve On-Device",
-							maxLines = 1,
-							overflow = TextOverflow.Ellipsis,
-							style = MaterialTheme.typography.labelLarge,
-						)
-					}
-					OutlinedButton(
-						onClick = { importSnapshotLauncher.launch(arrayOf("*/*")) },
-						enabled = !uiState.isSyncingCrosswalk,
-						shape = NemuriTheme.shape(12.dp),
-						contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-						modifier = Modifier
-							.weight(1f)
-							.height(42.dp),
-					) {
-						Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-						Spacer(Modifier.width(6.dp))
-						Text(
-							text = "Import .db / .db.gz",
-							maxLines = 1,
-							overflow = TextOverflow.Ellipsis,
-							style = MaterialTheme.typography.labelLarge,
-						)
+						Text("Match & Link Library Titles", fontWeight = FontWeight.Bold)
 					}
 				}
 			}

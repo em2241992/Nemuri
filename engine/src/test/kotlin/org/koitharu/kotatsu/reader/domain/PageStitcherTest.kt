@@ -2,7 +2,6 @@ package org.koitharu.kotatsu.reader.domain
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.koitharu.kotatsu.core.model.MissingMangaSource
@@ -22,144 +21,52 @@ class PageStitcherTest {
 	}
 
 	@Test
-	fun twoNormalVerticalPages_neverMergedOrSkipped() {
-		val raw = makePages(3)
-		val grouped = PageStitcher.groupChapterSlicesPure(
-			chapterId = 10L,
-			rawPages = raw,
-			boundsList = listOf(1000 to 1400, 1000 to 1400, 1000 to 1400),
-			isWebtoon = false,
-		)
+	fun pagedAndWebtoonModes_preserveStrictlyOneToOnePageSlotsEvenWithSlivers() {
+		val raw = makePages(4)
+		val bounds = listOf(1000 to 1400, 1000 to 350, null, 1000 to 1400)
 
-		assertEquals(3, grouped.size)
-		grouped.forEachIndexed { idx, page ->
-			assertFalse(page.isStitched)
-			assertEquals(idx, page.index)
-			assertEquals(idx, page.endIndex)
+		for (isWebtoon in listOf(false, true)) {
+			val grouped = PageStitcher.groupChapterSlicesPure(
+				chapterId = 10L,
+				rawPages = raw,
+				boundsList = bounds,
+				isWebtoon = isWebtoon,
+			)
+			assertEquals(4, grouped.size)
+			grouped.forEachIndexed { idx, page ->
+				assertFalse("Page $idx must remain unmerged", page.isStitched)
+				assertEquals(idx, page.index)
+				assertEquals(idx, page.endIndex)
+				assertEquals(raw[idx].id, page.id)
+			}
 		}
 	}
 
 	@Test
-	fun unknownOrOversizedRelativePages_neverAbsorbed() {
-		val raw = makePages(2)
-		assertEquals(
-			2,
-			PageStitcher.groupChapterSlicesPure(
-				chapterId = 10L,
-				rawPages = raw,
-				boundsList = listOf(1000 to 1400, null),
-				isWebtoon = false,
-			).size,
-		)
-		assertEquals(
-			2,
-			PageStitcher.groupChapterSlicesPure(
-				chapterId = 10L,
-				rawPages = raw,
-				boundsList = listOf(1000 to 1400, 0 to 0),
-				isWebtoon = false,
-			).size,
-		)
-		// 1000x500 is > 0.45 * 1000 (not an orphan sliver relative to 600px height)
-		assertEquals(
-			2,
-			PageStitcher.groupChapterSlicesPure(
-				chapterId = 10L,
-				rawPages = raw,
-				boundsList = listOf(1000 to 600, 1000 to 500),
-				isWebtoon = false,
-			).size,
-		)
-		// Short first page followed by normal vertical page must never merge
-		assertEquals(
-			2,
-			PageStitcher.groupChapterSlicesPure(
-				chapterId = 10L,
-				rawPages = raw,
-				boundsList = listOf(1000 to 500, 1000 to 1400),
-				isWebtoon = false,
-			).size,
-		)
-	}
+	fun horizontalSliceSliverDetector_triggersWebtoonModeForFixedSlices() {
+		assertTrue(DetectReaderModeUseCase.isHorizontalSliceSliver(1000, 350))
+		assertTrue(DetectReaderModeUseCase.isHorizontalSliceSliver(1000, 450))
+		assertFalse(DetectReaderModeUseCase.isHorizontalSliceSliver(1000, 600))
+		assertFalse(DetectReaderModeUseCase.isHorizontalSliceSliver(2000, 1400))
+		assertFalse(DetectReaderModeUseCase.isHorizontalSliceSliver(0, 300))
 
-	@Test
-	fun webtoonMode_neverCollapsesOrSkipsSlivers() {
-		val raw = makePages(2)
-		val grouped = PageStitcher.groupChapterSlicesPure(
-			chapterId = 10L,
-			rawPages = raw,
-			boundsList = listOf(1000 to 1400, 1000 to 350),
-			isWebtoon = true,
-		)
-
-		assertEquals(2, grouped.size)
-		assertFalse(grouped[0].isStitched)
-		assertFalse(grouped[1].isStitched)
-	}
-
-	@Test
-	fun orphanSliver1000x350_stitchesExact1000x1750WithPrimaryTopAndSliverBottom() {
-		val raw = makePages(3)
-		val grouped = PageStitcher.groupChapterSlicesPure(
-			chapterId = 10L,
-			rawPages = raw,
-			boundsList = listOf(1000 to 1400, 1000 to 350, 1000 to 1400),
-			isWebtoon = false,
-		)
-
-		assertEquals(2, grouped.size)
-		val first = grouped[0]
-		assertTrue(first.isStitched)
-		assertEquals(0, first.index)
-		assertEquals(1, first.endIndex)
-		assertEquals(listOf(1L, 2L), first.stitchedPages.map { it.id })
-
-		val second = grouped[1]
-		assertFalse(second.isStitched)
-		assertEquals(2, second.index)
-
-		val primaryColor = 0xFF112233.toInt()
-		val bottomArtColor = 0xFFAA4455.toInt()
-		val sliverColor = 0xFF44CC88.toInt()
-		val primaryPixels = IntArray(1000 * 1400) { idx ->
-			if (idx >= 1000 * 1390) bottomArtColor else primaryColor
-		}
-		val sliverPixels = IntArray(1000 * 350) { sliverColor }
-
-		val stitched = PageStitcher.compositePixelSlices(
-			listOf(
-				Triple(primaryPixels, 1000, 1400),
-				Triple(sliverPixels, 1000, 350),
+		// Sliced strip chapter (one sampled slice <= 0.45f aspect) selects Webtoon mode
+		assertTrue(
+			DetectReaderModeUseCase.shouldUseWebtoonForDimensions(
+				listOf(1000 to 1400, 1000 to 350, 1000 to 1400),
 			),
 		)
-		assertNotNull(stitched)
-		val (outPixels, outSize) = stitched!!
-		assertEquals(1000 to 1750, outSize)
-		// Top row of primary, last row (1399) of primary preserved intact, and sliver starts at row 1400
-		assertEquals(primaryColor, outPixels[0])
-		assertEquals(bottomArtColor, outPixels[1399 * 1000 + 500])
-		assertEquals(sliverColor, outPixels[1400 * 1000 + 500])
-		assertEquals(sliverColor, outPixels[1749 * 1000 + 999])
-	}
-
-	@Test
-	fun safeSolidSeamTrimRows_stopsAtNonUniformArtworkAndCapsAt16Px() {
-		val w = 200
-		val h = 60
-		val white = 0xFFFFFFFF.toInt()
-		val black = 0xFF000000.toInt()
-		val art = 0xFF3366CC.toInt()
-		val pixels = IntArray(w * h) { art }
-		// Fill top 8 rows solid white
-		for (y in 0 until 8) {
-			pixels.fill(white, y * w, (y + 1) * w)
-		}
-		// Fill bottom 20 rows solid black (should cap trim at 16px)
-		for (y in (h - 20) until h) {
-			pixels.fill(black, y * w, (y + 1) * w)
-		}
-
-		assertEquals(8, PageStitcher.countSafeSolidSeamTrimRows(pixels, w, h, fromBottom = false))
-		assertEquals(16, PageStitcher.countSafeSolidSeamTrimRows(pixels, w, h, fromBottom = true))
+		// Standard portrait manga chapter stays non-webtoon
+		assertFalse(
+			DetectReaderModeUseCase.shouldUseWebtoonForDimensions(
+				listOf(1000 to 1400, 1000 to 1400, 2000 to 1400),
+			),
+		)
+		// Classic tall vertical webtoon still classifies as Webtoon mode
+		assertTrue(
+			DetectReaderModeUseCase.shouldUseWebtoonForDimensions(
+				listOf(800 to 2400, 800 to 2600, 800 to 2200),
+			),
+		)
 	}
 }

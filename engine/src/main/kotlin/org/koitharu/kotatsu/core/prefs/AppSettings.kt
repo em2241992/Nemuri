@@ -1786,7 +1786,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_GEMINI_ZERO_THINKING, value) }
 
 	var npuUpscaleLookaheadPages: Int
-		get() = prefs.getInt(KEY_NPU_LOOKAHEAD_PAGES, 2).coerceIn(0, 3)
+		get() = prefs.getInt(KEY_NPU_LOOKAHEAD_PAGES, 0).coerceIn(0, 3)
 		set(value) = prefs.edit { putInt(KEY_NPU_LOOKAHEAD_PAGES, value.coerceIn(0, 3)) }
 
 	var npuHiResPolicyKey: String
@@ -1806,8 +1806,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		}
 
 	var whereWasIPrefetchModeKey: String
-		get() = prefs.getString(KEY_WHERE_WAS_I_PREFETCH_MODE, "SMART_STALE_LOCAL_ONLY")
-			?.takeIf { it.isNotBlank() } ?: "SMART_STALE_LOCAL_ONLY"
+		get() = prefs.getString(KEY_WHERE_WAS_I_PREFETCH_MODE, "ON_TAP_ONLY")
+			?.takeIf { it.isNotBlank() } ?: "ON_TAP_ONLY"
 		set(value) = prefs.edit { putString(KEY_WHERE_WAS_I_PREFETCH_MODE, value) }
 
 	var neuralMangaDefaultModelId: String
@@ -1863,20 +1863,6 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	var isOcrLensEnabled: Boolean
 		get() = prefs.getBoolean(KEY_AI_OCR_LENS_ENABLED, true)
 		set(value) = prefs.edit { putBoolean(KEY_AI_OCR_LENS_ENABLED, value) }
-
-	var crosswalkSnapshotUrl: String
-		get() = prefs.getString(KEY_CROSSWALK_SNAPSHOT_URL, null)
-			?.trim()
-			?.takeIf { it.isNotEmpty() }
-			?: DEFAULT_CROSSWALK_SNAPSHOT_URL
-		set(value) = prefs.edit {
-			val clean = value.trim()
-			if (clean.isEmpty()) {
-				remove(KEY_CROSSWALK_SNAPSHOT_URL)
-			} else {
-				putString(KEY_CROSSWALK_SNAPSHOT_URL, clean)
-			}
-		}
 
 	var crosswalkLastSyncMs: Long
 		get() = prefs.getLong(KEY_CROSSWALK_LAST_SYNC_MS, 0L)
@@ -2279,10 +2265,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_NPU_RAM_RESIDENCY = "npu_upscale_ram_residency"
 		const val KEY_LOCAL_LLM_RAM_RESIDENCY = "local_llm_ram_residency"
 		const val KEY_WHERE_WAS_I_PREFETCH_MODE = "where_was_i_prefetch_mode"
-		const val KEY_CROSSWALK_SNAPSHOT_URL = "crosswalk_snapshot_url"
 		const val KEY_CROSSWALK_LAST_SYNC_MS = "crosswalk_last_sync_ms"
-		const val DEFAULT_CROSSWALK_SNAPSHOT_URL =
-			"https://github.com/em2241992/Nemuri/releases/download/latest-crosswalk/crosswalk_snapshot.db.gz"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")
 

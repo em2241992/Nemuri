@@ -414,7 +414,7 @@ internal fun LazyListScope.npuUpscalerTabContent(
 				HubLabeledChipRow(
 					title = "Look-Ahead Queue",
 					subtitle = "Rolling buffer pages prioritized below active page",
-					options = listOf(0 to "Off", 1 to "1 pg", 2 to "2 (Default)", 3 to "3 pgs"),
+					options = listOf(0 to "Off (Default)", 1 to "1 pg", 2 to "2 pgs", 3 to "3 pgs"),
 					selected = uiState.npuLookaheadPages,
 					enabled = uiState.isNeuralUpscaleSupported,
 					onSelect = viewModel::setNpuLookaheadPages,

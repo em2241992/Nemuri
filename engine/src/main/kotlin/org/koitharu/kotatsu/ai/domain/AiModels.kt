@@ -167,9 +167,9 @@ enum class WhereWasIPrefetchMode(
 
 	companion object {
 		fun fromKey(key: String?): WhereWasIPrefetchMode = when (key?.uppercase()) {
-			"ON_TAP_ONLY" -> ON_TAP_ONLY
+			"SMART_STALE_LOCAL_ONLY" -> SMART_STALE_LOCAL_ONLY
 			"SMART_STALE_ALL" -> SMART_STALE_ALL
-			else -> SMART_STALE_LOCAL_ONLY
+			else -> ON_TAP_ONLY
 		}
 	}
 }

@@ -91,7 +91,6 @@ data class EnhanceHubUiState(
 	val crosswalkMasterCount: Int = 0,
 	val crosswalkLinkedMangaCount: Int = 0,
 	val isSyncingCrosswalk: Boolean = false,
-	val crosswalkSnapshotUrl: String = AppSettings.DEFAULT_CROSSWALK_SNAPSHOT_URL,
 	val crosswalkLastSyncMs: Long = 0L,
 	val crosswalkStatusMessage: String = "",
 	val isHiatusMonitorEnabled: Boolean = true,
@@ -145,7 +144,7 @@ data class EnhanceHubUiState(
 	val localCatalog: List<LocalModelUiItem> = emptyList(),
 	val localDownloadState: LocalModelDownloadState = LocalModelDownloadState(),
 	val aiRecapDepth: RecapDepth = RecapDepth.DETAILED,
-	val whereWasIPrefetchMode: WhereWasIPrefetchMode = WhereWasIPrefetchMode.SMART_STALE_LOCAL_ONLY,
+	val whereWasIPrefetchMode: WhereWasIPrefetchMode = WhereWasIPrefetchMode.ON_TAP_ONLY,
 	val isAiShowRecapCard: Boolean = true,
 	val isAiIncludeNovelExcerpt: Boolean = true,
 	val isResonanceEnabled: Boolean = true,
@@ -454,7 +453,6 @@ class EnhanceHubViewModel @Inject constructor(
 			crosswalkMasterCount = vaultCw.masterCount,
 			crosswalkLinkedMangaCount = vaultCw.linkedMangaCount,
 			isSyncingCrosswalk = vaultCw.isSyncingCrosswalk,
-			crosswalkSnapshotUrl = settings.crosswalkSnapshotUrl,
 			crosswalkLastSyncMs = settings.crosswalkLastSyncMs,
 			crosswalkStatusMessage = vaultCw.crosswalkStatusMessage,
 			isHiatusMonitorEnabled = settings.isHiatusMonitorEnabled,
@@ -585,90 +583,30 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	// Library Care: Crosswalk, Duplicates & Hiatus
-	fun setCrosswalkSnapshotUrl(url: String) {
-		settings.crosswalkSnapshotUrl = url
-	}
-
-	fun resetCrosswalkSnapshotUrl() {
-		settings.crosswalkSnapshotUrl = AppSettings.DEFAULT_CROSSWALK_SNAPSHOT_URL
-		toastManager.show("Snapshot URL reset to default GitHub Release")
-	}
-
-	fun syncCrosswalkSnapshotFromUrl(urlOverride: String? = null) {
+	fun matchAndLinkCrosswalkTitles() {
 		if (isSyncingCrosswalkFlow.value) return
-		val targetUrl = (urlOverride ?: settings.crosswalkSnapshotUrl).trim()
-			.ifBlank { AppSettings.DEFAULT_CROSSWALK_SNAPSHOT_URL }
-		settings.crosswalkSnapshotUrl = targetUrl
 		viewModelScope.launch(Dispatchers.IO) {
 			isSyncingCrosswalkFlow.value = true
-			crosswalkStatusMessageFlow.value = "Downloading & mounting Crosswalk snapshot…"
+			crosswalkStatusMessageFlow.value = "Matching library titles & local tracker links…"
 			val res = runCatchingCancellable {
-				crosswalkResolver.downloadAndImportSnapshot(targetUrl)
+				crosswalkResolver.matchLibraryTitlesInMemory()
 			}
 			isSyncingCrosswalkFlow.value = false
 			res.onSuccess { summary ->
 				settings.crosswalkLastSyncMs = System.currentTimeMillis()
 				duplicateCache.ensureScanned(forceRefresh = true)
-				val msg = "Synced ${summary.totalIndexedSeries} canonical series • Linked ${summary.linkedLibraryManga} library manga"
+				val msg = "Indexed ${summary.totalIndexedSeries} canonical series • Linked ${summary.linkedLibraryManga} library manga"
 				crosswalkStatusMessageFlow.value = msg
 				toastManager.show(msg)
 			}.onFailure { err ->
-				val msg = err.localizedMessage ?: "Snapshot download failed"
+				val msg = err.localizedMessage ?: "Crosswalk matching failed"
 				crosswalkStatusMessageFlow.value = msg
 				toastManager.show(msg)
 			}
 		}
 	}
 
-	fun importCrosswalkSnapshotUri(uri: Uri) {
-		if (isSyncingCrosswalkFlow.value) return
-		viewModelScope.launch(Dispatchers.IO) {
-			isSyncingCrosswalkFlow.value = true
-			crosswalkStatusMessageFlow.value = "Importing local Crosswalk snapshot…"
-			val res = runCatchingCancellable {
-				crosswalkResolver.importSnapshotFromUri(uri)
-			}
-			isSyncingCrosswalkFlow.value = false
-			res.onSuccess { summary ->
-				settings.crosswalkLastSyncMs = System.currentTimeMillis()
-				duplicateCache.ensureScanned(forceRefresh = true)
-				val msg = "Imported ${summary.totalIndexedSeries} canonical series • Linked ${summary.linkedLibraryManga} library manga"
-				crosswalkStatusMessageFlow.value = msg
-				toastManager.show(msg)
-			}.onFailure { err ->
-				val msg = err.localizedMessage ?: "Snapshot import failed"
-				crosswalkStatusMessageFlow.value = msg
-				toastManager.show(msg)
-			}
-		}
-	}
-
-	fun resolveCrosswalkLibraryOnDevice() {
-		if (isSyncingCrosswalkFlow.value) return
-		viewModelScope.launch(Dispatchers.IO) {
-			isSyncingCrosswalkFlow.value = true
-			crosswalkStatusMessageFlow.value = "Resolving library via trackers & AniList/MangaDex/MU…"
-			val res = runCatchingCancellable {
-				crosswalkResolver.resolveLibraryNowOnDevice { done, total ->
-					crosswalkStatusMessageFlow.value = "Resolving library ($done/$total)…"
-				}
-			}
-			isSyncingCrosswalkFlow.value = false
-			res.onSuccess { summary ->
-				settings.crosswalkLastSyncMs = System.currentTimeMillis()
-				duplicateCache.ensureScanned(forceRefresh = true)
-				val msg = "Indexed ${summary.totalIndexedSeries} series • Linked ${summary.linkedLibraryManga} library manga (+${summary.newlyLinkedCount} new)"
-				crosswalkStatusMessageFlow.value = msg
-				toastManager.show(msg)
-			}.onFailure { err ->
-				val msg = err.localizedMessage ?: "On-device resolution failed"
-				crosswalkStatusMessageFlow.value = msg
-				toastManager.show(msg)
-			}
-		}
-	}
-
-	fun syncAndNormalizeCrosswalk() = resolveCrosswalkLibraryOnDevice()
+	fun syncAndNormalizeCrosswalk() = matchAndLinkCrosswalkTitles()
 
 	fun setHiatusMonitorEnabled(enabled: Boolean) {
 		settings.isHiatusMonitorEnabled = enabled

@@ -73,19 +73,19 @@ class DetectReaderModeUseCase @Inject constructor(
 	private suspend fun guessMangaIsWebtoon(repository: MangaRepository, pages: List<MangaPage>): Boolean {
 		// The reader waits for this before loading the first page, so sample concurrently: one by
 		// one it cost up to three sequential image round trips on every first open.
-		val votes = coroutineScope {
+		val sampledDimensions = coroutineScope {
 			getSampleIndices(pages.size).mapNotNull(pages::getOrNull).map { page ->
 				async {
 					runCatchingCancellable {
 						val url = repository.getPageUrl(page)
 						val size = getImageSize(url, page, repository)
-						size.width * MIN_WEBTOON_RATIO < size.height
+						size.width to size.height
 					}.getOrNull()
 				}
 			}.awaitAll().filterNotNull()
 		}
-		check(votes.isNotEmpty()) { "No pages could be sampled for webtoon detection" }
-		return votes.count { it } * 2 > votes.size
+		check(sampledDimensions.isNotEmpty()) { "No pages could be sampled for webtoon detection" }
+		return shouldUseWebtoonForDimensions(sampledDimensions)
 	}
 
 	private suspend fun getImageSize(url: String, page: MangaPage, repository: MangaRepository): Size {
@@ -132,6 +132,18 @@ class DetectReaderModeUseCase @Inject constructor(
 	companion object {
 
 		private const val MIN_WEBTOON_RATIO = 1.8
+		private const val SLICE_SLIVER_MAX_RATIO = 0.45f
+
+		fun isHorizontalSliceSliver(width: Int, height: Int): Boolean =
+			width > 0 && height > 0 && (height.toFloat() / width.toFloat()) <= SLICE_SLIVER_MAX_RATIO
+
+		fun shouldUseWebtoonForDimensions(dimensions: List<Pair<Int, Int>>): Boolean {
+			if (dimensions.isEmpty()) return false
+			if (dimensions.any { (w, h) -> isHorizontalSliceSliver(w, h) }) {
+				return true
+			}
+			return dimensions.count { (w, h) -> w * MIN_WEBTOON_RATIO < h } * 2 > dimensions.size
+		}
 
 		private fun getBitmapSize(input: InputStream?): Size {
 			return checkNotNull(input?.let(BitmapDecoderCompat::decodeBounds))

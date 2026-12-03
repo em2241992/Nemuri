@@ -65,6 +65,34 @@ object TitleNormalizer {
 		return cleaned.ifBlank { raw.trim() }
 	}
 
+	fun normalize(raw: String): String = toCleanSlug(raw)
+
+	fun toNormalizedTokens(raw: String): Set<String> {
+		if (raw.isBlank()) return emptySet()
+		val nfkc = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+		var stripped = BRACKETED_TAG_REGEX.replace(nfkc, " ")
+		stripped = EDITION_QUALIFIER_REGEX.replace(stripped, " ")
+		val lower = stripped.lowercase(Locale.ROOT)
+		return TOKEN_SPLIT_REGEX.split(lower)
+			.asSequence()
+			.map { it.trim() }
+			.filter { it.isNotEmpty() }
+			.toCollection(LinkedHashSet())
+	}
+
+	fun jaccardSimilarity(a: Set<String>, b: Set<String>): Float {
+		if (a.isEmpty() || b.isEmpty()) return 0f
+		val smaller = if (a.size <= b.size) a else b
+		val larger = if (a.size <= b.size) b else a
+		var intersection = 0
+		for (token in smaller) {
+			if (token in larger) intersection++
+		}
+		if (intersection == 0) return 0f
+		val union = a.size + b.size - intersection
+		return intersection.toFloat() / union.toFloat()
+	}
+
 	fun extractAltTitles(altTitle: String?): List<String> {
 		if (altTitle.isNullOrBlank()) return emptyList()
 		return altTitle.split('\n', ';', '|')

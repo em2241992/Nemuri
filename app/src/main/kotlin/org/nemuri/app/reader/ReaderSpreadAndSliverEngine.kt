@@ -2,9 +2,8 @@ package org.nemuri.app.reader
 
 import android.graphics.Rect
 import android.util.Size
-import org.koitharu.kotatsu.reader.domain.PageStitcher
+import org.koitharu.kotatsu.reader.domain.DetectReaderModeUseCase
 import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
-import org.nemuri.app.core.config.NemuriTuningDefaults
 
 enum class SplitHalf {
 	LEFT,
@@ -25,19 +24,13 @@ data class PagerSpreadSlot(
 )
 
 /**
- * Coordinates double-page portrait pairing, landscape wide-page half splitting,
- * and bottom-sliver aspect heuristics so `ReaderActivity` stays focused on rendering.
+ * Coordinates 1:1 page slots, double-page portrait pairing, and landscape wide-page half splitting
+ * without ever absorbing `N+1` pages or creating composite bitmaps.
  */
 object ReaderSpreadAndSliverEngine {
 
 	fun isBottomSliver(size: Size): Boolean =
-		size.width > 0 &&
-			size.height > 0 &&
-			size.height < size.width &&
-			(size.height.toFloat() / size.width.toFloat()) <= NemuriTuningDefaults.SLIVER_MAX_ASPECT_RATIO
-
-	fun shouldPreConcatenateSliver(primary: Size, next: Size): Boolean =
-		PageStitcher.isAbsorbableSliver(primary.width, primary.height, next.width, next.height)
+		DetectReaderModeUseCase.isHorizontalSliceSliver(size.width, size.height)
 
 	fun isWideLandscape(size: Size?, sensitivity: Float): Boolean {
 		if (size == null || size.width <= 0 || size.height <= 0) return false

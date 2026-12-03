@@ -72,7 +72,7 @@ data class AiSettingsUiState(
 	val showRecapCard: Boolean = true,
 	val includeNovelExcerpt: Boolean = true,
 	val recapDepth: RecapDepth = RecapDepth.DETAILED,
-	val whereWasIPrefetchMode: WhereWasIPrefetchMode = WhereWasIPrefetchMode.SMART_STALE_LOCAL_ONLY,
+	val whereWasIPrefetchMode: WhereWasIPrefetchMode = WhereWasIPrefetchMode.ON_TAP_ONLY,
 	val isTestingConnection: Boolean = false,
 	val testResult: AiConnectionTestResult? = null,
 )

@@ -2052,7 +2052,7 @@ private fun MangaReaderViewport(
 			) {
 				items(
 					pages,
-					key = { page -> "${page.id}:${page.endIndex}:${page.stitchedPages.size}:${uiState.isSeamlessStitchEnabled}" },
+					key = { page -> "${page.id}:${page.index}" },
 				) { page ->
 					SsivPageView(
 						page = page,
@@ -2456,13 +2456,8 @@ private fun SsivPageView(
 	val latestOnTap by rememberUpdatedState(onTapNormalized)
 	val latestOnLongPress by rememberUpdatedState(onLongPress)
 	val latestSmartZoom by rememberUpdatedState(isDoubleTapSmartZoom)
-	val stitchKey = remember(page.id, page.index, page.endIndex, isSeamlessStitchEnabled, page.stitchedPages) {
-		val sliceSignature = if (page.isStitched && isSeamlessStitchEnabled) {
-			page.stitchedPages.joinToString(",") { "${it.id}:${it.url}" }
-		} else {
-			""
-		}
-		"${page.id}_${page.index}_${page.endIndex}_stitch=${isSeamlessStitchEnabled}_$sliceSignature"
+	val stitchKey = remember(page.id, page.index) {
+		"${page.id}_${page.index}"
 	}
 	var retryToken by remember(stitchKey) { mutableStateOf(0) }
 	var resolved by remember(stitchKey) { mutableStateOf<Pair<Uri, Rect?>?>(null) }
@@ -2634,13 +2629,7 @@ private fun SsivPageView(
 					} else {
 						null
 					}
-					val webtoonTrimRegion = bounds?.takeIf { b ->
-						isWebtoon && (
-							b.top > 0 ||
-								(cachedPageSize != null && cachedPageSize.height > 0 && b.bottom < cachedPageSize.height)
-							)
-					}
-					val tagKey = "${stitchKey}_${uri}_${bitmapConfig.name}_${splitHalf?.name}_${splitRect?.flattenToString()}_${webtoonTrimRegion?.flattenToString()}"
+					val tagKey = "${stitchKey}_${uri}_${bitmapConfig.name}_${splitHalf?.name}_${splitRect?.flattenToString()}"
 					if (holder.imageKey != tagKey) {
 						holder.imageKey = tagKey
 						imageReady = false
@@ -2652,7 +2641,6 @@ private fun SsivPageView(
 							when {
 								splitRect != null -> src.region(splitRect)
 								uri.isPdfUri() && bounds != null -> src.region(bounds)
-								webtoonTrimRegion != null -> src.region(webtoonTrimRegion)
 								else -> src
 							}
 						}
