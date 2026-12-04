@@ -20,6 +20,9 @@ abstract class CrosswalkDao {
 	@Query("SELECT COUNT(DISTINCT manga_id) FROM bridge_source_manga")
 	abstract fun observeLinkedMangaCount(): Flow<Int>
 
+	@Query("SELECT COUNT(*) FROM (SELECT master_work_id FROM bridge_source_manga GROUP BY master_work_id HAVING COUNT(DISTINCT manga_id) > 1)")
+	abstract fun observeCrossSourceGroupCount(): Flow<Int>
+
 	@Query("SELECT COUNT(*) FROM dim_master_crosswalk")
 	abstract suspend fun countMasters(): Int
 
@@ -28,6 +31,9 @@ abstract class CrosswalkDao {
 
 	@Query("SELECT COUNT(DISTINCT manga_id) FROM bridge_source_manga")
 	abstract suspend fun countLinkedManga(): Int
+
+	@Query("SELECT COUNT(*) FROM (SELECT master_work_id FROM bridge_source_manga GROUP BY master_work_id HAVING COUNT(DISTINCT manga_id) > 1)")
+	abstract suspend fun countCrossSourceGroups(): Int
 
 	@Query("SELECT * FROM dim_master_crosswalk WHERE master_work_id = :masterWorkId LIMIT 1")
 	abstract suspend fun findByMasterId(masterWorkId: Long): MasterCrosswalkEntity?
@@ -109,9 +115,15 @@ abstract class CrosswalkDao {
 	@Query("UPDATE bridge_source_manga SET is_primary = CASE WHEN manga_id = :primaryMangaId THEN 1 ELSE 0 END WHERE master_work_id = :masterWorkId")
 	abstract suspend fun markPrimaryForMaster(masterWorkId: Long, primaryMangaId: Long)
 
+	@Query("DELETE FROM bridge_source_manga WHERE manga_id = :mangaId AND master_work_id != :keepMasterWorkId")
+	abstract suspend fun deleteOtherBridgesForManga(mangaId: Long, keepMasterWorkId: Long)
+
 	@Query("DELETE FROM bridge_source_manga WHERE master_work_id = :discardMasterId")
 	abstract suspend fun deleteBridgesForMaster(discardMasterId: Long)
 
 	@Query("DELETE FROM dim_master_crosswalk WHERE master_work_id = :masterWorkId")
 	abstract suspend fun deleteMaster(masterWorkId: Long)
+
+	@Query("DELETE FROM dim_master_crosswalk WHERE master_work_id NOT IN (SELECT DISTINCT master_work_id FROM bridge_source_manga)")
+	abstract suspend fun deleteOrphanedMasterRows(): Int
 }

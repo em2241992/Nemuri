@@ -115,7 +115,7 @@ class SyncWorker @AssistedInject constructor(
 				return unschedule()
 			}
 			val request = PeriodicWorkRequestBuilder<SyncWorker>(intervalMinutes.toLong(), TimeUnit.MINUTES)
-				.setConstraints(constraints(syncSettings.isWifiOnly))
+				.setConstraints(periodicConstraints(syncSettings.isWifiOnly))
 				.addTag(TAG_PERIODIC)
 				.setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.MINUTES)
 				.build()
@@ -146,6 +146,11 @@ class SyncWorker @AssistedInject constructor(
 
 		private fun constraints(isWifiOnly: Boolean) = Constraints.Builder()
 			.setRequiredNetworkType(if (isWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+			.build()
+
+		private fun periodicConstraints(isWifiOnly: Boolean) = Constraints.Builder()
+			.setRequiredNetworkType(if (isWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+			.setRequiresBatteryNotLow(true)
 			.build()
 	}
 

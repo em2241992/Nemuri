@@ -299,6 +299,69 @@ class FavouritesRepository @Inject constructor(
 		}
 	}
 
+	/**
+	 * Persists [mangas] locally into [categoryIds] inside a single fast Room transaction with
+	 * zero remote network calls, creating/using the default category when [categoryIds] is empty.
+	 */
+	suspend fun batchAddToCategories(
+		mangas: Collection<Manga>,
+		categoryIds: Collection<Long>,
+	): Int {
+		if (mangas.isEmpty()) return 0
+		val targetIds = categoryIds.toMutableSet()
+		return db.withTransaction {
+			if (targetIds.isEmpty()) {
+				val existingCats = db.getFavouriteCategoriesDao().findAll()
+				val fallbackId = existingCats.firstOrNull { it.categoryId.toLong() == defaultCategoryId }
+					?.categoryId?.toLong()
+					?: existingCats.firstOrNull()?.categoryId?.toLong()
+					?: run {
+						val entity = FavouriteCategoryEntity(
+							title = "Reading",
+							createdAt = System.currentTimeMillis(),
+							sortKey = db.getFavouriteCategoriesDao().getNextSortKey(),
+							categoryId = 0,
+							order = settings.defaultCategorySortOrder.name,
+							track = true,
+							downloadNewChapters = false,
+							deletedAt = 0L,
+							isVisibleInLibrary = true,
+						)
+						db.getFavouriteCategoriesDao().insert(entity)
+					}
+				targetIds += fallbackId
+			}
+			val distinctMangas = mangas.distinctBy { it.id }
+			val now = System.currentTimeMillis()
+			val tagsDao = db.getTagsDao()
+			val mangaDao = db.getMangaDao()
+			val favDao = db.getFavouritesDao()
+			val newlyAdded = HashSet<Long>(distinctMangas.size)
+			for ((index, manga) in distinctMangas.withIndex()) {
+				val tags = manga.tags.toEntities()
+				tagsDao.upsert(tags)
+				mangaDao.upsert(manga.toEntity(), tags)
+				val existingCatIds = favDao.findCategoriesIds(manga.id).toSet()
+				for (catId in targetIds) {
+					if (catId !in existingCatIds) {
+						favDao.insert(
+							FavouriteEntity(
+								mangaId = manga.id,
+								categoryId = catId,
+								createdAt = now - index,
+								sortKey = 0,
+								deletedAt = 0L,
+								isPinned = false,
+							),
+						)
+						newlyAdded += manga.id
+					}
+				}
+			}
+			newlyAdded.size
+		}
+	}
+
 	suspend fun addToCategory(categoryId: Long, mangas: Collection<Manga>) {
 		// Distinct, descending timestamps so a batch keeps its given order under the default "newest" sort
 		val now = System.currentTimeMillis()

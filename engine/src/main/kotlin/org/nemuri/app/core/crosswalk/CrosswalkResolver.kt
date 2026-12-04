@@ -34,6 +34,8 @@ data class CrosswalkSyncResult(
 	val totalIndexedSeries: Int = 0,
 	val linkedLibraryManga: Int = 0,
 	val newlyLinkedCount: Int = 0,
+	val totalLibraryCount: Int = 0,
+	val crossSourceGroups: Int = 0,
 )
 
 /**
@@ -69,6 +71,13 @@ class CrosswalkResolver @Inject constructor(
 		databaseProvider.get().getCrosswalkDao().observeLinkedMangaCount()
 			.catch { err ->
 				Log.w(TAG, "observeLinkedMangaCount failed cleanly", err)
+				emit(0)
+			}
+
+	fun observeCrossSourceGroupCount(): Flow<Int> =
+		databaseProvider.get().getCrosswalkDao().observeCrossSourceGroupCount()
+			.catch { err ->
+				Log.w(TAG, "observeCrossSourceGroupCount failed cleanly", err)
 				emit(0)
 			}
 
@@ -134,7 +143,8 @@ class CrosswalkResolver @Inject constructor(
 		isOrphaned: Boolean = false,
 	) = withContext(Dispatchers.IO) {
 		runCatchingCancellable {
-			val crosswalkDao = databaseProvider.get().getCrosswalkDao()
+			val db = databaseProvider.get()
+			val crosswalkDao = db.getCrosswalkDao()
 			val existingKeepBridge = crosswalkDao.findBridgeByMangaId(keep.id)
 			val existingDiscardBridge = crosswalkDao.findBridgeByMangaId(discard.id)
 			val slug = TitleNormalizer.normalize(keep.title).ifBlank {
@@ -144,6 +154,7 @@ class CrosswalkResolver @Inject constructor(
 				?: existingDiscardBridge?.masterWorkId
 				?: crosswalkDao.findBySlug(slug)?.masterWorkId
 				?: safeUpsertMaster(
+					db,
 					crosswalkDao,
 					MasterCrosswalkEntity(
 						titleCanonical = keep.title,
@@ -261,22 +272,63 @@ class CrosswalkResolver @Inject constructor(
 			}.getOrDefault(emptyList())
 		}
 
+	private fun rebuildFtsSafely(db: MangaDatabase) {
+		runCatching {
+			db.openHelper.writableDatabase.execSQL(
+				"INSERT INTO dim_master_crosswalk_fts(dim_master_crosswalk_fts) VALUES('rebuild')",
+			)
+		}.onFailure { err ->
+			Log.w(TAG, "FTS rebuild failed cleanly", err)
+		}
+	}
+
 	private suspend fun matchLibraryTitlesInMemoryLocked(
 		db: MangaDatabase,
 	): Pair<CrosswalkSyncResult, Int> {
 		val crosswalkDao = db.getCrosswalkDao()
-		val seeds = db.getFavouritesDao().findDuplicateSeeds()
+
+		// Step 1: Self-heal FTS4 index and clear orphaned master ghost rows that lack any bridge link.
+		rebuildFtsSafely(db)
+		runCatching { crosswalkDao.deleteOrphanedMasterRows() }
+			.onFailure { Log.w(TAG, "Pre-prune orphaned masters failed cleanly", it) }
+
+		val seeds = runCatchingCancellable {
+			db.getFavouritesDao().findDuplicateSeeds()
+		}.getOrDefault(emptyList())
 		if (seeds.isEmpty()) {
+			rebuildFtsSafely(db)
 			return CrosswalkSyncResult(
-				totalIndexedSeries = crosswalkDao.countMasters(),
-				linkedLibraryManga = crosswalkDao.countLinkedManga(),
+				totalIndexedSeries = runCatching { crosswalkDao.countMasters() }.getOrDefault(0),
+				linkedLibraryManga = runCatching { crosswalkDao.countLinkedManga() }.getOrDefault(0),
 				newlyLinkedCount = 0,
+				totalLibraryCount = 0,
+				crossSourceGroups = runCatching { crosswalkDao.countCrossSourceGroups() }.getOrDefault(0),
 			) to 0
 		}
 
 		val scrobbleByManga = loadScrobbleMap(db)
-		val existingMasters = crosswalkDao.findAllMasters(limit = 50_000)
-		val existingBridgesByManga = crosswalkDao.findAllBridges().associateBy { it.mangaId }
+		val seedByMangaId = seeds.associateBy { it.mangaId }
+		val clusterCandidates = seeds.map { seed ->
+			val linked = scrobbleByManga[seed.mangaId].orEmpty()
+			val trackerKeys = buildSet {
+				linked[ScrobblerService.ANILIST]?.let { add("al:$it") }
+				linked[ScrobblerService.MAL]?.let { add("mal:$it") }
+				linked[ScrobblerService.KITSU]?.let { add("kt:$it") }
+				extractMangaDexUuid(seed.source, seed.url)?.let { add("md:${it.lowercase()}") }
+			}
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = seed.mangaId,
+				title = seed.title,
+				altTitles = TitleNormalizer.extractAltTitles(seed.altTitle),
+				trackerIds = trackerKeys,
+			)
+		}
+		val clusterSummary = TitleNormalizer.clusterLibraryTitles(clusterCandidates)
+
+		val existingMasters = runCatching { crosswalkDao.findAllMasters(limit = 50_000) }.getOrDefault(emptyList())
+		val existingBridgesByManga = runCatching { crosswalkDao.findAllBridges() }
+			.getOrDefault(emptyList())
+			.associateBy { it.mangaId }
 
 		// Build pure-Kotlin in-memory lookup tables for O(1) ID/slug match & Jaccard scan
 		val byAnilist = HashMap<Long, MasterCrosswalkEntity>(existingMasters.size)
@@ -291,12 +343,10 @@ class CrosswalkResolver @Inject constructor(
 			entity.malId?.let { byMal[it] = entity }
 			entity.kitsuId?.let { byKitsu[it] = entity }
 			entity.mangadexUuid?.takeIf(String::isNotBlank)?.let { byMdUuid[it.lowercase()] = entity }
-			val slugSet = LinkedHashSet<String>()
-			val tokenSets = ArrayList<Set<String>>(4)
 			if (entity.titleSlug.isNotBlank()) {
 				bySlug[entity.titleSlug] = entity
-				slugSet += entity.titleSlug
 			}
+			val tokenSets = ArrayList<Set<String>>(4)
 			listOfNotNull(
 				entity.titleCanonical,
 				entity.titleEnglish,
@@ -306,7 +356,6 @@ class CrosswalkResolver @Inject constructor(
 				val s = TitleNormalizer.normalize(title)
 				if (s.isNotEmpty()) {
 					bySlug.putIfAbsent(s, entity)
-					slugSet += s
 				}
 				val tokens = TitleNormalizer.toNormalizedTokens(title)
 				if (tokens.size >= 2) {
@@ -323,120 +372,161 @@ class CrosswalkResolver @Inject constructor(
 		var newlyLinked = 0
 		val nowMs = System.currentTimeMillis()
 
-		for (seed in seeds) {
-			val linkedIds = scrobbleByManga[seed.mangaId].orEmpty()
-			if (linkedIds.isNotEmpty()) trackerSeeded++
+		for (cluster in clusterSummary.clusters) {
+			runCatchingCancellable {
+				val clusterSeeds = cluster.members.mapNotNull { seedByMangaId[it.mangaId] }
+				if (clusterSeeds.isEmpty()) return@runCatchingCancellable
+				var alId: Long? = null
+				var malId: Long? = null
+				var ktId: Long? = null
+				var mdUuid: String? = null
+				val clusterTokenSets = ArrayList<Set<String>>(4)
 
-			val alId = linkedIds[ScrobblerService.ANILIST]
-			val malId = linkedIds[ScrobblerService.MAL]
-			val ktId = linkedIds[ScrobblerService.KITSU]
-			val mdUuid = extractMangaDexUuid(seed.source, seed.url)
-			val primarySlug = TitleNormalizer.normalize(seed.title)
-			val altTitles = TitleNormalizer.extractAltTitles(seed.altTitle)
-			val altSlugs = altTitles.mapNotNull { TitleNormalizer.normalize(it).takeIf(String::isNotEmpty) }
-			val seedTokenSets = buildList {
-				TitleNormalizer.toNormalizedTokens(seed.title).takeIf { it.size >= 2 }?.let(::add)
-				altTitles.forEach { alt ->
-					TitleNormalizer.toNormalizedTokens(alt).takeIf { it.size >= 2 }?.let(::add)
+				for (seed in clusterSeeds) {
+					val linkedIds = scrobbleByManga[seed.mangaId].orEmpty()
+					if (linkedIds.isNotEmpty()) trackerSeeded++
+					if (alId == null) alId = linkedIds[ScrobblerService.ANILIST]
+					if (malId == null) malId = linkedIds[ScrobblerService.MAL]
+					if (ktId == null) ktId = linkedIds[ScrobblerService.KITSU]
+					if (mdUuid == null) mdUuid = extractMangaDexUuid(seed.source, seed.url)
+					TitleNormalizer.toNormalizedTokens(seed.title).takeIf { it.size >= 2 }?.let(clusterTokenSets::add)
+					TitleNormalizer.extractAltTitles(seed.altTitle).forEach { alt ->
+						TitleNormalizer.toNormalizedTokens(alt).takeIf { it.size >= 2 }?.let(clusterTokenSets::add)
+					}
 				}
-			}
 
-			val matched = findMasterInMemory(
-				alId = alId,
-				malId = malId,
-				ktId = ktId,
-				mdUuid = mdUuid,
-				primarySlug = primarySlug,
-				altSlugs = altSlugs,
-				seedTokenSets = seedTokenSets,
-				byAnilist = byAnilist,
-				byMal = byMal,
-				byKitsu = byKitsu,
-				byMdUuid = byMdUuid,
-				bySlug = bySlug,
-				indexedMasters = indexedMasters,
-			)
+				val matched = clusterSeeds.firstNotNullOfOrNull { s ->
+					existingBridgesByManga[s.mangaId]?.masterWorkId?.let { mid ->
+						indexedMasters.firstOrNull { it.entity.masterWorkId == mid }?.entity
+					}
+				} ?: findMasterInMemory(
+					alId = alId,
+					malId = malId,
+					ktId = ktId,
+					mdUuid = mdUuid,
+					primarySlug = cluster.canonicalSlug,
+					altSlugs = cluster.mergedSlugs.toList(),
+					seedTokenSets = clusterTokenSets,
+					byAnilist = byAnilist,
+					byMal = byMal,
+					byKitsu = byKitsu,
+					byMdUuid = byMdUuid,
+					bySlug = bySlug,
+					indexedMasters = indexedMasters,
+				)
 
-			val safeSlug = primarySlug.ifBlank {
-				altSlugs.firstOrNull() ?: "manga_${seed.mangaId}"
-			}
-			val aliasPool = buildSeedAliasPool(seed, matched)
-			val computedAliases = TitleNormalizer.toSearchableAliases(aliasPool)
+				val aliasPool = LinkedHashSet<String>().apply {
+					clusterSeeds.forEach { s ->
+						addAll(buildSeedAliasPool(s, matched))
+					}
+				}.toList()
+				val computedAliases = TitleNormalizer.toSearchableAliases(aliasPool)
 
-			val assignedMasterId: Long
-			if (matched != null) {
-				val nextAl = matched.anilistId ?: alId
-				val nextMal = matched.malId ?: malId
-				val nextKt = matched.kitsuId ?: ktId
-				val nextMd = matched.mangadexUuid ?: mdUuid
-				val nextAliases = computedAliases.ifBlank { matched.normalizedAliasesFts }
-				val changed = nextAl != matched.anilistId ||
-					nextMal != matched.malId ||
-					nextKt != matched.kitsuId ||
-					nextMd != matched.mangadexUuid ||
-					nextAliases != matched.normalizedAliasesFts
+				val assignedMasterId: Long
+				if (matched != null) {
+					val nextAl = matched.anilistId ?: alId
+					val nextMal = matched.malId ?: malId
+					val nextKt = matched.kitsuId ?: ktId
+					val nextMd = matched.mangadexUuid ?: mdUuid
+					val nextAliases = computedAliases.ifBlank { matched.normalizedAliasesFts }
+					val changed = nextAl != matched.anilistId ||
+						nextMal != matched.malId ||
+						nextKt != matched.kitsuId ||
+						nextMd != matched.mangadexUuid ||
+						nextAliases != matched.normalizedAliasesFts
 
-				if (changed) {
-					val updated = matched.copy(
-						anilistId = nextAl,
-						malId = nextMal,
-						kitsuId = nextKt,
-						mangadexUuid = nextMd,
-						normalizedAliasesFts = nextAliases,
-						updatedAt = nowMs,
-					)
-					assignedMasterId = safeUpsertMaster(crosswalkDao, updated)
-					if (assignedMasterId > 0L) {
-						indexMaster(updated.copy(masterWorkId = assignedMasterId))
+					if (changed) {
+						val updated = matched.copy(
+							anilistId = nextAl,
+							malId = nextMal,
+							kitsuId = nextKt,
+							mangadexUuid = nextMd,
+							normalizedAliasesFts = nextAliases,
+							updatedAt = nowMs,
+						)
+						assignedMasterId = safeUpsertMaster(db, crosswalkDao, updated)
+						if (assignedMasterId > 0L) {
+							indexMaster(updated.copy(masterWorkId = assignedMasterId))
+						}
+					} else {
+						assignedMasterId = matched.masterWorkId
 					}
 				} else {
-					assignedMasterId = matched.masterWorkId
-				}
-			} else {
-				val created = MasterCrosswalkEntity(
-					anilistId = alId,
-					malId = malId,
-					kitsuId = ktId,
-					mangadexUuid = mdUuid,
-					titleCanonical = seed.title.ifBlank { safeSlug },
-					titleSlug = safeSlug,
-					normalizedAliasesFts = computedAliases,
-					updatedAt = nowMs,
-				)
-				assignedMasterId = safeUpsertMaster(crosswalkDao, created)
-				if (assignedMasterId > 0L) {
-					indexMaster(created.copy(masterWorkId = assignedMasterId))
-				}
-			}
-
-			if (assignedMasterId > 0L) {
-				val existingBridge = existingBridgesByManga[seed.mangaId]
-				val bridgeChanged = existingBridge == null ||
-					existingBridge.masterWorkId != assignedMasterId ||
-					existingBridge.title != seed.title
-				if (bridgeChanged) {
-					crosswalkDao.upsertBridge(
-						BridgeSourceMangaEntity(
-							masterWorkId = assignedMasterId,
-							mangaId = seed.mangaId,
-							sourceName = seed.source,
-							sourceUrl = seed.url,
-							title = seed.title,
-							isPrimary = existingBridge?.isPrimary ?: true,
-							isOrphaned = existingBridge?.isOrphaned ?: false,
-						),
+					val existingBySlug = runCatching { crosswalkDao.findBySlug(cluster.canonicalSlug) }.getOrNull()
+					val created = (existingBySlug ?: MasterCrosswalkEntity(
+						anilistId = alId,
+						malId = malId,
+						kitsuId = ktId,
+						mangadexUuid = mdUuid,
+						titleCanonical = cluster.canonicalTitle,
+						titleSlug = cluster.canonicalSlug,
+						normalizedAliasesFts = computedAliases,
+						updatedAt = nowMs,
+					)).copy(
+						anilistId = existingBySlug?.anilistId ?: alId,
+						malId = existingBySlug?.malId ?: malId,
+						kitsuId = existingBySlug?.kitsuId ?: ktId,
+						mangadexUuid = existingBySlug?.mangadexUuid ?: mdUuid,
+						normalizedAliasesFts = computedAliases.ifBlank { existingBySlug?.normalizedAliasesFts.orEmpty() },
+						updatedAt = nowMs,
 					)
+					assignedMasterId = safeUpsertMaster(db, crosswalkDao, created)
+					if (assignedMasterId > 0L) {
+						indexMaster(created.copy(masterWorkId = assignedMasterId))
+					}
 				}
-				if (existingBridge == null) {
-					newlyLinked++
+
+				if (assignedMasterId > 0L) {
+					for ((idx, seed) in clusterSeeds.withIndex()) {
+						runCatchingCancellable {
+							val existingBridge = existingBridgesByManga[seed.mangaId]
+							if (existingBridge != null && existingBridge.masterWorkId != assignedMasterId) {
+								runCatching {
+									crosswalkDao.deleteOtherBridgesForManga(seed.mangaId, assignedMasterId)
+								}
+							}
+							val targetIsPrimary = existingBridge?.takeIf { it.masterWorkId == assignedMasterId }?.isPrimary
+								?: (idx == 0)
+							val bridgeChanged = existingBridge == null ||
+								existingBridge.masterWorkId != assignedMasterId ||
+								existingBridge.title != seed.title ||
+								existingBridge.isPrimary != targetIsPrimary
+							if (bridgeChanged) {
+								crosswalkDao.upsertBridge(
+									BridgeSourceMangaEntity(
+										masterWorkId = assignedMasterId,
+										mangaId = seed.mangaId,
+										sourceName = seed.source,
+										sourceUrl = seed.url,
+										title = seed.title,
+										isPrimary = targetIsPrimary,
+										isOrphaned = existingBridge?.isOrphaned ?: false,
+									),
+								)
+							}
+							if (existingBridge == null) {
+								newlyLinked++
+							}
+						}.onFailure { err ->
+							Log.w(TAG, "Bridge upsert skipped cleanly for mangaId=${seed.mangaId}", err)
+						}
+					}
 				}
+			}.onFailure { err ->
+				Log.w(TAG, "Cluster upsert skipped cleanly for '${cluster.canonicalSlug}'", err)
 			}
 		}
 
+		runCatching { crosswalkDao.deleteOrphanedMasterRows() }
+			.onFailure { Log.w(TAG, "Post-prune orphaned masters failed cleanly", it) }
+		rebuildFtsSafely(db)
+
 		return CrosswalkSyncResult(
-			totalIndexedSeries = crosswalkDao.countMasters(),
-			linkedLibraryManga = crosswalkDao.countLinkedManga(),
+			totalIndexedSeries = runCatching { crosswalkDao.countMasters() }.getOrDefault(0),
+			linkedLibraryManga = runCatching { crosswalkDao.countLinkedManga() }.getOrDefault(0),
 			newlyLinkedCount = newlyLinked,
+			totalLibraryCount = seeds.size,
+			crossSourceGroups = runCatching { crosswalkDao.countCrossSourceGroups() }.getOrDefault(0),
 		) to trackerSeeded
 	}
 
@@ -489,17 +579,23 @@ class CrosswalkResolver @Inject constructor(
 	}
 
 	private suspend fun safeUpsertMaster(
+		db: MangaDatabase,
 		dao: CrosswalkDao,
 		entity: MasterCrosswalkEntity,
 	): Long {
 		return runCatchingCancellable {
 			dao.upsertMasterWithFts(entity)
 		}.getOrElse { err ->
-			Log.w(TAG, "FTS upsert failed for '${entity.titleSlug}'; falling back to dim_master_crosswalk", err)
+			Log.w(TAG, "FTS upsert failed for '${entity.titleSlug}'; attempting FTS rebuild & fallback", err)
+			rebuildFtsSafely(db)
 			runCatchingCancellable {
-				val assigned = dao.upsertMaster(entity)
-				if (assigned > 0L) assigned else (dao.findBySlug(entity.titleSlug)?.masterWorkId ?: 0L)
-			}.getOrDefault(0L)
+				dao.upsertMasterWithFts(entity)
+			}.getOrElse {
+				runCatchingCancellable {
+					val assigned = dao.upsertMaster(entity)
+					if (assigned > 0L) assigned else (dao.findBySlug(entity.titleSlug)?.masterWorkId ?: 0L)
+				}.getOrDefault(0L)
+			}
 		}
 	}
 
@@ -595,8 +691,9 @@ class CrosswalkResolver @Inject constructor(
 						target.normalizedAliasesFts.takeIf(String::isNotBlank),
 					) + synonyms
 					safeUpsertMaster(
-						dao,
-						target.copy(
+						db = databaseProvider.get(),
+						dao = dao,
+						entity = target.copy(
 							malId = target.malId ?: malId,
 							titleEnglish = target.titleEnglish ?: english,
 							titleRomaji = target.titleRomaji ?: romaji,
@@ -671,8 +768,9 @@ class CrosswalkResolver @Inject constructor(
 						target.normalizedAliasesFts.takeIf(String::isNotBlank),
 					) + altTitlesList
 					safeUpsertMaster(
-						dao,
-						target.copy(
+						db = databaseProvider.get(),
+						dao = dao,
+						entity = target.copy(
 							anilistId = target.anilistId ?: alId,
 							malId = target.malId ?: malId,
 							kitsuId = target.kitsuId ?: ktId,

@@ -112,8 +112,10 @@ internal fun LazyListScope.shadersAndPageTabContent(
 			),
 			isNeuralUpscaleEnabled = uiState.isNeuralUpscaleEnabled,
 			isWarmBedtimeActive = uiState.isWarmBedtimePresetActive,
+			isAmoledNightMode = uiState.isReaderAmoledNightMode,
+			isAmbientGlowEnabled = uiState.isReaderAmbientGlowEnabled,
 			activeDelegateBadge = uiState.activeNeuralDelegateLabel.ifBlank { "GPU" },
-			previewModel = uiState.sampleCoverUrl,
+			previewModel = null,
 			aspectRatioValue = 0.92f,
 			onExpandClick = onExpandSplitPreview,
 		)
@@ -219,7 +221,7 @@ internal fun LazyListScope.shadersAndPageTabContent(
 				Slider(
 					value = uiState.readerShaderStrength,
 					onValueChange = viewModel::setReaderShaderStrength,
-					valueRange = 0.3f..1.0f,
+					valueRange = 0f..1f,
 					enabled = UpscaleEffect.isSupported && shaderFilterActive,
 					colors = SliderDefaults.colors(
 						thumbColor = NemuriTheme.colors.cyan,

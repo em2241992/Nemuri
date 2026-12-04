@@ -1,5 +1,8 @@
 package org.nemuri.app.ui.enhance
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,6 +74,7 @@ import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
 import org.koitharu.kotatsu.reader.domain.ReaderShaderConfig
 import org.nemuri.app.BuildConfig
 import org.nemuri.app.core.config.NemuriTuningDefaults
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.AppTab
 import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.ui.components.AiUpscalePreviewSheet
@@ -209,10 +215,15 @@ fun EnhanceHubScreen(
 			activeDelegateLabel = uiState.activeNeuralDelegateLabel,
 			hasReadyNeuralModel = uiState.hasReadyNeuralModel,
 			isWarmBedtimeActive = uiState.isWarmBedtimePresetActive,
-			previewModel = uiState.sampleCoverUrl,
+			isAmoledNightMode = uiState.isReaderAmoledNightMode,
+			isAmbientGlowEnabled = uiState.isReaderAmbientGlowEnabled,
+			previewModel = null,
 			onSelectShaderPreset = viewModel::setReaderShaderPreset,
 			onSetInkLevels = viewModel::setReaderInkLevelsEnabled,
 			onSetDescreen = viewModel::setReaderDescreenEnabled,
+			onSetShaderStrength = viewModel::setReaderShaderStrength,
+			onSetAmoledNightMode = viewModel::setReaderAmoledNightMode,
+			onSetAmbientGlowEnabled = viewModel::setReaderAmbientGlowEnabled,
 			onSetNeuralUpscaleEnabled = viewModel::setNeuralUpscaleEnabled,
 			onSelectNeuralAccelerator = viewModel::setNeuralAccelerator,
 			onApplyBedtimeWarmPreset = viewModel::applyBedtimeWarmPreset,
@@ -478,6 +489,18 @@ private fun LazyListScope.libraryCareTabContent(
 		)
 	}
 
+	val crashReport = uiState.lastCrashReport
+	if (crashReport != null) {
+		item(key = "last_crash_diagnostic") {
+			LastCrashDiagnosticBanner(
+				report = crashReport,
+				hapticStrength = uiState.hapticStrength,
+				onCopied = viewModel::onCrashLogCopied,
+				onClear = viewModel::clearLastCrashReport,
+			)
+		}
+	}
+
 	// 1. Canonical Crosswalk & Title Normalizer Card
 	item {
 		val indexedFormatted = remember(uiState.crosswalkMasterCount) {
@@ -518,7 +541,7 @@ private fun LazyListScope.libraryCareTabContent(
 					}
 					Column(modifier = Modifier.weight(1f)) {
 						Text(
-							text = "Indexed Series: $indexedFormatted • Linked Library Manga: ${uiState.crosswalkLinkedMangaCount}",
+							text = "Canonical Series: $indexedFormatted • Linked Library Manga: ${uiState.crosswalkLinkedMangaCount}",
 							style = MaterialTheme.typography.titleSmall,
 							color = NemuriTheme.colors.textPrimary,
 						)
@@ -530,16 +553,23 @@ private fun LazyListScope.libraryCareTabContent(
 					}
 				}
 
-				if (uiState.crosswalkStatusMessage.isNotBlank()) {
-					Text(
-						text = uiState.crosswalkStatusMessage,
-						style = MaterialTheme.typography.bodySmall,
-						color = if (uiState.isSyncingCrosswalk) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-					)
+				val diagnosticsLine = if (uiState.libraryCount == 0) {
+					"Your library is currently empty — add manga to link titles"
+				} else {
+					"Linked ${uiState.crosswalkLinkedMangaCount} of ${uiState.libraryCount} library titles • ${uiState.crosswalkCrossSourceGroups} cross-source duplicate groups"
 				}
+				Text(
+					text = if (uiState.isSyncingCrosswalk && uiState.crosswalkStatusMessage.isNotBlank()) {
+						uiState.crosswalkStatusMessage
+					} else {
+						diagnosticsLine
+					},
+					style = MaterialTheme.typography.bodySmall,
+					color = if (uiState.isSyncingCrosswalk) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+				)
 
 				Button(
-					onClick = viewModel::matchAndLinkCrosswalkTitles,
+					onClick = { viewModel.matchAndLinkCrosswalkTitles() },
 					enabled = !uiState.isSyncingCrosswalk,
 					colors = ButtonDefaults.buttonColors(
 						containerColor = NemuriTheme.colors.cyan,
@@ -676,6 +706,14 @@ private fun LazyListScope.libraryCareTabContent(
 				}
 			}
 		}
+	}
+
+	// 5. Storage & Cache Quota Reaper
+	item {
+		StorageQuotaReaperCard(
+			uiState = uiState,
+			onTrimNow = viewModel::trimCachesNow,
+		)
 	}
 
 	item {
@@ -1126,6 +1164,192 @@ private fun TelemetryKpiCard(
 			)
 		}
 	}
+}
+
+@Composable
+private fun StorageQuotaReaperCard(
+	uiState: EnhanceHubUiState,
+	onTrimNow: () -> Unit,
+) {
+	val context = LocalContext.current
+	val cardShape = NemuriTheme.shapes.cardShape
+	val usage = uiState.cacheUsage
+	Surface(
+		color = NemuriTheme.colors.card,
+		shape = cardShape,
+		border = BorderStroke(1.dp, NemuriTheme.colors.border),
+		modifier = Modifier.fillMaxWidth(),
+	) {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(14.dp),
+			verticalArrangement = Arrangement.spacedBy(10.dp),
+		) {
+			Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+				Text(
+					text = "Storage & Cache Quota • ${formatStorageMb(usage.totalBytes)} Active",
+					style = MaterialTheme.typography.titleSmall,
+					fontWeight = FontWeight.SemiBold,
+					color = NemuriTheme.colors.textPrimary,
+				)
+				Text(
+					text = "NPU Cache: ${formatStorageMb(usage.npuBytes)} / 250 MB • Page Cache: ${formatStorageMb(usage.pageBytes)} / 400 MB • Covers: ${formatStorageMb(usage.coverBytes)}",
+					style = MaterialTheme.typography.bodySmall,
+					color = NemuriTheme.colors.textMuted,
+				)
+			}
+			Button(
+				onClick = {
+					NemuriHaptics.click(context, uiState.hapticStrength)
+					onTrimNow()
+				},
+				enabled = !uiState.isTrimmingCaches,
+				colors = ButtonDefaults.buttonColors(
+					containerColor = MaterialTheme.colorScheme.primary,
+					contentColor = MaterialTheme.colorScheme.onPrimary,
+				),
+				shape = NemuriTheme.shape(12.dp),
+				modifier = Modifier
+					.fillMaxWidth()
+					.height(42.dp),
+			) {
+				if (uiState.isTrimmingCaches) {
+					CircularProgressIndicator(
+						color = MaterialTheme.colorScheme.onPrimary,
+						strokeWidth = 2.dp,
+						modifier = Modifier.size(16.dp),
+					)
+					Spacer(Modifier.width(8.dp))
+					Text("Trimming Caches…", fontWeight = FontWeight.Bold)
+				} else {
+					Text("Trim Caches Now", fontWeight = FontWeight.Bold)
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun LastCrashDiagnosticBanner(
+	report: org.nemuri.app.core.diagnostics.NemuriCrashLogger.CrashReportSummary,
+	hapticStrength: org.nemuri.app.core.os.HapticStrength,
+	onCopied: () -> Unit,
+	onClear: () -> Unit,
+) {
+	val context = LocalContext.current
+	val timeLabel = remember(report.timestampMs) {
+		if (report.timestampMs <= 0L) {
+			"Recent session"
+		} else {
+			SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(Date(report.timestampMs))
+		}
+	}
+	Surface(
+		color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.24f),
+		shape = NemuriTheme.shapes.cardShape,
+		border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+		modifier = Modifier.fillMaxWidth(),
+	) {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(14.dp),
+			verticalArrangement = Arrangement.spacedBy(8.dp),
+		) {
+			Row(
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(10.dp),
+			) {
+				Surface(
+					color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+					shape = NemuriTheme.shape(10.dp),
+					modifier = Modifier.size(34.dp),
+				) {
+					Box(contentAlignment = Alignment.Center) {
+						Icon(
+							imageVector = Icons.Default.Warning,
+							contentDescription = null,
+							tint = MaterialTheme.colorScheme.error,
+							modifier = Modifier.size(18.dp),
+						)
+					}
+				}
+				Column(modifier = Modifier.weight(1f)) {
+					Text(
+						text = "Last Crash Diagnostic",
+						style = MaterialTheme.typography.titleSmall,
+						fontWeight = FontWeight.Bold,
+						color = NemuriTheme.colors.textPrimary,
+					)
+					Text(
+						text = "$timeLabel • ${report.versionLabel} • ${report.threadName} • ${report.freeHeapMb} MB free",
+						style = MaterialTheme.typography.labelSmall,
+						color = NemuriTheme.colors.textMuted,
+						maxLines = 1,
+						overflow = TextOverflow.Ellipsis,
+					)
+				}
+			}
+			Text(
+				text = report.summaryLine,
+				style = MaterialTheme.typography.bodySmall,
+				color = NemuriTheme.colors.textSecondary,
+				maxLines = 3,
+				overflow = TextOverflow.Ellipsis,
+			)
+			Row(
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
+				modifier = Modifier.fillMaxWidth(),
+			) {
+				OutlinedButton(
+					onClick = {
+						NemuriHaptics.click(context, hapticStrength)
+						val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+						clipboard?.setPrimaryClip(
+							ClipData.newPlainText("Nemuri Crash Log", report.fullReport),
+						)
+						onCopied()
+					},
+					shape = NemuriTheme.shape(10.dp),
+					border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+					modifier = Modifier.weight(1f),
+				) {
+					Icon(
+						imageVector = Icons.Default.ContentCopy,
+						contentDescription = null,
+						tint = MaterialTheme.colorScheme.error,
+						modifier = Modifier.size(16.dp),
+					)
+					Spacer(Modifier.width(6.dp))
+					Text(
+						text = "Copy Crash Log",
+						color = MaterialTheme.colorScheme.error,
+						fontWeight = FontWeight.SemiBold,
+					)
+				}
+				TextButton(
+					onClick = {
+						NemuriHaptics.click(context, hapticStrength)
+						onClear()
+					},
+					shape = NemuriTheme.shape(10.dp),
+				) {
+					Text(
+						text = "Clear",
+						color = NemuriTheme.colors.textMuted,
+						fontWeight = FontWeight.SemiBold,
+					)
+				}
+			}
+		}
+	}
+}
+
+private fun formatStorageMb(bytes: Long): String {
+	if (bytes <= 0L) return "0 MB"
+	val mb = bytes.toFloat() / (1024f * 1024f)
+	return if (mb >= 10f) "${mb.toInt()} MB" else String.format(Locale.US, "%.1f MB", mb)
 }
 
 @Composable

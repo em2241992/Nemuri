@@ -98,7 +98,10 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.nemuri.app.browser.CloudFlareActivity
 import org.nemuri.app.browser.NemuriBrowserActivity
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.MangaTransferCache
+import org.nemuri.app.ui.components.BatchCategoryPickerDialog
+import org.nemuri.app.ui.components.BatchLibrarySelectionBar
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaComfortableGridCard
 import org.nemuri.app.ui.components.MangaCompactGridCard
@@ -163,6 +166,8 @@ fun SourceBrowseScreen(
 	var isSearchExpanded by rememberSaveable(sourceName) { mutableStateOf(!initialQuery.isNullOrBlank()) }
 	var showFilterSheet by remember { mutableStateOf(false) }
 	var showLanguageVariantSheet by remember { mutableStateOf(false) }
+	val selectedManga = remember(sourceName) { mutableStateMapOf<Long, Manga>() }
+	var showBatchCategoryPicker by remember { mutableStateOf(false) }
 
 	val hasFilterControls = true
 
@@ -443,6 +448,17 @@ fun SourceBrowseScreen(
 
 		HorizontalDivider(color = NemuriTheme.colors.border, modifier = Modifier.padding(top = 4.dp))
 
+		if (selectedManga.isNotEmpty()) {
+			BatchLibrarySelectionBar(
+				selectedCount = selectedManga.size,
+				onSelectAll = {
+					uiState.items.forEach { m -> selectedManga[m.id] = m }
+				},
+				onClear = { selectedManga.clear() },
+				onAddSelectedToLibrary = { showBatchCategoryPicker = true },
+			)
+		}
+
 		when {
 			uiState.isInitialLoading -> {
 				NemuriLoadingState(message = "Loading ${uiState.sourceTitle.ifBlank { "catalog" }}…")
@@ -527,26 +543,38 @@ fun SourceBrowseScreen(
 							}
 						}
 						val inLib = manga.id in uiState.favouriteIds
+						val isSelected = selectedManga.containsKey(manga.id)
 						val coverKey = "browse-${manga.id}"
+						val onCardTap: () -> Unit = {
+							if (selectedManga.isNotEmpty()) {
+								NemuriHaptics.click(context)
+								if (isSelected) selectedManga.remove(manga.id) else selectedManga[manga.id] = manga
+							} else {
+								MangaTransferCache.put(manga)
+								onOpenDetails(manga)
+							}
+						}
+						val onCardLongPress: () -> Unit = {
+							NemuriHaptics.heavyClick(context)
+							if (isSelected) selectedManga.remove(manga.id) else selectedManga[manga.id] = manga
+						}
 						if (useComfortable) {
 							MangaComfortableGridCard(
 								manga = manga,
+								isSelected = isSelected,
 								inLibraryBadge = inLib,
 								sharedCoverKey = coverKey,
-								onClick = {
-									MangaTransferCache.put(manga)
-									onOpenDetails(manga)
-								},
+								onClick = onCardTap,
+								onLongClick = onCardLongPress,
 							)
 						} else {
 							MangaCompactGridCard(
 								manga = manga,
+								isSelected = isSelected,
 								inLibraryBadge = inLib,
 								sharedCoverKey = coverKey,
-								onClick = {
-									MangaTransferCache.put(manga)
-									onOpenDetails(manga)
-								},
+								onClick = onCardTap,
+								onLongClick = onCardLongPress,
 							)
 						}
 					}
@@ -589,14 +617,25 @@ fun SourceBrowseScreen(
 							if (isEmpty()) append(uiState.sourceTitle)
 						}
 						val tagsText = manga.tags.take(4).joinToString(" • ") { it.title }.ifBlank { null }
+						val isSelected = selectedManga.containsKey(manga.id)
 						MangaListRow(
 							manga = manga,
 							subtitle = subtitle,
 							tagsSummary = tagsText,
+							isSelected = isSelected,
 							sharedCoverKey = "browse-${manga.id}",
 							onClick = {
-								MangaTransferCache.put(manga)
-								onOpenDetails(manga)
+								if (selectedManga.isNotEmpty()) {
+									NemuriHaptics.click(context)
+									if (isSelected) selectedManga.remove(manga.id) else selectedManga[manga.id] = manga
+								} else {
+									MangaTransferCache.put(manga)
+									onOpenDetails(manga)
+								}
+							},
+							onLongClick = {
+								NemuriHaptics.heavyClick(context)
+								if (isSelected) selectedManga.remove(manga.id) else selectedManga[manga.id] = manga
 							},
 						)
 					}
@@ -614,6 +653,20 @@ fun SourceBrowseScreen(
 				}
 			}
 		}
+	}
+
+	if (showBatchCategoryPicker && selectedManga.isNotEmpty()) {
+		BatchCategoryPickerDialog(
+			selectedCount = selectedManga.size,
+			categories = uiState.categories,
+			defaultCategoryId = uiState.defaultCategoryId,
+			onConfirm = { chosenIds ->
+				viewModel.batchAddToLibrary(selectedManga.values.toList(), chosenIds)
+				selectedManga.clear()
+				showBatchCategoryPicker = false
+			},
+			onDismiss = { showBatchCategoryPicker = false },
+		)
 	}
 
 	if (showFilterSheet) {

@@ -51,4 +51,62 @@ class TitleNormalizerTest {
 		assertEquals(1.0f, TitleNormalizer.jaccardSimilarity(a, b), 0.001f)
 		assertTrue(TitleNormalizer.jaccardSimilarity(a, c) < 0.2f)
 	}
+
+	@Test
+	fun `clusterLibraryTitles links 100 percent of entries including singletons and enforces numeric guard`() {
+		val entries = listOf(
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 1L,
+				title = "Solo Leveling",
+			),
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 2L,
+				title = "[Official] Solo Leveling (Colored)",
+			),
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 3L,
+				title = "Boku no Hero Academia",
+				trackerIds = setOf("al:313"),
+			),
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 4L,
+				title = "My Hero Academia",
+				trackerIds = setOf("al:313"),
+			),
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 5L,
+				title = "Kagurabachi", // standalone singleton
+			),
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 6L,
+				title = "Chronicles of the Heavenly Demon Season 1",
+			),
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 7L,
+				title = "Chronicles of the Heavenly Demon Season 2",
+			),
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 8L,
+				title = "That Time I Got Reincarnated as a Slime (Digital)",
+			),
+			TitleNormalizer.LibraryClusterCandidate(
+				mangaId = 9L,
+				title = "The That Time I Got Reincarnated as a Slime", // high Jaccard >= 0.88 ("the" ignored or similar tokens)
+			),
+		)
+
+		val summary = TitleNormalizer.clusterLibraryTitles(entries)
+
+		assertEquals(entries.size, summary.totalLibraryCount)
+		assertEquals(entries.size, summary.linkedCount)
+		assertEquals(6, summary.canonicalGroupCount)
+		assertEquals(3, summary.crossSourceDuplicateGroups)
+
+		val season1Cluster = summary.clusters.first { c -> c.members.any { it.mangaId == 6L } }
+		val season2Cluster = summary.clusters.first { c -> c.members.any { it.mangaId == 7L } }
+		assertTrue(season1Cluster !== season2Cluster)
+
+		val singletonCluster = summary.clusters.first { c -> c.members.any { it.mangaId == 5L } }
+		assertEquals(1, singletonCluster.members.size)
+	}
 }

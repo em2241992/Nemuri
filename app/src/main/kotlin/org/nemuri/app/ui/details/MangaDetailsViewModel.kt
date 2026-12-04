@@ -243,6 +243,7 @@ data class MangaDetailsUiState(
 	val currentChapterPosition: Int = 0,
 	val unreadChaptersCount: Int = 0,
 	val primaryChapterShortLabel: String? = null,
+	val hasCustomCoverOverride: Boolean = false,
 )
 
 private data class SynopsisTranslationState(
@@ -662,17 +663,18 @@ class MangaDetailsViewModel @Inject constructor(
 
 	fun toggleChapterRead(row: ChapterRowItem) {
 		val details = rawDetailsFlow.value ?: return
-		val branch = uiState.value.selectedBranch
-		val branchChapters = details.chapters[branch] ?: details.allChapters
-		val idx = branchChapters.indexOfFirst { it.id == row.chapter.id }
-		if (idx < 0 || branchChapters.isEmpty()) return
+		val branch = row.chapter.branch
+		val branchSource = details.chapters[branch] ?: details.allChapters
+		val canonicalAscending = canonicalAscendingBranchChapters(branchSource, branch)
+		val idx = canonicalAscending.indexOfFirst { it.id == row.chapter.id }
+		if (idx < 0 || canonicalAscending.isEmpty()) return
 		val manga = details.toManga()
 		viewModelScope.launch(Dispatchers.IO) {
 			if (row.isRead || row.isCurrent) {
 				if (idx == 0 && row.isCurrent) {
 					historyRepository.delete(manga)
 				} else {
-					val targetPercent = (idx.toFloat() / branchChapters.size.toFloat()).coerceIn(0f, 1f)
+					val targetPercent = (idx.toFloat() / canonicalAscending.size.toFloat()).coerceIn(0f, 1f)
 					historyRepository.addOrUpdate(
 						manga = manga,
 						chapterId = row.chapter.id,
@@ -684,8 +686,8 @@ class MangaDetailsViewModel @Inject constructor(
 				}
 				toastManager.show("Marked \"${chapterDisplayName(row.chapter)}\" unread")
 			} else {
-				val nextChapter = branchChapters.getOrNull(idx + 1) ?: row.chapter
-				val targetPercent = ((idx + 1).toFloat() / branchChapters.size.toFloat()).coerceIn(0f, 1f)
+				val nextChapter = canonicalAscending.getOrNull(idx + 1) ?: row.chapter
+				val targetPercent = ((idx + 1).toFloat() / canonicalAscending.size.toFloat()).coerceIn(0f, 1f)
 				historyRepository.addOrUpdate(
 					manga = manga,
 					chapterId = nextChapter.id,
@@ -695,6 +697,44 @@ class MangaDetailsViewModel @Inject constructor(
 					force = true,
 				)
 				toastManager.show("Marked \"${chapterDisplayName(row.chapter)}\" read")
+			}
+		}
+	}
+
+	fun countChapterAndPrevious(chapter: MangaChapter): Int {
+		val details = rawDetailsFlow.value ?: return 1
+		val branch = chapter.branch
+		val branchSource = details.chapters[branch] ?: details.allChapters
+		val canonicalAscending = canonicalAscendingBranchChapters(branchSource, branch)
+		val ids = resolveTargetAndPreviousChapterIds(canonicalAscending, chapter.id, branch)
+		return ids.size.coerceAtLeast(1)
+	}
+
+	fun markChapterAndPrevious(chapter: MangaChapter, markAsRead: Boolean) {
+		val details = rawDetailsFlow.value ?: return
+		val branch = chapter.branch
+		val branchSource = details.chapters[branch] ?: details.allChapters
+		val canonicalAscending = canonicalAscendingBranchChapters(branchSource, branch)
+		val affectedIds = resolveTargetAndPreviousChapterIds(canonicalAscending, chapter.id, branch)
+		if (affectedIds.isEmpty()) return
+		val targetIdx = affectedIds.lastIndex
+		val manga = details.toManga()
+		viewModelScope.launch(Dispatchers.IO) {
+			if (markAsRead) {
+				val nextChapter = canonicalAscending.getOrNull(targetIdx + 1) ?: canonicalAscending[targetIdx]
+				val percent = ((targetIdx + 1).toFloat() / canonicalAscending.size.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+				historyRepository.addOrUpdate(
+					manga = manga,
+					chapterId = nextChapter.id,
+					page = 0,
+					scroll = 0,
+					percent = percent,
+					force = true,
+				)
+				toastManager.show("Marked ${affectedIds.size} chapter(s) as read")
+			} else {
+				historyRepository.delete(manga)
+				toastManager.show("Marked ${affectedIds.size} chapter(s) as unread")
 			}
 		}
 	}
@@ -1608,6 +1648,13 @@ class MangaDetailsViewModel @Inject constructor(
 				quickScrollButtonsEnabled = settings.quickScrollButtonsMode != QuickScrollButtonsMode.OFF,
 				isFavouritesQuickAddEnabled = settings.isFavouritesQuickAddEnabled,
 			)
+		}.combine(
+			databaseProvider.get().getPreferencesDao().observe(mangaId)
+				.map { !it?.coverUrlOverride.isNullOrEmpty() }
+				.catch { emit(false) }
+				.distinctUntilChanged(),
+		) { meta, hasCustomCover ->
+			meta.copy(hasCustomCoverOverride = hasCustomCover)
 		}
 
 		auxiliaryJob = viewModelScope.launch {
@@ -1678,7 +1725,8 @@ class MangaDetailsViewModel @Inject constructor(
 						subtitle = subtitle,
 						isDownloaded = downloaded,
 						isCurrent = ch.id == currentChapterId,
-						isRead = currentIndex >= 0 && index < currentIndex,
+						isRead = (currentIndex >= 0 && index < currentIndex) ||
+							(index == currentIndex && (user.history?.percent ?: 0f) >= 0.999f),
 						isNew = index >= newStartIndex,
 						isBookmarked = ch.id in user.bookmarkedChapterIds,
 					)
@@ -1830,6 +1878,7 @@ class MangaDetailsViewModel @Inject constructor(
 					currentChapterPosition = currentChapterPosition,
 					unreadChaptersCount = unreadChaptersCount,
 					primaryChapterShortLabel = primaryChapterShortLabel,
+					hasCustomCoverOverride = meta.hasCustomCoverOverride,
 				)
 			}.flowOn(Dispatchers.Default)
 				.collect { state ->
@@ -1851,6 +1900,7 @@ class MangaDetailsViewModel @Inject constructor(
 	}
 
 	private fun preResolvePrimaryChapterManifest(manga: Manga, chapter: MangaChapter) {
+		if (settings.isIncognitoModeEnabled || _uiState.value.isIncognitoActive) return
 		if (preResolvedManifestChapterId == chapter.id) return
 		if (chapter.source == LocalMangaSource ||
 			manga.isEpub ||
@@ -1908,6 +1958,25 @@ class MangaDetailsViewModel @Inject constructor(
 					.onFailure { err -> toastManager.show(err.localizedMessage ?: "Failed to save cover") }
 			} finally {
 				if (!snapshot.isRecycled) snapshot.recycle()
+			}
+		}
+	}
+
+	fun resetCustomCoverOverride() {
+		val mangaId = boundMangaId
+		if (mangaId == 0L) return
+		viewModelScope.launch(Dispatchers.IO) {
+			runCatchingCancellable {
+				val dao = databaseProvider.get().getPreferencesDao()
+				val existing = dao.find(mangaId)
+				if (existing != null) {
+					dao.upsert(existing.copy(coverUrlOverride = null))
+				}
+			}.onSuccess {
+				toastManager.show("Reset library cover to default")
+				retry(force = false)
+			}.onFailure { err ->
+				toastManager.show(err.localizedMessage ?: "Failed to reset custom cover")
 			}
 		}
 	}
@@ -2053,6 +2122,7 @@ class MangaDetailsViewModel @Inject constructor(
 		val connectedTrackers: List<ScrobblerService> = emptyList(),
 		val linkedTrackers: List<ScrobblingInfo> = emptyList(),
 		val isSyncingTrackers: Boolean = false,
+		val hasCustomCoverOverride: Boolean = false,
 	)
 
 	private data class RecapMetaBundle(
@@ -2066,4 +2136,49 @@ class MangaDetailsViewModel @Inject constructor(
 		val recapEngineBadgeLabel: String,
 		val recapDepth: RecapDepth,
 	)
+}
+
+/**
+ * Normalizes a branch's chapter list into canonical chronological ascending order (oldest -> newest)
+ * independent of the UI's Ascending/Descending sort direction.
+ */
+internal fun canonicalAscendingBranchChapters(
+	allChapters: List<MangaChapter>,
+	targetBranch: String?,
+): List<MangaChapter> {
+	val inBranch = allChapters
+		.filter { it.branch == targetBranch }
+		.distinctBy { it.id }
+	if (inBranch.size <= 1) return inBranch
+	val numbered = inBranch.filter { it.number >= 0f }
+	val looksDescending = if (numbered.size >= 2) {
+		numbered.first().number > numbered.last().number
+	} else {
+		false
+	}
+	val base = if (looksDescending) inBranch.asReversed() else inBranch
+	return if (numbered.size == base.size) {
+		base.withIndex()
+			.sortedWith(compareBy<IndexedValue<MangaChapter>> { it.value.number }.thenBy { it.index })
+			.map { it.value }
+	} else {
+		base
+	}
+}
+
+/**
+ * Resolves [targetChapterId] and all chronologically preceding chapters in [targetBranch] from
+ * [canonicalAscendingChapters] so bulk mark operations never depend on UI list sort direction.
+ */
+fun resolveTargetAndPreviousChapterIds(
+	canonicalAscendingChapters: List<MangaChapter>,
+	targetChapterId: Long,
+	targetBranch: String?,
+): List<Long> {
+	val branchChapters = canonicalAscendingChapters
+		.filter { it.branch == targetBranch }
+		.distinctBy { it.id }
+	val idx = branchChapters.indexOfFirst { it.id == targetChapterId }
+	if (idx < 0) return emptyList()
+	return branchChapters.subList(0, idx + 1).map { it.id }
 }

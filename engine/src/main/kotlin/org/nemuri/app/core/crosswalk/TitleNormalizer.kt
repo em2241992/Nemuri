@@ -99,4 +99,145 @@ object TitleNormalizer {
 			.map { it.trim() }
 			.filter { it.isNotEmpty() }
 	}
+
+	data class LibraryClusterCandidate(
+		val mangaId: Long,
+		val title: String,
+		val altTitles: List<String> = emptyList(),
+		val trackerIds: Set<String> = emptySet(),
+	)
+
+	data class LibraryTitleCluster(
+		val canonicalSlug: String,
+		val canonicalTitle: String,
+		val members: List<LibraryClusterCandidate>,
+		val mergedSlugs: Set<String>,
+	)
+
+	data class LibraryClusterSummary(
+		val clusters: List<LibraryTitleCluster>,
+		val totalLibraryCount: Int,
+		val linkedCount: Int,
+		val canonicalGroupCount: Int,
+		val crossSourceDuplicateGroups: Int,
+	)
+
+	private const val CLUSTER_JACCARD_THRESHOLD = 0.88f
+
+	fun hasCompatibleNumericTokens(a: Set<String>, b: Set<String>): Boolean {
+		val numsA = a.filter { tok -> tok.any(Char::isDigit) }
+		val numsB = b.filter { tok -> tok.any(Char::isDigit) }
+		return numsA == numsB
+	}
+
+	/**
+	 * Deterministically clusters [entries] by shared tracker key, normalized slug, or token Jaccard
+	 * similarity `>= 0.88f` (with numeric-token guard). Guarantees every input entry — including
+	 * singletons of 1 unique title — belongs to a canonical cluster (`linkedCount == entries.size`).
+	 */
+	fun clusterLibraryTitles(entries: List<LibraryClusterCandidate>): LibraryClusterSummary {
+		if (entries.isEmpty()) {
+			return LibraryClusterSummary(
+				clusters = emptyList(),
+				totalLibraryCount = 0,
+				linkedCount = 0,
+				canonicalGroupCount = 0,
+				crossSourceDuplicateGroups = 0,
+			)
+		}
+
+		class MutableCluster(
+			val canonicalSlug: String,
+			val canonicalTitle: String,
+		) {
+			val members = ArrayList<LibraryClusterCandidate>(2)
+			val slugs = LinkedHashSet<String>()
+			val tokenSets = ArrayList<Set<String>>(4)
+		}
+
+		val clusters = ArrayList<MutableCluster>(entries.size)
+		val byTracker = HashMap<String, MutableCluster>(entries.size)
+		val bySlug = HashMap<String, MutableCluster>(entries.size * 2)
+
+		for (entry in entries) {
+			val rawSlug = toCleanSlug(entry.title)
+			val altSlugs = entry.altTitles.mapNotNull { toCleanSlug(it).takeIf(String::isNotEmpty) }
+			val primarySlug = rawSlug.ifBlank { altSlugs.firstOrNull() ?: "manga_${entry.mangaId}" }
+			val entryTokenSets = buildList {
+				toNormalizedTokens(entry.title).takeIf { it.size >= 2 }?.let(::add)
+				entry.altTitles.forEach { alt ->
+					toNormalizedTokens(alt).takeIf { it.size >= 2 }?.let(::add)
+				}
+			}
+
+			var target: MutableCluster? = null
+			for (tid in entry.trackerIds) {
+				byTracker[tid]?.let {
+					target = it
+					break
+				}
+			}
+			if (target == null) {
+				target = bySlug[primarySlug]
+			}
+			if (target == null) {
+				for (altSlug in altSlugs) {
+					bySlug[altSlug]?.let {
+						target = it
+						break
+					}
+				}
+			}
+			if (target == null && entryTokenSets.isNotEmpty()) {
+				var bestScore = CLUSTER_JACCARD_THRESHOLD
+				for (candidate in clusters) {
+					for (seedTokens in entryTokenSets) {
+						for (candTokens in candidate.tokenSets) {
+							if (!hasCompatibleNumericTokens(seedTokens, candTokens)) continue
+							val sim = jaccardSimilarity(seedTokens, candTokens)
+							if (sim >= bestScore) {
+								bestScore = sim
+								target = candidate
+							}
+						}
+					}
+				}
+			}
+
+			val assigned = target ?: MutableCluster(
+				canonicalSlug = primarySlug,
+				canonicalTitle = entry.title.ifBlank { primarySlug },
+			).also { clusters += it }
+
+			assigned.members += entry
+			assigned.slugs += primarySlug
+			bySlug.putIfAbsent(primarySlug, assigned)
+			for (altSlug in altSlugs) {
+				assigned.slugs += altSlug
+				bySlug.putIfAbsent(altSlug, assigned)
+			}
+			for (tid in entry.trackerIds) {
+				byTracker.putIfAbsent(tid, assigned)
+			}
+			assigned.tokenSets += entryTokenSets
+		}
+
+		val finalClusters = clusters.map { c ->
+			LibraryTitleCluster(
+				canonicalSlug = c.canonicalSlug,
+				canonicalTitle = c.canonicalTitle,
+				members = c.members,
+				mergedSlugs = c.slugs,
+			)
+		}
+		val linkedCount = finalClusters.sumOf { it.members.size }
+		val crossGroups = finalClusters.count { c -> c.members.distinctBy { it.mangaId }.size > 1 }
+		return LibraryClusterSummary(
+			clusters = finalClusters,
+			totalLibraryCount = entries.size,
+			linkedCount = linkedCount,
+			canonicalGroupCount = finalClusters.size,
+			crossSourceDuplicateGroups = crossGroups,
+		)
+	}
 }

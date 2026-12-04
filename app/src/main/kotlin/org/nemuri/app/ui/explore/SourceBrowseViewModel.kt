@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
+import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.model.MangaSource as ResolveMangaSource
 import org.koitharu.kotatsu.core.model.MissingMangaSource
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
@@ -48,6 +49,7 @@ import org.koitharu.kotatsu.parsers.model.SortOrder
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.browser.WebViewChallengeAction
 import org.nemuri.app.browser.toWebViewChallengeAction
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 
@@ -144,6 +146,8 @@ data class SourceBrowseUiState(
 	val activeFilterCount: Int = 0,
 	val items: List<Manga> = emptyList(),
 	val favouriteIds: Set<Long> = emptySet(),
+	val categories: List<FavouriteCategory> = emptyList(),
+	val defaultCategoryId: Long = 0L,
 	val isInitialLoading: Boolean = true,
 	val isLoadingMore: Boolean = false,
 	val hasMorePages: Boolean = false,
@@ -159,6 +163,7 @@ class SourceBrowseViewModel @Inject constructor(
 	private val mangaRepositoryFactory: MangaRepository.Factory,
 	private val sourcesRepository: MangaSourcesRepository,
 	private val favouritesRepository: FavouritesRepository,
+	private val crosswalkResolver: CrosswalkResolver,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -191,6 +196,20 @@ class SourceBrowseViewModel @Inject constructor(
 		}
 
 		viewModelScope.launch {
+			favouritesRepository.observeCategoriesForLibrary()
+				.flowOn(Dispatchers.IO)
+				.catch { }
+				.collect { cats ->
+					_uiState.update {
+						it.copy(
+							categories = cats,
+							defaultCategoryId = favouritesRepository.defaultCategoryId,
+						)
+					}
+				}
+		}
+
+		viewModelScope.launch {
 			settings.observeChanges()
 				.filter { it == null || it == AppSettings.KEY_SOURCE_BROWSE_GRID }
 				.onStart { emit(null) }
@@ -205,6 +224,26 @@ class SourceBrowseViewModel @Inject constructor(
 		val next = !settings.isSourceBrowseGridMode
 		settings.isSourceBrowseGridMode = next
 		_uiState.update { it.copy(isGridMode = next) }
+	}
+
+	fun batchAddToLibrary(mangas: Collection<Manga>, categoryIds: Set<Long>) {
+		val list = mangas.toList()
+		if (list.isEmpty()) return
+		viewModelScope.launch(Dispatchers.IO) {
+			val addedCount = runCatchingCancellable {
+				favouritesRepository.batchAddToCategories(list, categoryIds)
+			}.getOrDefault(0)
+			viewModelScope.launch(Dispatchers.IO) {
+				runCatchingCancellable { crosswalkResolver.matchLibraryTitlesInMemory() }
+			}
+			toastManager.show(
+				if (addedCount > 0) {
+					"Added $addedCount series to Library"
+				} else {
+					"Selected series are already in Library"
+				},
+			)
+		}
 	}
 
 	fun bind(sourceName: String, initialQuery: String?) {
@@ -223,6 +262,8 @@ class SourceBrowseViewModel @Inject constructor(
 					query = initialQuery.orEmpty(),
 					isGridMode = settings.isSourceBrowseGridMode,
 					favouriteIds = current.favouriteIds,
+					categories = current.categories,
+					defaultCategoryId = current.defaultCategoryId,
 					isInitialLoading = true,
 				)
 			}

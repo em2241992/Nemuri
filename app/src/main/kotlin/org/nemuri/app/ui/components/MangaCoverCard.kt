@@ -1,6 +1,5 @@
 package org.nemuri.app.ui.components
 
-import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -52,8 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
-import coil3.request.allowRgb565
-import coil3.request.bitmapConfig
+import coil3.request.allowHardware
 import coil3.size.Precision
 import coil3.size.Size
 import dagger.hilt.EntryPoint
@@ -211,12 +209,7 @@ fun MangaCoverImage(
 						},
 					)
 					.precision(Precision.INEXACT)
-					.allowRgb565(useShelfThumb)
-					.apply {
-						if (useShelfThumb) {
-							bitmapConfig(Bitmap.Config.RGB_565)
-						}
-					}
+					.allowHardware(useShelfThumb)
 					.mangaExtra(manga)
 					.stableMangaCoverKey(manga, coverUrl)
 					.build(),

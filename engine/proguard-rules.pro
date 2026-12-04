@@ -200,10 +200,20 @@
 # Room Entities/DAOs, Backup JSON/Proto Models, Enums & Parsers
 # ============================================================
 -keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Fts4 class * { *; }
 -keep @androidx.room.Dao interface * { *; }
 -keep @androidx.room.Dao class * { *; }
+-keep @androidx.room.Database class * { *; }
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep class org.koitharu.kotatsu.**.*_Impl { *; }
+-keep class org.koitharu.kotatsu.core.db.** { *; }
+-keep class org.koitharu.kotatsu.scrobbling.** { *; }
+-keep interface org.koitharu.kotatsu.scrobbling.** { *; }
+-keep class org.nemuri.app.** { *; }
+-keep class com.whl.quickjs.** { *; }
+-keep interface com.whl.quickjs.** { *; }
+-dontwarn com.whl.quickjs.**
+-keep class com.davemorrissey.labs.subscaleview.** { *; }
 
 -keep @kotlinx.serialization.Serializable class org.koitharu.kotatsu.** { *; }
 -keepclassmembers class * {

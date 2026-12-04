@@ -99,7 +99,9 @@ class WhereWasIRecapUseCase @Inject constructor(
 	): MangaAiRecapEntity = withContext(Dispatchers.IO) {
 		val depth = depthOverride ?: RecapDepth.fromKey(settings.aiRecapDepth)
 		val cleanFocus = focusQuery.trim()
-		val useDefaultPersistentCache = quarantineLocked && cleanFocus.isEmpty()
+		val isIncognitoActive = settings.isIncognitoModeEnabled
+		val allowPersistentRead = quarantineLocked && cleanFocus.isEmpty()
+		val useDefaultPersistentCache = allowPersistentRead && !isIncognitoActive
 		val dao = db.getMangaAiRecapDao()
 		val rawIndex = currentChapterId?.let { id -> orderedChapters.indexOfFirst { it.id == id } } ?: -1
 		// STRICT SPOILER QUARANTINE when locked: never inspect or pass any chapter after effectiveIndex.
@@ -157,7 +159,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 			}
 		}
 
-		val existing = if (useDefaultPersistentCache) dao.find(manga.id) else null
+		val existing = if (allowPersistentRead) dao.find(manga.id) else null
 		val hasV2BriefInStore = !isDetailed && cacheStore.peek(manga.id, targetChapterId, isDetailed = false) != null
 		if (!forceRefresh &&
 			existing != null &&
@@ -169,7 +171,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 			(existing.isAiGenerated || !aiRouter.isAiEnabled())
 		) {
 			depthMemoryCache[memKey] = existing
-			cacheStore.put(existing, isDetailed)
+			cacheStore.put(existing, isDetailed, persistToDisk = !isIncognitoActive)
 			return@withContext existing
 		}
 
@@ -278,7 +280,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 			)
 			depthMemoryCache[memKey] = entity
 			if (useDefaultPersistentCache) {
-				cacheStore.put(entity, isDetailed)
+				cacheStore.put(entity, isDetailed, persistToDisk = true)
 				dao.upsert(entity)
 			}
 			return@withContext entity
@@ -286,7 +288,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 
 		// Honest non-AI fallback ("Reading Trail") when AI is off or unavailable;
 		// never overwrite a valid cached AI recap for the same stopping point & depth.
-		if (useDefaultPersistentCache &&
+		if (allowPersistentRead &&
 			existing != null &&
 			existing.isAiGenerated &&
 			existing.lastChapterId == targetChapterId &&

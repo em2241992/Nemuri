@@ -18,11 +18,22 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -48,6 +60,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.reader.ui.ReaderState
+import org.nemuri.app.core.cache.CacheQuotaTrimmer
 import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.AppDestination
 import org.nemuri.app.navigation.AppTab
@@ -197,6 +210,11 @@ class MainActivity : FragmentActivity() {
 				}
 			}
 		}
+	}
+
+	override fun onStop() {
+		super.onStop()
+		CacheQuotaTrimmer.trimIfNeededAsync(applicationContext)
 	}
 
 	override fun onNewIntent(intent: Intent) {
@@ -667,6 +685,46 @@ private fun NemuriAppRoot(
 									}
 								}
 							}
+						}
+					}
+				}
+
+				AnimatedVisibility(
+					visible = shellState.isIncognito && !isOnboardingActive,
+					enter = slideInVertically(nemuriSpatialSpring()) { -it } + fadeIn(nemuriEffectsSpring()),
+					exit = slideOutVertically(nemuriSpatialSpring()) { -it } + fadeOut(nemuriEffectsSpring()),
+					modifier = Modifier
+						.align(Alignment.TopCenter)
+						.statusBarsPadding()
+						.padding(top = 6.dp),
+				) {
+					Surface(
+						onClick = {
+							NemuriHaptics.click(context)
+							shellViewModel.toggleIncognito()
+						},
+						shape = NemuriTheme.pillShape(),
+						color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
+						border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+						shadowElevation = 4.dp,
+					) {
+						Row(
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(5.dp),
+							modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+						) {
+							Icon(
+								imageVector = Icons.Rounded.VisibilityOff,
+								contentDescription = null,
+								tint = MaterialTheme.colorScheme.primary,
+								modifier = Modifier.size(13.dp),
+							)
+							Text(
+								text = "Incognito Active • Turn Off",
+								style = MaterialTheme.typography.labelSmall,
+								fontWeight = FontWeight.SemiBold,
+								color = MaterialTheme.colorScheme.onSecondaryContainer,
+							)
 						}
 					}
 				}

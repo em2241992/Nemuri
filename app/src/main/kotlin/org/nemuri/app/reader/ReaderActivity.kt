@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.drawable.ColorDrawable
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -79,6 +80,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -116,6 +118,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
@@ -143,6 +146,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -221,7 +225,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
@@ -251,6 +254,7 @@ import org.nemuri.app.browser.NemuriBrowserActivity
 import org.nemuri.app.browser.WebViewChallengeAction
 import org.nemuri.app.browser.toBrowserIntent
 import org.nemuri.app.browser.toWebViewChallengeAction
+import org.nemuri.app.core.cache.CacheQuotaTrimmer
 import org.nemuri.app.core.os.HapticStrength
 import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.EXTRA_OPEN_MIGRATE_MANGA_ID
@@ -261,6 +265,7 @@ import org.nemuri.app.reader.sheets.ReaderQuickActionTile
 import org.nemuri.app.reader.sheets.ReaderToolsSheet
 import org.nemuri.app.ui.components.AiUpscalePreviewSheet
 import org.nemuri.app.ui.components.NemuriCapsuleToastHost
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriErrorState
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.components.NemuriModalSheet
@@ -304,6 +309,7 @@ class ReaderActivity : FragmentActivity() {
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		enableEdgeToEdge()
+		window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
 			window.attributes = window.attributes.apply {
 				layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -387,9 +393,24 @@ class ReaderActivity : FragmentActivity() {
 		}
 	}
 
+	override fun onStart() {
+		super.onStart()
+		CacheQuotaTrimmer.isReaderInForeground = true
+	}
+
+	override fun onResume() {
+		super.onResume()
+		viewModel.triggerFailedPageRetryOnResume()
+	}
+
 	override fun onPause() {
 		viewModel.onPauseReading()
 		super.onPause()
+	}
+
+	override fun onStop() {
+		CacheQuotaTrimmer.isReaderInForeground = false
+		super.onStop()
 	}
 
 	override fun onDestroy() {
@@ -830,17 +851,32 @@ private fun ReaderRootScreen(
 							)
 							if (uiState.isIncognito) {
 								Surface(
-									color = NemuriTheme.colors.cyan.copy(alpha = 0.18f),
+									onClick = {
+										NemuriHaptics.click(context)
+										viewModel.disableGlobalIncognito()
+									},
+									color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
 									shape = NemuriTheme.pillShape(),
-									border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f)),
+									border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
 								) {
-									Text(
-										text = "Incognito",
-										style = MaterialTheme.typography.labelSmall,
-										fontWeight = FontWeight.Bold,
-										color = NemuriTheme.colors.cyan,
-										modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-									)
+									Row(
+										verticalAlignment = Alignment.CenterVertically,
+										horizontalArrangement = Arrangement.spacedBy(4.dp),
+										modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+									) {
+										Icon(
+											imageVector = Icons.Rounded.VisibilityOff,
+											contentDescription = null,
+											tint = MaterialTheme.colorScheme.primary,
+											modifier = Modifier.size(12.dp),
+										)
+										Text(
+											text = "Incognito Active • Turn Off",
+											style = MaterialTheme.typography.labelSmall,
+											fontWeight = FontWeight.Bold,
+											color = MaterialTheme.colorScheme.onSecondaryContainer,
+										)
+									}
 								}
 							}
 						}
@@ -1569,10 +1605,9 @@ private fun ReaderRootScreen(
 }
 
 @Composable
-private fun TopMicroInfoBar(
-	uiState: ReaderUiState,
-	modifier: Modifier = Modifier,
-) {
+private fun rememberReaderClockAndBattery(
+	listenForBroadcasts: Boolean,
+): Pair<String, Int?> {
 	val context = LocalContext.current
 
 	fun resolveBatteryPct(intent: Intent?): Int? {
@@ -1594,36 +1629,52 @@ private fun TopMicroInfoBar(
 		mutableStateOf(resolveBatteryPct(null))
 	}
 
-	DisposableEffect(context) {
-		val receiver = object : BroadcastReceiver() {
-			override fun onReceive(ctx: Context?, intent: Intent?) {
-				val action = intent?.action ?: return
-				when (action) {
-					Intent.ACTION_BATTERY_CHANGED -> {
-						resolveBatteryPct(intent)?.let { batteryPercent = it }
-					}
-					Intent.ACTION_TIME_TICK,
-					Intent.ACTION_TIME_CHANGED,
-					Intent.ACTION_TIMEZONE_CHANGED -> {
-						timeText = DateFormat.getTimeFormat(context).format(Date())
+	// Only register broadcast updates when needed (zero frame/timer activity during idle static page reading).
+	DisposableEffect(context, listenForBroadcasts) {
+		timeText = DateFormat.getTimeFormat(context).format(Date())
+		batteryPercent = resolveBatteryPct(null)
+		if (!listenForBroadcasts) {
+			onDispose { }
+		} else {
+			val receiver = object : BroadcastReceiver() {
+				override fun onReceive(ctx: Context?, intent: Intent?) {
+					val action = intent?.action ?: return
+					when (action) {
+						Intent.ACTION_BATTERY_CHANGED -> {
+							resolveBatteryPct(intent)?.let { batteryPercent = it }
+						}
+						Intent.ACTION_TIME_TICK,
+						Intent.ACTION_TIME_CHANGED,
+						Intent.ACTION_TIMEZONE_CHANGED -> {
+							timeText = DateFormat.getTimeFormat(context).format(Date())
+						}
 					}
 				}
 			}
-		}
-		val filter = IntentFilter().apply {
-			addAction(Intent.ACTION_BATTERY_CHANGED)
-			addAction(Intent.ACTION_TIME_TICK)
-			addAction(Intent.ACTION_TIME_CHANGED)
-			addAction(Intent.ACTION_TIMEZONE_CHANGED)
-		}
-		runCatching {
-			ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
-		}
-		timeText = DateFormat.getTimeFormat(context).format(Date())
-		onDispose {
-			runCatching { context.unregisterReceiver(receiver) }
+			val filter = IntentFilter().apply {
+				addAction(Intent.ACTION_BATTERY_CHANGED)
+				addAction(Intent.ACTION_TIME_TICK)
+				addAction(Intent.ACTION_TIME_CHANGED)
+				addAction(Intent.ACTION_TIMEZONE_CHANGED)
+			}
+			runCatching {
+				ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+			}
+			onDispose {
+				runCatching { context.unregisterReceiver(receiver) }
+			}
 		}
 	}
+
+	return timeText to batteryPercent
+}
+
+@Composable
+private fun TopMicroInfoBar(
+	uiState: ReaderUiState,
+	modifier: Modifier = Modifier,
+) {
+	val (timeText, batteryPercent) = rememberReaderClockAndBattery(listenForBroadcasts = true)
 
 	val chapterTotal = uiState.chapters.size.coerceAtLeast(1)
 	val chapterIdx = uiState.chapters.indexOfFirst { it.chapter.id == uiState.currentChapterId }
@@ -1689,20 +1740,7 @@ private fun ReaderMinimalStatusHud(
 	onLongClick: () -> Unit,
 	modifier: Modifier = Modifier,
 ) {
-	val context = LocalContext.current
-	var clockText by remember { mutableStateOf("") }
-	var batteryPct by remember { mutableStateOf<Int?>(null) }
-
-	LaunchedEffect(Unit) {
-		val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-		val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-		while (true) {
-			clockText = fmt.format(Date())
-			val pct = batteryManager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-			batteryPct = pct?.takeIf { it in 0..100 }
-			delay(30_000L)
-		}
-	}
+	val (clockText, batteryPct) = rememberReaderClockAndBattery(listenForBroadcasts = controlsVisible)
 
 	val pageLabel = remember(
 		uiState.isTextMode,
@@ -2063,11 +2101,13 @@ private fun MangaReaderViewport(
 						isAmoledNightMode = uiState.isAmoledNightMode,
 						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
+						pageRetrySignal = uiState.pageRetrySignal,
 						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						cachedPageSize = viewModel.getCachedPageSize(page.id),
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = ::handleWebtoonTap,
 						onLongPress = { latestOnLongPressPage(page) },
+						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
 						fallbackUrl = uiState.manga?.publicUrl,
 						onFindAlternative = migrateAction,
 						modifier = Modifier.fillMaxWidth(),
@@ -2254,12 +2294,14 @@ private fun MangaReaderViewport(
 						isAmoledNightMode = uiState.isAmoledNightMode,
 						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
+						pageRetrySignal = uiState.pageRetrySignal,
 						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						splitHalf = slot.splitHalf,
 						cachedPageSize = cachedSize,
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = ::handlePagedTap,
 						onLongPress = { latestOnLongPressPage(firstPage) },
+						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
 						fallbackUrl = uiState.manga?.publicUrl,
 						onFindAlternative = migrateAction,
 						modifier = Modifier.fillMaxSize(),
@@ -2319,10 +2361,12 @@ private fun MangaReaderViewport(
 						isAmoledNightMode = uiState.isAmoledNightMode,
 						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
+						pageRetrySignal = uiState.pageRetrySignal,
 						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = { nx, ny -> handlePagedTap(nx * 0.5f, ny) },
 						onLongPress = { latestOnLongPressPage(leftPage) },
+						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
 						fallbackUrl = uiState.manga?.publicUrl,
 						onFindAlternative = migrateAction,
 						modifier = Modifier
@@ -2343,10 +2387,12 @@ private fun MangaReaderViewport(
 						isAmoledNightMode = uiState.isAmoledNightMode,
 						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						neuralRevision = uiState.neuralRevision,
+						pageRetrySignal = uiState.pageRetrySignal,
 						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						loadPage = viewModel::loadPageImage,
 						onTapNormalized = { nx, ny -> handlePagedTap(0.5f + nx * 0.5f, ny) },
 						onLongPress = { latestOnLongPressPage(rightPage) },
+						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
 						fallbackUrl = uiState.manga?.publicUrl,
 						onFindAlternative = migrateAction,
 						modifier = Modifier
@@ -2433,12 +2479,14 @@ private fun SsivPageView(
 	isAmoledNightMode: Boolean = false,
 	isAmbientGlowEnabled: Boolean = false,
 	neuralRevision: Int,
+	pageRetrySignal: Int = 0,
 	isSeamlessStitchEnabled: Boolean = true,
 	splitHalf: SplitHalf? = null,
 	cachedPageSize: android.util.Size? = null,
 	loadPage: suspend (ReaderPage, Boolean) -> Result<Pair<Uri, Rect?>>,
 	onTapNormalized: (Float, Float) -> Unit,
 	onLongPress: () -> Unit = {},
+	onWebViewChallengeLaunched: () -> Unit = {},
 	fallbackUrl: String? = null,
 	onFindAlternative: (() -> Unit)? = null,
 	isActivePage: Boolean = false,
@@ -2468,6 +2516,12 @@ private fun SsivPageView(
 	}
 	val browserPageLauncher = rememberLauncherForActivityResult(NemuriBrowserActivity.Contract()) { solved ->
 		if (solved) retryToken++
+	}
+
+	LaunchedEffect(pageRetrySignal) {
+		if (pageRetrySignal > 0 && errorText != null) {
+			retryToken++
+		}
 	}
 
 	LaunchedEffect(stitchKey, retryToken, neuralRevision) {
@@ -2567,14 +2621,14 @@ private fun SsivPageView(
 									latestOnTap(nx, ny)
 									return true
 								}
-
-								override fun onLongPress(e: MotionEvent) {
-									if (!isWebtoonMode) {
-										latestOnLongPress()
-									}
-								}
 							},
 						)
+						isLongClickable = true
+						setOnLongClickListener {
+							NemuriHaptics.heavyClick(ctx)
+							latestOnLongPress()
+							true
+						}
 						setOnTouchListener { _, event ->
 							tapDetector.onTouchEvent(event)
 							false
@@ -2676,52 +2730,106 @@ private fun SsivPageView(
 				fallbackUrl = page.url.takeIf { it.startsWith("http", ignoreCase = true) } ?: fallbackUrl,
 				fallbackSource = page.source,
 			)
-			Column(
-				horizontalAlignment = Alignment.CenterHorizontally,
-				verticalArrangement = Arrangement.spacedBy(10.dp),
-				modifier = Modifier.padding(24.dp),
+			val diagnosticLabel = remember(errorThrowable, errorText) {
+				classifyPageLoadDiagnostic(errorThrowable, errorText)
+			}
+			val webViewFallbackUrl = remember(page.url, fallbackUrl) {
+				page.url.takeIf { it.startsWith("http", ignoreCase = true) }
+					?: fallbackUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+			}
+			val recoverShape = NemuriTheme.shapes.cardShape
+			Surface(
+				color = MaterialTheme.colorScheme.surfaceContainerHigh,
+				shape = recoverShape,
+				border = BorderStroke(1.dp, NemuriTheme.colors.border),
+				modifier = Modifier
+					.padding(horizontal = 20.dp, vertical = 16.dp)
+					.widthIn(max = 360.dp),
 			) {
-				Text(
-					text = errorText!!,
-					style = MaterialTheme.typography.bodySmall,
-					color = NemuriTheme.colors.textSecondary,
-					textAlign = TextAlign.Center,
-				)
-				FlowRow(
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-					verticalArrangement = Arrangement.spacedBy(6.dp),
+				Column(
+					horizontalAlignment = Alignment.CenterHorizontally,
+					verticalArrangement = Arrangement.spacedBy(10.dp),
+					modifier = Modifier.padding(18.dp),
 				) {
-					if (challenge != null) {
+					Text(
+						text = "Page ${page.index + 1} Failed to Load",
+						style = MaterialTheme.typography.titleSmall,
+						fontWeight = FontWeight.Bold,
+						color = NemuriTheme.colors.textPrimary,
+					)
+					Surface(
+						color = NemuriTheme.colors.danger.copy(alpha = 0.14f),
+						shape = NemuriTheme.shapes.pillOrSquare,
+						border = BorderStroke(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.4f)),
+					) {
+						Text(
+							text = diagnosticLabel,
+							style = MaterialTheme.typography.labelSmall,
+							fontWeight = FontWeight.SemiBold,
+							color = NemuriTheme.colors.danger,
+							modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+						)
+					}
+					Text(
+						text = errorText!!,
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textMuted,
+						textAlign = TextAlign.Center,
+						maxLines = 3,
+						overflow = TextOverflow.Ellipsis,
+					)
+					Column(
+						modifier = Modifier.fillMaxWidth(),
+						verticalArrangement = Arrangement.spacedBy(8.dp),
+					) {
 						Button(
 							onClick = {
-								when (challenge) {
-									is WebViewChallengeAction.CloudFlare -> cfPageLauncher.launch(challenge.exception)
-									is WebViewChallengeAction.Interactive -> browserPageLauncher.launch(challenge.exception)
-									is WebViewChallengeAction.BrowserUrl -> runCatching {
-										context.startActivity(challenge.toBrowserIntent(context))
-									}
-								}
+								NemuriHaptics.click(context)
+								retryToken++
 							},
+							shape = NemuriTheme.shapes.tileShape,
 							colors = ButtonDefaults.buttonColors(
-								containerColor = NemuriTheme.colors.cyan,
-								contentColor = NemuriTheme.colors.onCyan,
+								containerColor = MaterialTheme.colorScheme.primary,
+								contentColor = MaterialTheme.colorScheme.onPrimary,
 							),
+							modifier = Modifier.fillMaxWidth(),
 						) {
-							Text("Solve in WebView")
+							Text("🔄 Retry Page (Bypass Cache)", fontWeight = FontWeight.Bold)
 						}
-					}
-					Button(
-						onClick = { retryToken++ },
-						colors = ButtonDefaults.buttonColors(
-							containerColor = if (challenge == null) NemuriTheme.colors.cyan else NemuriTheme.colors.surfaceElevated,
-							contentColor = if (challenge == null) NemuriTheme.colors.onCyan else NemuriTheme.colors.textPrimary,
-						),
-					) {
-						Text("Retry")
-					}
-					if (challenge != null && onFindAlternative != null) {
-						TextButton(onClick = onFindAlternative) {
-							Text("Find Alternative", color = NemuriTheme.colors.cyan)
+						if (challenge != null || webViewFallbackUrl != null) {
+							OutlinedButton(
+								onClick = {
+									NemuriHaptics.click(context)
+									onWebViewChallengeLaunched()
+									when (challenge) {
+										is WebViewChallengeAction.CloudFlare -> cfPageLauncher.launch(challenge.exception)
+										is WebViewChallengeAction.Interactive -> browserPageLauncher.launch(challenge.exception)
+										is WebViewChallengeAction.BrowserUrl -> runCatching {
+											context.startActivity(challenge.toBrowserIntent(context))
+										}
+										null -> if (webViewFallbackUrl != null) {
+											runCatching {
+												context.startActivity(
+													AppRouter.browserIntent(context, webViewFallbackUrl, page.source, "Resolve Page ${page.index + 1}"),
+												)
+											}
+										}
+									}
+								},
+								shape = NemuriTheme.shapes.tileShape,
+								border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.6f)),
+								modifier = Modifier.fillMaxWidth(),
+							) {
+								Text("🌐 Solve / Open Source in WebView", color = NemuriTheme.colors.cyan)
+							}
+						}
+						if (onFindAlternative != null) {
+							TextButton(
+								onClick = onFindAlternative,
+								modifier = Modifier.align(Alignment.CenterHorizontally),
+							) {
+								Text("Find Alternative Source", color = NemuriTheme.colors.textSecondary)
+							}
 						}
 					}
 				}
@@ -3843,16 +3951,24 @@ private fun ReaderPageQuickSheet(
 		}
 	}
 
-	NemuriModalSheet(
-		title = "$pageLabel • Quick Menu",
+	NemuriCenteredDialog(
+		title = "$pageLabel Actions",
 		subtitle = uiState.chapterTitle.ifBlank { uiState.title },
 		onDismiss = onDismiss,
+		footer = {
+			Row(
+				modifier = Modifier.fillMaxWidth(),
+				horizontalArrangement = Arrangement.End,
+			) {
+				TextButton(onClick = onDismiss) {
+					Text("Close", color = NemuriTheme.colors.textMuted)
+				}
+			}
+		},
 	) {
 		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.verticalScroll(rememberScrollState()),
-			verticalArrangement = Arrangement.spacedBy(12.dp),
+			modifier = Modifier.fillMaxWidth(),
+			verticalArrangement = Arrangement.spacedBy(10.dp),
 		) {
 			Row(
 				modifier = Modifier.fillMaxWidth(),
@@ -3860,8 +3976,9 @@ private fun ReaderPageQuickSheet(
 			) {
 				ReaderQuickActionTile(
 					icon = Icons.Default.Download,
-					label = "Save Page",
+					label = "💾 Save Page",
 					onClick = {
+						NemuriHaptics.click(context)
 						viewModel.savePageToGallery(page)
 						onDismiss()
 					},
@@ -3869,8 +3986,9 @@ private fun ReaderPageQuickSheet(
 				)
 				ReaderQuickActionTile(
 					icon = Icons.Default.Share,
-					label = "Share Page",
+					label = "📤 Share Page",
 					onClick = {
+						NemuriHaptics.click(context)
 						viewModel.sharePage(page) { chooser ->
 							runCatching { context.startActivity(chooser) }
 						}
@@ -3884,26 +4002,37 @@ private fun ReaderPageQuickSheet(
 				horizontalArrangement = Arrangement.spacedBy(8.dp),
 			) {
 				ReaderQuickActionTile(
-					icon = Icons.Default.Image,
-					label = "Set as Cover",
+					icon = Icons.Default.Translate,
+					label = "🔍 Spot OCR",
 					onClick = {
-						viewModel.setPageAsMangaCover(page)
+						NemuriHaptics.click(context)
+						viewModel.setOcrLensActive(true)
 						onDismiss()
 					},
 					modifier = Modifier.weight(1f),
 				)
 				ReaderQuickActionTile(
-					icon = if (isPageSavedBookmark) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-					label = if (isPageSavedBookmark) "Bookmarked" else "Bookmark Page",
-					highlighted = isPageSavedBookmark,
-					highlightTint = NemuriTheme.colors.amber,
+					icon = Icons.Default.Image,
+					label = "🖼️ Set Cover",
 					onClick = {
-						viewModel.toggleBookmarkForPage(page)
+						NemuriHaptics.click(context)
+						viewModel.setPageAsMangaCover(page)
 						onDismiss()
 					},
 					modifier = Modifier.weight(1f),
 				)
 			}
+			ReaderQuickActionTile(
+				icon = if (isPageSavedBookmark) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+				label = if (isPageSavedBookmark) "Bookmarked" else "Bookmark Page",
+				highlighted = isPageSavedBookmark,
+				highlightTint = NemuriTheme.colors.amber,
+				onClick = {
+					viewModel.toggleBookmarkForPage(page)
+					onDismiss()
+				},
+				modifier = Modifier.fillMaxWidth(),
+			)
 
 			HorizontalDivider(color = NemuriTheme.colors.border)
 
@@ -4115,6 +4244,31 @@ private fun ReaderPageQuickSheet(
 				}
 			}
 		}
+	}
+}
+
+private fun classifyPageLoadDiagnostic(err: Throwable?, message: String?): String {
+	val combined = buildString {
+		if (err != null) {
+			append(err::class.java.simpleName)
+			append(' ')
+			append(err.message.orEmpty())
+			append(' ')
+		}
+		append(message.orEmpty())
+	}.lowercase()
+	return when {
+		"cloudflare" in combined || "turnstile" in combined || "403" in combined || "forbidden" in combined ->
+			"HTTP 403 • Cloudflare / Anti-Bot Challenge"
+		"404" in combined || "not found" in combined ->
+			"HTTP 404 • Image Not Found"
+		"429" in combined || "rate limit" in combined || "too many requests" in combined ->
+			"HTTP 429 • Rate Limited"
+		"timeout" in combined || "timed out" in combined ->
+			"Network Timeout"
+		"decode" in combined || "corrupt" in combined ->
+			"Image Decode Error"
+		else -> "Connection / Load Error"
 	}
 }
 

@@ -85,7 +85,7 @@ class WhereWasICacheStore internal constructor(
 			?: entries[buildKey(mangaId, lastReadChapterId, isDetailed = false)]?.toEntity()
 	}
 
-	fun put(entity: MangaAiRecapEntity, isDetailed: Boolean) = synchronized(lock) {
+	fun put(entity: MangaAiRecapEntity, isDetailed: Boolean, persistToDisk: Boolean = true) = synchronized(lock) {
 		ensureLoadedLocked()
 		val key = buildKey(entity.mangaId, entity.lastChapterId, isDetailed)
 		val now = System.currentTimeMillis()
@@ -107,7 +107,9 @@ class WhereWasICacheStore internal constructor(
 			lastAccessedAt = now,
 			promptVersion = PROMPT_SCHEMA_VERSION,
 		)
-		persistLocked()
+		if (persistToDisk) {
+			persistLocked()
+		}
 	}
 
 	fun invalidateManga(mangaId: Long) = synchronized(lock) {

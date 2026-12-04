@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -49,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -62,6 +65,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -123,12 +127,63 @@ fun InlineAiUpscaleSplitPreview(
 	shaderConfig: ReaderShaderConfig,
 	isNeuralUpscaleEnabled: Boolean,
 	isWarmBedtimeActive: Boolean = false,
+	isAmoledNightMode: Boolean = false,
+	isAmbientGlowEnabled: Boolean = false,
 	activeDelegateBadge: String = "GPU",
 	previewUri: Uri? = null,
 	enhancedPreviewUri: Uri? = null,
 	previewModel: Any? = null,
 	aspectRatioValue: Float = 0.84f,
 	onExpandClick: (() -> Unit)? = null,
+	modifier: Modifier = Modifier,
+) {
+	val rightBadgeLabel = remember(
+		shaderConfig,
+		isNeuralUpscaleEnabled,
+		isWarmBedtimeActive,
+		isAmoledNightMode,
+		isAmbientGlowEnabled,
+		activeDelegateBadge,
+	) {
+		buildRightBadgeLabel(
+			shaderConfig = shaderConfig,
+			isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
+			isWarmBedtimeActive = isWarmBedtimeActive,
+			isAmoledNightMode = isAmoledNightMode,
+			isAmbientGlowEnabled = isAmbientGlowEnabled,
+			delegateBadge = activeDelegateBadge,
+		)
+	}
+
+	SplitWipePreviewFrame(
+		shaderConfig = shaderConfig,
+		isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
+		isWarmBedtimeActive = isWarmBedtimeActive,
+		isAmoledNightMode = isAmoledNightMode,
+		isAmbientGlowEnabled = isAmbientGlowEnabled,
+		rightBadgeLabel = rightBadgeLabel,
+		previewUri = previewUri,
+		enhancedPreviewUri = enhancedPreviewUri,
+		previewModel = previewModel,
+		aspectRatioValue = aspectRatioValue,
+		onExpandClick = onExpandClick,
+		modifier = modifier,
+	)
+}
+
+@Composable
+private fun SplitWipePreviewFrame(
+	shaderConfig: ReaderShaderConfig,
+	isNeuralUpscaleEnabled: Boolean,
+	isWarmBedtimeActive: Boolean,
+	isAmoledNightMode: Boolean,
+	isAmbientGlowEnabled: Boolean,
+	rightBadgeLabel: String,
+	previewUri: Uri?,
+	enhancedPreviewUri: Uri?,
+	previewModel: Any?,
+	aspectRatioValue: Float,
+	onExpandClick: (() -> Unit)?,
 	modifier: Modifier = Modifier,
 ) {
 	val ext = NemuriTheme.colors
@@ -140,58 +195,19 @@ fun InlineAiUpscaleSplitPreview(
 
 	var splitRatio by remember { mutableFloatStateOf(0.50f) }
 
-	val activePreset = remember(shaderConfig, isNeuralUpscaleEnabled, isWarmBedtimeActive) {
-		when {
-			isWarmBedtimeActive -> AiUpscalePreviewPreset.BEDTIME_WARM
-			shaderConfig.preset == ReaderShaderPreset.ARTCNN ||
-				(isNeuralUpscaleEnabled && shaderConfig.preset != ReaderShaderPreset.ANIME4K) ->
-				AiUpscalePreviewPreset.HQ_LINE_ART
-			shaderConfig.preset == ReaderShaderPreset.ANIME4K || shaderConfig.isActive ->
-				AiUpscalePreviewPreset.FAST_ANIME4K
-			else -> AiUpscalePreviewPreset.OFF
-		}
+	val rightColorFilter = remember(shaderConfig, isWarmBedtimeActive, isAmoledNightMode, isNeuralUpscaleEnabled) {
+		buildPreviewColorFilter(
+			shaderConfig = shaderConfig,
+			isWarmBedtimeActive = isWarmBedtimeActive,
+			isAmoledNightMode = isAmoledNightMode,
+			isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
+		)
 	}
-	val previewVisualPreset = if (activePreset == AiUpscalePreviewPreset.OFF) {
-		AiUpscalePreviewPreset.FAST_ANIME4K
-	} else {
-		activePreset
-	}
-	val previewShaderConfig = remember(previewVisualPreset, shaderConfig) {
-		when (previewVisualPreset) {
-			AiUpscalePreviewPreset.FAST_ANIME4K -> ReaderShaderConfig(
-				preset = ReaderShaderPreset.ANIME4K,
-				descreen = shaderConfig.descreen,
-				inkLevels = shaderConfig.inkLevels,
-				strength = shaderConfig.strength.coerceAtLeast(0.75f),
-			)
-			AiUpscalePreviewPreset.HQ_LINE_ART -> ReaderShaderConfig(
-				preset = ReaderShaderPreset.ARTCNN,
-				descreen = true,
-				inkLevels = true,
-				strength = shaderConfig.strength.coerceAtLeast(0.85f),
-			)
-			AiUpscalePreviewPreset.BEDTIME_WARM -> ReaderShaderConfig(
-				preset = ReaderShaderPreset.FSR_1,
-				descreen = shaderConfig.descreen,
-				inkLevels = true,
-				strength = shaderConfig.strength.coerceAtLeast(0.70f),
-			)
-			AiUpscalePreviewPreset.OFF -> ReaderShaderConfig()
-		}
-	}
-	val rightColorFilter = remember(previewVisualPreset) { buildPreviewColorFilter(previewVisualPreset) }
-	val rightRenderEffect = remember(previewShaderConfig) {
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && previewShaderConfig.isActive) {
-			UpscaleEffect.create(2.0f, previewShaderConfig)?.asComposeRenderEffect()
+	val rightRenderEffect = remember(shaderConfig) {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shaderConfig.isActive) {
+			UpscaleEffect.create(2.0f, shaderConfig)?.asComposeRenderEffect()
 		} else {
 			null
-		}
-	}
-	val rightBadgeLabel = remember(activePreset, previewVisualPreset, activeDelegateBadge) {
-		if (activePreset == AiUpscalePreviewPreset.OFF) {
-			"${previewVisualPreset.shortBadge} Preview • $activeDelegateBadge"
-		} else {
-			"${activePreset.shortBadge} • $activeDelegateBadge"
 		}
 	}
 
@@ -211,191 +227,250 @@ fun InlineAiUpscaleSplitPreview(
 			addRect(Rect(size.width * splitRatio, 0f, size.width, size.height))
 		}
 	}
+	val glowContainerBg = if (isAmoledNightMode) Color(0xFF000000) else Color(0xFF0A0D13)
 
 	Box(
 		modifier = modifier
 			.fillMaxWidth()
-			.aspectRatio(aspectRatioValue)
-			.clip(frameShape)
-			.background(Color(0xFF0A0D13))
-			.border(1.dp, ext.border.copy(alpha = 0.85f), frameShape)
-			.onSizeChanged { frameWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-			.pointerInput(Unit) {
-				detectTapGestures { tapOffset ->
-					splitRatio = (tapOffset.x / frameWidthPx).coerceIn(0.08f, 0.92f)
-				}
-			}
-			.pointerInput(Unit) {
-				detectHorizontalDragGestures { change, _ ->
-					change.consume()
-					splitRatio = (change.position.x / frameWidthPx).coerceIn(0.08f, 0.92f)
-				}
-			},
-	) {
-		if (leftModel != null) {
-			SubcomposeAsyncImage(
-				model = ImageRequest.Builder(context).data(leftModel).build(),
-				contentDescription = "Original preview",
-				contentScale = ContentScale.Crop,
-				loading = {
-					SampleMangaLineArtCanvas(
-						isEnhanced = false,
-						preset = previewVisualPreset,
-						modifier = Modifier.fillMaxSize(),
-					)
-				},
-				error = {
-					SampleMangaLineArtCanvas(
-						isEnhanced = false,
-						preset = previewVisualPreset,
-						modifier = Modifier.fillMaxSize(),
-					)
-				},
-				modifier = Modifier
-					.fillMaxSize()
-					.clip(leftClipShape),
-			)
-			SubcomposeAsyncImage(
-				model = ImageRequest.Builder(context).data(rightModel ?: leftModel).build(),
-				contentDescription = "Enhanced preview",
-				contentScale = ContentScale.Crop,
-				colorFilter = rightColorFilter,
-				loading = {
-					SampleMangaLineArtCanvas(
-						isEnhanced = true,
-						preset = previewVisualPreset,
-						modifier = Modifier.fillMaxSize(),
-					)
-				},
-				error = {
-					SampleMangaLineArtCanvas(
-						isEnhanced = true,
-						preset = previewVisualPreset,
-						modifier = Modifier.fillMaxSize(),
-					)
-				},
-				modifier = Modifier
-					.fillMaxSize()
-					.clip(rightClipShape)
-					.graphicsLayer {
-						if (rightRenderEffect != null) {
-							renderEffect = rightRenderEffect
+			.then(
+				if (isAmbientGlowEnabled) {
+					Modifier
+						.drawBehind {
+							val center = Offset(size.width / 2f, size.height / 2f)
+							val radius = maxOf(size.width, size.height) * 0.78f
+							drawCircle(
+								brush = Brush.radialGradient(
+									colors = listOf(
+										accentCyan.copy(alpha = 0.30f),
+										Color(0xFF94A3B8).copy(alpha = 0.14f),
+										Color.Transparent,
+									),
+									center = center,
+									radius = radius,
+								),
+								radius = radius,
+								center = center,
+							)
 						}
+						.padding(4.dp)
+				} else {
+					Modifier
+				},
+			),
+	) {
+		Box(
+			modifier = Modifier
+				.fillMaxWidth()
+				.aspectRatio(aspectRatioValue)
+				.clip(frameShape)
+				.background(glowContainerBg)
+				.border(
+					width = if (isAmbientGlowEnabled) 1.5.dp else 1.dp,
+					color = if (isAmbientGlowEnabled) accentCyan.copy(alpha = 0.72f) else ext.border.copy(alpha = 0.85f),
+					shape = frameShape,
+				)
+				.onSizeChanged { frameWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+				.pointerInput(Unit) {
+					detectTapGestures { tapOffset ->
+						splitRatio = (tapOffset.x / frameWidthPx).coerceIn(0.08f, 0.92f)
+					}
+				}
+				.pointerInput(Unit) {
+					detectHorizontalDragGestures { change, _ ->
+						change.consume()
+						splitRatio = (change.position.x / frameWidthPx).coerceIn(0.08f, 0.92f)
+					}
+				},
+		) {
+			if (leftModel != null) {
+				SubcomposeAsyncImage(
+					model = ImageRequest.Builder(context).data(leftModel).build(),
+					contentDescription = "Original preview",
+					contentScale = ContentScale.Crop,
+					loading = {
+						ShaderSplitSampleCanvas(
+							isEnhanced = false,
+							shaderConfig = shaderConfig,
+							isWarmBedtimeActive = false,
+							isAmoledNightMode = false,
+							isNeuralUpscaleEnabled = false,
+							isAmbientGlowEnabled = false,
+							modifier = Modifier.fillMaxSize(),
+						)
 					},
-			)
-		} else {
-			SampleMangaLineArtCanvas(
-				isEnhanced = false,
-				preset = previewVisualPreset,
-				modifier = Modifier
-					.fillMaxSize()
-					.clip(leftClipShape),
-			)
-			SampleMangaLineArtCanvas(
-				isEnhanced = true,
-				preset = previewVisualPreset,
-				modifier = Modifier
-					.fillMaxSize()
-					.clip(rightClipShape),
-			)
-		}
+					error = {
+						ShaderSplitSampleCanvas(
+							isEnhanced = false,
+							shaderConfig = shaderConfig,
+							isWarmBedtimeActive = false,
+							isAmoledNightMode = false,
+							isNeuralUpscaleEnabled = false,
+							isAmbientGlowEnabled = false,
+							modifier = Modifier.fillMaxSize(),
+						)
+					},
+					modifier = Modifier
+						.fillMaxSize()
+						.clip(leftClipShape),
+				)
+				SubcomposeAsyncImage(
+					model = ImageRequest.Builder(context).data(rightModel ?: leftModel).build(),
+					contentDescription = "Enhanced preview",
+					contentScale = ContentScale.Crop,
+					colorFilter = rightColorFilter,
+					loading = {
+						ShaderSplitSampleCanvas(
+							isEnhanced = true,
+							shaderConfig = shaderConfig,
+							isWarmBedtimeActive = isWarmBedtimeActive,
+							isAmoledNightMode = isAmoledNightMode,
+							isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
+							isAmbientGlowEnabled = isAmbientGlowEnabled,
+							modifier = Modifier.fillMaxSize(),
+						)
+					},
+					error = {
+						ShaderSplitSampleCanvas(
+							isEnhanced = true,
+							shaderConfig = shaderConfig,
+							isWarmBedtimeActive = isWarmBedtimeActive,
+							isAmoledNightMode = isAmoledNightMode,
+							isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
+							isAmbientGlowEnabled = isAmbientGlowEnabled,
+							modifier = Modifier.fillMaxSize(),
+						)
+					},
+					modifier = Modifier
+						.fillMaxSize()
+						.clip(rightClipShape)
+						.graphicsLayer {
+							if (rightRenderEffect != null) {
+								renderEffect = rightRenderEffect
+							}
+						},
+				)
+			} else {
+				ShaderSplitSampleCanvas(
+					isEnhanced = false,
+					shaderConfig = shaderConfig,
+					isWarmBedtimeActive = false,
+					isAmoledNightMode = false,
+					isNeuralUpscaleEnabled = false,
+					isAmbientGlowEnabled = false,
+					modifier = Modifier
+						.fillMaxSize()
+						.clip(leftClipShape),
+				)
+				ShaderSplitSampleCanvas(
+					isEnhanced = true,
+					shaderConfig = shaderConfig,
+					isWarmBedtimeActive = isWarmBedtimeActive,
+					isAmoledNightMode = isAmoledNightMode,
+					isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
+					isAmbientGlowEnabled = isAmbientGlowEnabled,
+					modifier = Modifier
+						.fillMaxSize()
+						.clip(rightClipShape),
+				)
+			}
 
-		Surface(
-			color = Color.Black.copy(alpha = 0.72f),
-			shape = pillShape,
-			border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-			modifier = Modifier
-				.align(Alignment.TopStart)
-				.padding(10.dp),
-		) {
-			Text(
-				text = "Original",
-				style = MaterialTheme.typography.labelSmall,
-				fontWeight = FontWeight.SemiBold,
-				color = Color.White,
-				modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-			)
-		}
-
-		Surface(
-			color = ext.dock.copy(alpha = 0.88f),
-			shape = pillShape,
-			border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.65f)),
-			modifier = Modifier
-				.align(Alignment.TopEnd)
-				.padding(10.dp),
-		) {
-			Text(
-				text = rightBadgeLabel,
-				style = MaterialTheme.typography.labelSmall,
-				fontWeight = FontWeight.Bold,
-				color = accentCyan,
-				maxLines = 1,
-				overflow = TextOverflow.Ellipsis,
-				modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-			)
-		}
-
-		if (onExpandClick != null) {
 			Surface(
 				color = Color.Black.copy(alpha = 0.72f),
 				shape = pillShape,
-				border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.55f)),
+				border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
 				modifier = Modifier
-					.align(Alignment.BottomEnd)
-					.padding(10.dp)
-					.clip(pillShape)
-					.clickable(onClick = onExpandClick),
+					.align(Alignment.TopStart)
+					.padding(10.dp),
 			) {
-				Row(
-					modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(4.dp),
+				Text(
+					text = "Original",
+					style = MaterialTheme.typography.labelSmall,
+					fontWeight = FontWeight.SemiBold,
+					color = Color.White,
+					modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+				)
+			}
+
+			Surface(
+				color = ext.dock.copy(alpha = 0.88f),
+				shape = pillShape,
+				border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.65f)),
+				modifier = Modifier
+					.align(Alignment.TopEnd)
+					.padding(10.dp),
+			) {
+				Text(
+					text = rightBadgeLabel,
+					style = MaterialTheme.typography.labelSmall,
+					fontWeight = FontWeight.Bold,
+					color = accentCyan,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+				)
+			}
+
+			if (onExpandClick != null) {
+				Surface(
+					color = Color.Black.copy(alpha = 0.72f),
+					shape = pillShape,
+					border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.55f)),
+					modifier = Modifier
+						.align(Alignment.BottomEnd)
+						.padding(10.dp)
+						.clip(pillShape)
+						.clickable(onClick = onExpandClick),
 				) {
-					Icon(
-						imageVector = Icons.Default.OpenInFull,
-						contentDescription = "Expand split preview",
-						tint = accentCyan,
-						modifier = Modifier.size(13.dp),
-					)
-					Text(
-						text = "Expand",
-						style = MaterialTheme.typography.labelSmall,
-						fontWeight = FontWeight.SemiBold,
-						color = accentCyan,
-					)
+					Row(
+						modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(4.dp),
+					) {
+						Icon(
+							imageVector = Icons.Default.OpenInFull,
+							contentDescription = "Expand split preview",
+							tint = accentCyan,
+							modifier = Modifier.size(13.dp),
+						)
+						Text(
+							text = "Expand",
+							style = MaterialTheme.typography.labelSmall,
+							fontWeight = FontWeight.SemiBold,
+							color = accentCyan,
+						)
+					}
 				}
 			}
-		}
 
-		val handleXOffsetPx = (frameWidthPx * splitRatio).roundToInt()
-		val halfHandlePx = with(density) { 18.dp.roundToPx() }
-		val halfLinePx = with(density) { 1.dp.roundToPx() }
+			val handleXOffsetPx = (frameWidthPx * splitRatio).roundToInt()
+			val halfHandlePx = with(density) { 18.dp.roundToPx() }
+			val halfLinePx = with(density) { 1.dp.roundToPx() }
 
-		Box(
-			modifier = Modifier
-				.offset { IntOffset(handleXOffsetPx - halfLinePx, 0) }
-				.width(2.dp)
-				.fillMaxHeight()
-				.background(accentCyan),
-		)
+			Box(
+				modifier = Modifier
+					.offset { IntOffset(handleXOffsetPx - halfLinePx, 0) }
+					.width(2.dp)
+					.fillMaxHeight()
+					.background(accentCyan),
+			)
 
-		Surface(
-			color = accentCyan,
-			shape = handleShape,
-			shadowElevation = 8.dp,
-			modifier = Modifier
-				.align(Alignment.CenterStart)
-				.offset { IntOffset(handleXOffsetPx - halfHandlePx, 0) }
-				.size(36.dp),
-		) {
-			Box(contentAlignment = Alignment.Center) {
-				Icon(
-					imageVector = Icons.Default.SwapHoriz,
-					contentDescription = "Drag left or right to compare Original vs Enhanced",
-					tint = ext.onCyan,
-					modifier = Modifier.size(20.dp),
-				)
+			Surface(
+				color = accentCyan,
+				shape = handleShape,
+				shadowElevation = 8.dp,
+				modifier = Modifier
+					.align(Alignment.CenterStart)
+					.offset { IntOffset(handleXOffsetPx - halfHandlePx, 0) }
+					.size(36.dp),
+			) {
+				Box(contentAlignment = Alignment.Center) {
+					Icon(
+						imageVector = Icons.Default.SwapHoriz,
+						contentDescription = "Drag left or right to compare Original vs Enhanced",
+						tint = ext.onCyan,
+						modifier = Modifier.size(20.dp),
+					)
+				}
 			}
 		}
 	}
@@ -424,12 +499,17 @@ fun AiUpscalePreviewSheet(
 	activeDelegateLabel: String = "",
 	hasReadyNeuralModel: Boolean = false,
 	isWarmBedtimeActive: Boolean = false,
+	isAmoledNightMode: Boolean = false,
+	isAmbientGlowEnabled: Boolean = false,
 	previewUri: Uri? = null,
 	enhancedPreviewUri: Uri? = null,
 	previewModel: Any? = null,
 	onSelectShaderPreset: (ReaderShaderPreset) -> Unit,
 	onSetInkLevels: (Boolean) -> Unit = {},
 	onSetDescreen: (Boolean) -> Unit = {},
+	onSetShaderStrength: ((Float) -> Unit)? = null,
+	onSetAmoledNightMode: ((Boolean) -> Unit)? = null,
+	onSetAmbientGlowEnabled: ((Boolean) -> Unit)? = null,
 	onSetNeuralUpscaleEnabled: (Boolean) -> Unit = {},
 	onSelectNeuralAccelerator: (NeuralAccelerator) -> Unit,
 	onApplyBedtimeWarmPreset: ((Boolean) -> Unit)? = null,
@@ -438,14 +518,10 @@ fun AiUpscalePreviewSheet(
 ) {
 	val ext = NemuriTheme.colors
 	val accentCyan = ext.cyan
-	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	val sheetShape = NemuriTheme.shape(24.dp)
-	val frameShape = NemuriTheme.shape(16.dp)
 	val pillShape = NemuriTheme.pillShape()
 	val cardShape = NemuriTheme.shape(12.dp)
-	val handleShape = if (isSharp) RoundedCornerShape(2.dp) else CircleShape
 
-	var splitRatio by remember { mutableFloatStateOf(0.50f) }
 	var lastNonOffPreset by remember { mutableStateOf(AiUpscalePreviewPreset.FAST_ANIME4K) }
 
 	val activePreset = remember(shaderConfig, isNeuralUpscaleEnabled, isWarmBedtimeActive) {
@@ -462,12 +538,11 @@ fun AiUpscalePreviewSheet(
 	if (activePreset != AiUpscalePreviewPreset.OFF) {
 		lastNonOffPreset = activePreset
 	}
-	val isUpscalingActive = activePreset != AiUpscalePreviewPreset.OFF || shaderConfig.isActive || isNeuralUpscaleEnabled
-	val previewVisualPreset = if (activePreset == AiUpscalePreviewPreset.OFF) {
-		AiUpscalePreviewPreset.FAST_ANIME4K
-	} else {
-		activePreset
-	}
+	val isUpscalingActive = activePreset != AiUpscalePreviewPreset.OFF ||
+		shaderConfig.isActive ||
+		isNeuralUpscaleEnabled ||
+		isAmoledNightMode ||
+		isAmbientGlowEnabled
 
 	val socModel = remember { resolveDeviceSocLabel() }
 	val delegateStatus = remember(neuralAccelerator, activeDelegateLabel, isNeuralUpscaleSupported, socModel) {
@@ -530,52 +605,23 @@ fun AiUpscalePreviewSheet(
 		}
 	}
 
-	val previewShaderConfig = remember(previewVisualPreset, shaderConfig) {
-		when (previewVisualPreset) {
-			AiUpscalePreviewPreset.FAST_ANIME4K -> ReaderShaderConfig(
-				preset = ReaderShaderPreset.ANIME4K,
-				descreen = false,
-				inkLevels = false,
-				strength = shaderConfig.strength.coerceAtLeast(0.75f),
-			)
-			AiUpscalePreviewPreset.HQ_LINE_ART -> ReaderShaderConfig(
-				preset = ReaderShaderPreset.ARTCNN,
-				descreen = true,
-				inkLevels = true,
-				strength = shaderConfig.strength.coerceAtLeast(0.85f),
-			)
-			AiUpscalePreviewPreset.BEDTIME_WARM -> ReaderShaderConfig(
-				preset = ReaderShaderPreset.FSR_1,
-				descreen = false,
-				inkLevels = true,
-				strength = shaderConfig.strength.coerceAtLeast(0.70f),
-			)
-			AiUpscalePreviewPreset.OFF -> ReaderShaderConfig()
-		}
+	val rightBadgeLabel = remember(
+		shaderConfig,
+		isNeuralUpscaleEnabled,
+		isWarmBedtimeActive,
+		isAmoledNightMode,
+		isAmbientGlowEnabled,
+		delegateStatus.shortBadge,
+	) {
+		buildRightBadgeLabel(
+			shaderConfig = shaderConfig,
+			isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
+			isWarmBedtimeActive = isWarmBedtimeActive,
+			isAmoledNightMode = isAmoledNightMode,
+			isAmbientGlowEnabled = isAmbientGlowEnabled,
+			delegateBadge = delegateStatus.shortBadge,
+		)
 	}
-
-	val rightColorFilter = remember(previewVisualPreset) {
-		buildPreviewColorFilter(previewVisualPreset)
-	}
-
-	val rightRenderEffect = remember(previewShaderConfig) {
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && previewShaderConfig.isActive) {
-			UpscaleEffect.create(2.0f, previewShaderConfig)?.asComposeRenderEffect()
-		} else {
-			null
-		}
-	}
-
-	val rightBadgeLabel = remember(activePreset, previewVisualPreset, delegateStatus.shortBadge) {
-		if (activePreset == AiUpscalePreviewPreset.OFF) {
-			"${previewVisualPreset.shortBadge} Preview • ${delegateStatus.shortBadge}"
-		} else {
-			"${activePreset.shortBadge} • ${delegateStatus.shortBadge}"
-		}
-	}
-
-	val leftModel: Any? = previewUri ?: previewModel
-	val rightModel: Any? = enhancedPreviewUri ?: previewUri ?: previewModel
 
 	Dialog(
 		onDismissRequest = onDismiss,
@@ -648,187 +694,20 @@ fun AiUpscalePreviewSheet(
 				}
 
 				// 2. Interactive Split Preview Box (aspectRatio 0.84f)
-				var frameWidthPx by remember { mutableFloatStateOf(1f) }
-				val density = LocalDensity.current
-				val context = LocalContext.current
-
-				val leftClipShape = remember(splitRatio) {
-					GenericShape { size, _ ->
-						addRect(Rect(0f, 0f, size.width * splitRatio, size.height))
-					}
-				}
-				val rightClipShape = remember(splitRatio) {
-					GenericShape { size, _ ->
-						addRect(Rect(size.width * splitRatio, 0f, size.width, size.height))
-					}
-				}
-
-				Box(
-					modifier = Modifier
-						.fillMaxWidth()
-						.aspectRatio(0.84f)
-						.clip(frameShape)
-						.background(Color(0xFF0A0D13))
-						.border(1.dp, ext.border.copy(alpha = 0.85f), frameShape)
-						.onSizeChanged { frameWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-						.pointerInput(Unit) {
-							detectTapGestures { tapOffset ->
-								splitRatio = (tapOffset.x / frameWidthPx).coerceIn(0.08f, 0.92f)
-							}
-						}
-						.pointerInput(Unit) {
-							detectHorizontalDragGestures { change, _ ->
-								change.consume()
-								splitRatio = (change.position.x / frameWidthPx).coerceIn(0.08f, 0.92f)
-							}
-						},
-				) {
-					if (leftModel != null) {
-						// Original side (left)
-						SubcomposeAsyncImage(
-							model = ImageRequest.Builder(context)
-								.data(leftModel)
-								.build(),
-							contentDescription = "Original preview",
-							contentScale = ContentScale.Crop,
-							loading = {
-								SampleMangaLineArtCanvas(
-									isEnhanced = false,
-									preset = previewVisualPreset,
-									modifier = Modifier.fillMaxSize(),
-								)
-							},
-							error = {
-								SampleMangaLineArtCanvas(
-									isEnhanced = false,
-									preset = previewVisualPreset,
-									modifier = Modifier.fillMaxSize(),
-								)
-							},
-							modifier = Modifier
-								.fillMaxSize()
-								.clip(leftClipShape),
-						)
-
-						// Live Enhanced Output side (right)
-						SubcomposeAsyncImage(
-							model = ImageRequest.Builder(context)
-								.data(rightModel ?: leftModel)
-								.build(),
-							contentDescription = "Enhanced preview",
-							contentScale = ContentScale.Crop,
-							colorFilter = rightColorFilter,
-							loading = {
-								SampleMangaLineArtCanvas(
-									isEnhanced = true,
-									preset = previewVisualPreset,
-									modifier = Modifier.fillMaxSize(),
-								)
-							},
-							error = {
-								SampleMangaLineArtCanvas(
-									isEnhanced = true,
-									preset = previewVisualPreset,
-									modifier = Modifier.fillMaxSize(),
-								)
-							},
-							modifier = Modifier
-								.fillMaxSize()
-								.clip(rightClipShape)
-								.graphicsLayer {
-									if (rightRenderEffect != null) {
-										renderEffect = rightRenderEffect
-									}
-								},
-						)
-					} else {
-						// Crisp vector manga line-art sample canvas fallback (never looks blank)
-						SampleMangaLineArtCanvas(
-							isEnhanced = false,
-							preset = previewVisualPreset,
-							modifier = Modifier
-								.fillMaxSize()
-								.clip(leftClipShape),
-						)
-						SampleMangaLineArtCanvas(
-							isEnhanced = true,
-							preset = previewVisualPreset,
-							modifier = Modifier
-								.fillMaxSize()
-								.clip(rightClipShape),
-						)
-					}
-
-					// Top-left pill: Original
-					Surface(
-						color = Color.Black.copy(alpha = 0.72f),
-						shape = pillShape,
-						border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-						modifier = Modifier
-							.align(Alignment.TopStart)
-							.padding(10.dp),
-					) {
-						Text(
-							text = "Original",
-							style = MaterialTheme.typography.labelSmall,
-							fontWeight = FontWeight.SemiBold,
-							color = Color.White,
-							modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-						)
-					}
-
-					// Top-right pill: Active preset + Active delegate badge
-					Surface(
-						color = ext.dock.copy(alpha = 0.88f),
-						shape = pillShape,
-						border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.65f)),
-						modifier = Modifier
-							.align(Alignment.TopEnd)
-							.padding(10.dp),
-					) {
-						Text(
-							text = rightBadgeLabel,
-							style = MaterialTheme.typography.labelSmall,
-							fontWeight = FontWeight.Bold,
-							color = accentCyan,
-							maxLines = 1,
-							overflow = TextOverflow.Ellipsis,
-							modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-						)
-					}
-
-					// Draggable vertical cyan divider line (2.dp) + centered 36.dp handle
-					val handleXOffsetPx = (frameWidthPx * splitRatio).roundToInt()
-					val halfHandlePx = with(density) { 18.dp.roundToPx() }
-					val halfLinePx = with(density) { 1.dp.roundToPx() }
-
-					Box(
-						modifier = Modifier
-							.offset { IntOffset(handleXOffsetPx - halfLinePx, 0) }
-							.width(2.dp)
-							.fillMaxHeight()
-							.background(accentCyan),
-					)
-
-					Surface(
-						color = accentCyan,
-						shape = handleShape,
-						shadowElevation = 8.dp,
-						modifier = Modifier
-							.align(Alignment.CenterStart)
-							.offset { IntOffset(handleXOffsetPx - halfHandlePx, 0) }
-							.size(36.dp),
-					) {
-						Box(contentAlignment = Alignment.Center) {
-							Icon(
-								imageVector = Icons.Default.SwapHoriz,
-								contentDescription = "Drag left or right to compare Original vs Enhanced",
-								tint = ext.onCyan,
-								modifier = Modifier.size(20.dp),
-							)
-						}
-					}
-				}
+				// 2. Interactive Split-Wipe Preview Frame (shared with inline preview)
+				SplitWipePreviewFrame(
+					shaderConfig = shaderConfig,
+					isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
+					isWarmBedtimeActive = isWarmBedtimeActive,
+					isAmoledNightMode = isAmoledNightMode,
+					isAmbientGlowEnabled = isAmbientGlowEnabled,
+					rightBadgeLabel = rightBadgeLabel,
+					previewUri = previewUri,
+					enhancedPreviewUri = enhancedPreviewUri,
+					previewModel = previewModel,
+					aspectRatioValue = 0.84f,
+					onExpandClick = null,
+				)
 
 				// 3. 2x2 Preset Grid
 				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -877,6 +756,78 @@ fun AiUpscalePreviewSheet(
 										)
 									}
 								}
+							}
+						}
+					}
+				}
+
+				// 3b. Live Shader & Display Fine-Tuning (Descreen, Ink Levels, AMOLED, Glow, Intensity)
+				Surface(
+					color = ext.surfaceElevated.copy(alpha = 0.72f),
+					shape = cardShape,
+					border = BorderStroke(1.dp, ext.border),
+					modifier = Modifier.fillMaxWidth(),
+				) {
+					Column(
+						modifier = Modifier
+							.fillMaxWidth()
+							.padding(horizontal = 11.dp, vertical = 9.dp),
+						verticalArrangement = Arrangement.spacedBy(8.dp),
+					) {
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(6.dp),
+						) {
+							PreviewToggleChip(
+								label = "Descreen",
+								selected = shaderConfig.descreen,
+								enabled = UpscaleEffect.isSupported,
+								onClick = { onSetDescreen(!shaderConfig.descreen) },
+								modifier = Modifier.weight(1f),
+							)
+							PreviewToggleChip(
+								label = "Levels",
+								selected = shaderConfig.inkLevels,
+								enabled = UpscaleEffect.isSupported,
+								onClick = { onSetInkLevels(!shaderConfig.inkLevels) },
+								modifier = Modifier.weight(1f),
+							)
+							if (onSetAmoledNightMode != null) {
+								PreviewToggleChip(
+									label = "AMOLED",
+									selected = isAmoledNightMode,
+									enabled = true,
+									onClick = { onSetAmoledNightMode(!isAmoledNightMode) },
+									modifier = Modifier.weight(1f),
+								)
+							}
+							if (onSetAmbientGlowEnabled != null) {
+								PreviewToggleChip(
+									label = "Glow",
+									selected = isAmbientGlowEnabled,
+									enabled = true,
+									onClick = { onSetAmbientGlowEnabled(!isAmbientGlowEnabled) },
+									modifier = Modifier.weight(1f),
+								)
+							}
+						}
+						if (onSetShaderStrength != null) {
+							Column {
+								Text(
+									text = "Enhancement Intensity (${(shaderConfig.strength * 100f).roundToInt()}%)",
+									style = MaterialTheme.typography.labelMedium,
+									color = ext.textPrimary,
+								)
+								Slider(
+									value = shaderConfig.strength,
+									onValueChange = onSetShaderStrength,
+									valueRange = 0f..1f,
+									enabled = UpscaleEffect.isSupported && shaderConfig.isActive,
+									colors = SliderDefaults.colors(
+										thumbColor = accentCyan,
+										activeTrackColor = accentCyan,
+									),
+								)
 							}
 						}
 					}
@@ -1130,47 +1081,118 @@ private fun resolveComputeDelegateStatus(
 	}
 }
 
-private fun buildPreviewColorFilter(preset: AiUpscalePreviewPreset): ColorFilter? = when (preset) {
-	AiUpscalePreviewPreset.OFF -> null
-	AiUpscalePreviewPreset.FAST_ANIME4K -> {
-		val c = 1.15f
-		val t = (-0.5f * c + 0.5f) * 255f
-		ColorFilter.colorMatrix(
+@Composable
+private fun PreviewToggleChip(
+	label: String,
+	selected: Boolean,
+	enabled: Boolean,
+	onClick: () -> Unit,
+	modifier: Modifier = Modifier,
+) {
+	val ext = NemuriTheme.colors
+	val pillShape = NemuriTheme.pillShape()
+	Surface(
+		color = if (selected) ext.tealContainer else ext.card,
+		shape = pillShape,
+		border = BorderStroke(1.dp, if (selected) ext.cyan else ext.border),
+		modifier = modifier
+			.clip(pillShape)
+			.clickable(enabled = enabled, onClick = onClick),
+	) {
+		Text(
+			text = label,
+			style = MaterialTheme.typography.labelSmall,
+			fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+			color = if (selected) ext.cyan else ext.textSecondary,
+			textAlign = TextAlign.Center,
+			maxLines = 1,
+			overflow = TextOverflow.Ellipsis,
+			modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+		)
+	}
+}
+
+private fun buildRightBadgeLabel(
+	shaderConfig: ReaderShaderConfig,
+	isNeuralUpscaleEnabled: Boolean,
+	isWarmBedtimeActive: Boolean,
+	isAmoledNightMode: Boolean,
+	isAmbientGlowEnabled: Boolean,
+	delegateBadge: String,
+): String {
+	val base = when {
+		isWarmBedtimeActive -> "Bedtime Warm"
+		shaderConfig.preset == ReaderShaderPreset.ANIME4K -> "Anime4K"
+		shaderConfig.preset == ReaderShaderPreset.ARTCNN -> {
+			if (isNeuralUpscaleEnabled) "ArtCNN • $delegateBadge" else "ArtCNN"
+		}
+		shaderConfig.preset == ReaderShaderPreset.FSR_1 -> "FSR 1.0"
+		isNeuralUpscaleEnabled -> "Neural 2x • $delegateBadge"
+		else -> null
+	}
+	val extras = buildList {
+		if (shaderConfig.descreen) add("Descreen")
+		if (shaderConfig.inkLevels) add("Levels")
+		if (isAmoledNightMode) add("AMOLED")
+		if (isAmbientGlowEnabled && isAmoledNightMode.not() && base == null && !shaderConfig.descreen && !shaderConfig.inkLevels) {
+			add("Glow")
+		} else if (isAmbientGlowEnabled && (base != null || shaderConfig.descreen || shaderConfig.inkLevels || isAmoledNightMode)) {
+			add("Glow")
+		}
+	}
+	val parts = listOfNotNull(base) + extras
+	return if (parts.isEmpty()) "Off (Raw)" else parts.take(3).joinToString(" • ")
+}
+
+private fun buildPreviewColorFilter(
+	shaderConfig: ReaderShaderConfig,
+	isWarmBedtimeActive: Boolean,
+	isAmoledNightMode: Boolean,
+	isNeuralUpscaleEnabled: Boolean,
+): ColorFilter? {
+	if (!shaderConfig.isActive && !isWarmBedtimeActive && !isAmoledNightMode && !isNeuralUpscaleEnabled) {
+		return null
+	}
+	val strength = shaderConfig.strength.coerceIn(0f, 1f)
+	if (isAmoledNightMode) {
+		val c = 1.08f + (if (shaderConfig.inkLevels) 0.14f * strength else 0f)
+		val shift = (1f - c) * 255f * 0.15f
+		return ColorFilter.colorMatrix(
 			ColorMatrix(
 				floatArrayOf(
-					c, 0f, 0f, 0f, t,
-					0f, c, 0f, 0f, t,
-					0f, 0f, c, 0f, t,
+					-c, 0f, 0f, 0f, 255f - shift,
+					0f, -c, 0f, 0f, 255f - shift,
+					0f, 0f, -c, 0f, 255f - shift,
 					0f, 0f, 0f, 1f, 0f,
 				),
 			),
 		)
 	}
-
-	AiUpscalePreviewPreset.HQ_LINE_ART -> {
-		val c = 1.26f
-		val t = (-0.5f * c + 0.5f) * 255f
+	val baseContrast = when (shaderConfig.preset) {
+		ReaderShaderPreset.OFF -> 1.0f
+		ReaderShaderPreset.ANIME4K -> 1.0f + 0.14f * strength
+		ReaderShaderPreset.ARTCNN -> 1.0f + 0.20f * strength
+		ReaderShaderPreset.FSR_1 -> 1.0f + 0.18f * strength
+	} + (if (shaderConfig.inkLevels) 0.12f * strength else 0f) + (if (isNeuralUpscaleEnabled) 0.06f else 0f)
+	val t = (-0.5f * baseContrast + 0.5f) * 255f
+	return if (isWarmBedtimeActive) {
 		ColorFilter.colorMatrix(
 			ColorMatrix(
 				floatArrayOf(
-					c, 0f, 0f, 0f, t,
-					0f, c, 0f, 0f, t,
-					0f, 0f, c, 0f, t,
+					baseContrast * 1.02f, 0f, 0f, 0f, t + 6f,
+					0f, baseContrast * 0.94f, 0f, 0f, t + 2f,
+					0f, 0f, baseContrast * 0.78f, 0f, t,
 					0f, 0f, 0f, 1f, 0f,
 				),
 			),
 		)
-	}
-
-	AiUpscalePreviewPreset.BEDTIME_WARM -> {
-		val c = 1.14f
-		val t = (-0.5f * c + 0.5f) * 255f
+	} else {
 		ColorFilter.colorMatrix(
 			ColorMatrix(
 				floatArrayOf(
-					c * 1.02f, 0f, 0f, 0f, t + 6f,
-					0f, c * 0.94f, 0f, 0f, t + 2f,
-					0f, 0f, c * 0.78f, 0f, t,
+					baseContrast, 0f, 0f, 0f, t,
+					0f, baseContrast, 0f, 0f, t,
+					0f, 0f, baseContrast, 0f, t,
 					0f, 0f, 0f, 1f, 0f,
 				),
 			),
@@ -1179,50 +1201,84 @@ private fun buildPreviewColorFilter(preset: AiUpscalePreviewPreset): ColorFilter
 }
 
 /**
- * Crisp vector manga line-art sample canvas used whenever no live page or library cover is available,
- * clearly demonstrating low-res muted scan ink (left) vs sharpened high-contrast / warm ink (right).
+ * Crisp halftone-aware vector manga sample canvas comparing raw aged scan paper (#EAE6DF),
+ * visible 4.dp halftone screentone dots (#4A4A4A), and soft JPEG-haze charcoal ink (#2C2C2C)
+ * against the live 6-control GPU shader, Descreen, Ink Levels, Intensity, AMOLED Night, and Ambient Glow state.
  */
 @Composable
-private fun SampleMangaLineArtCanvas(
+private fun ShaderSplitSampleCanvas(
 	isEnhanced: Boolean,
-	preset: AiUpscalePreviewPreset,
+	shaderConfig: ReaderShaderConfig,
+	isWarmBedtimeActive: Boolean,
+	isAmoledNightMode: Boolean,
+	isNeuralUpscaleEnabled: Boolean,
+	isAmbientGlowEnabled: Boolean,
 	modifier: Modifier = Modifier,
 ) {
 	Canvas(modifier = modifier) {
 		val w = size.width
 		val h = size.height
-		val isWarm = isEnhanced && preset == AiUpscalePreviewPreset.BEDTIME_WARM
-		val isHq = isEnhanced && preset == AiUpscalePreviewPreset.HQ_LINE_ART
+		val strength = shaderConfig.strength.coerceIn(0f, 1f)
+		val activePreset = if (isEnhanced) shaderConfig.preset else ReaderShaderPreset.OFF
+		val hasShader = isEnhanced && (activePreset != ReaderShaderPreset.OFF || isNeuralUpscaleEnabled)
+		val levelsFactor = if (isEnhanced && shaderConfig.inkLevels) strength else 0f
+		val descreenFactor = if (isEnhanced && shaderConfig.descreen) strength else 0f
+		val amoled = isEnhanced && isAmoledNightMode
+		val warm = isEnhanced && isWarmBedtimeActive && !amoled
+		val shaderFactor = if (hasShader) strength else 0f
+
+		val rawPaper = Color(0xFFEAE6DF)
+		val rawInk = Color(0xFF2C2C2C)
+		val rawTone = Color(0xFF4A4A4A)
 
 		val paperBg = when {
-			isWarm -> Color(0xFFF3E7D2)
-			isEnhanced -> Color(0xFFF8FAFC)
-			else -> Color(0xFFDCDFE5)
+			amoled -> Color(0xFF000000)
+			warm -> lerp(rawPaper, Color(0xFFF3E7D2), 0.75f + 0.25f * levelsFactor)
+			else -> lerp(rawPaper, Color(0xFFFFFFFF), levelsFactor)
 		}
 		val inkColor = when {
-			isWarm -> Color(0xFF1F1812)
-			isEnhanced -> Color(0xFF07090D)
-			else -> Color(0xFF4B5260)
+			amoled -> lerp(Color(0xFFDCE2EC), Color(0xFFFFFFFF), (0.35f + 0.65f * levelsFactor).coerceIn(0f, 1f))
+			warm -> lerp(Color(0xFF2C221A), Color(0xFF140E0A), levelsFactor)
+			else -> lerp(rawInk, Color(0xFF000000), maxOf(levelsFactor, shaderFactor * 0.45f))
 		}
 		val toneColor = when {
-			isWarm -> Color(0xFF5A493A)
-			isEnhanced -> Color(0xFF1E293B)
-			else -> Color(0xFF838A98)
+			amoled -> Color(0xFF323846)
+			warm -> Color(0xFF5A493A)
+			else -> lerp(rawTone, Color(0xFF262A30), levelsFactor * 0.65f)
 		}
 
 		// Paper sheet background
 		drawRect(color = paperBg, size = size)
 
-		// Outer manga panel border
 		val pad = w * 0.06f
 		val panelW = w - pad * 2f
 		val panelH = h - pad * 2f
+
+		// Subtle interior edge-sampled ambient light halo when Ambient Canvas Glow is toggled ON
+		if (isEnhanced && isAmbientGlowEnabled) {
+			drawRect(
+				brush = Brush.radialGradient(
+					colors = listOf(
+						Color.Transparent,
+						if (amoled) Color(0xFF38BDF8).copy(alpha = 0.16f) else Color(0xFF64748B).copy(alpha = 0.16f),
+					),
+					center = Offset(w * 0.5f, h * 0.5f),
+					radius = maxOf(w, h) * 0.65f,
+				),
+				topLeft = Offset.Zero,
+				size = size,
+			)
+		}
+
+		// Panel background sky gradient — Descreen smoothly converts halftone density into even continuous wash
+		val skyBottomColor = if (amoled) {
+			Color(0xFF1E222A).copy(alpha = 0.72f)
+		} else {
+			toneColor.copy(alpha = 0.11f + 0.14f * descreenFactor)
+		}
 		drawRect(
 			brush = Brush.verticalGradient(
-				colors = listOf(
-					paperBg,
-					if (isEnhanced) toneColor.copy(alpha = 0.14f) else toneColor.copy(alpha = 0.24f),
-				),
+				colors = listOf(paperBg, skyBottomColor),
 				startY = pad,
 				endY = pad + panelH,
 			),
@@ -1230,125 +1286,189 @@ private fun SampleMangaLineArtCanvas(
 			size = Size(panelW, panelH),
 		)
 
-		// Screentone halftone dot field in upper sky
-		val step = (w / if (isEnhanced) 26f else 18f).coerceAtLeast(8f)
-		val dotRadius = if (isHq) 1.35.dp.toPx() else if (isEnhanced) 1.6.dp.toPx() else 2.2.dp.toPx()
-		var y = pad + step * 0.7f
-		while (y < pad + panelH * 0.44f) {
-			var x = pad + step * 0.7f
-			while (x < pad + panelW - step * 0.5f) {
-				drawCircle(
-					color = toneColor.copy(alpha = if (isEnhanced) 0.16f else 0.25f),
-					radius = dotRadius,
-					center = Offset(x, y),
-				)
-				x += step
+		// Dense 4.dp-pitch halftone screentone matrix in upper sky & banner gradient band
+		val pitchPx = 4.dp.toPx().coerceAtLeast(6f)
+		val baseDotRadius = 1.28.dp.toPx() * when (activePreset) {
+			ReaderShaderPreset.ARTCNN -> 0.90f
+			ReaderShaderPreset.FSR_1 -> 1.06f
+			else -> 1.0f
+		}
+		val dotRadius = baseDotRadius * (1f - 0.35f * descreenFactor)
+		val baseDotAlpha = if (amoled) 0.48f else 0.42f
+		val dotAlpha = (baseDotAlpha * (1f - 0.92f * descreenFactor)).coerceAtLeast(0f)
+		if (dotAlpha > 0.015f) {
+			var y = pad + pitchPx * 0.65f
+			var rowIdx = 0
+			while (y < pad + panelH * 0.46f) {
+				val stagger = if (rowIdx % 2 == 1) pitchPx * 0.5f else 0f
+				var x = pad + pitchPx * 0.65f + stagger
+				while (x < pad + panelW - pitchPx * 0.45f) {
+					val verticalFade = 1f - ((y - pad) / (panelH * 0.48f)).coerceIn(0f, 0.45f)
+					drawCircle(
+						color = toneColor.copy(alpha = dotAlpha * verticalFade),
+						radius = dotRadius,
+						center = Offset(x, y),
+					)
+					x += pitchPx
+				}
+				y += pitchPx
+				rowIdx++
 			}
-			y += step
+		}
+
+		// Edge haze factor: original scan exhibits JPEG/bilinear halo; active shaders strip haze cleanly
+		val hazeAlpha = (0.24f * (1f - shaderFactor)).coerceAtLeast(0f)
+		val lineScale = when (activePreset) {
+			ReaderShaderPreset.ANIME4K -> 1f - 0.22f * shaderFactor
+			ReaderShaderPreset.ARTCNN -> 1f - 0.32f * shaderFactor
+			ReaderShaderPreset.FSR_1 -> 1f - 0.18f * shaderFactor
+			ReaderShaderPreset.OFF -> if (isNeuralUpscaleEnabled && isEnhanced) 1f - 0.24f * shaderFactor else 1f
 		}
 
 		// Dramatic radial manga action speedlines
 		val center = Offset(w * 0.50f, h * 0.48f)
 		val rayCount = 36
-		val lineStroke = if (isEnhanced) 1.5.dp.toPx() else 2.4.dp.toPx()
+		val speedLineStroke = (2.1.dp * lineScale).toPx()
+		val speedLineAlpha = when (activePreset) {
+			ReaderShaderPreset.ARTCNN -> 0.44f
+			ReaderShaderPreset.FSR_1 -> 0.40f
+			ReaderShaderPreset.ANIME4K -> 0.36f
+			ReaderShaderPreset.OFF -> 0.24f
+		} + (0.14f * levelsFactor)
 		for (i in 0 until rayCount) {
 			val angle = (i * (360f / rayCount)) * (Math.PI / 180.0)
 			val innerR = w * (if (i % 3 == 0) 0.22f else 0.30f)
 			val outerR = maxOf(w, h) * 0.62f
-			val sx = center.x + (cos(angle) * innerR).toFloat()
-			val sy = center.y + (sin(angle) * innerR).toFloat()
-			val ex = center.x + (cos(angle) * outerR).toFloat()
-			val ey = center.y + (sin(angle) * outerR).toFloat()
+			val sx = (center.x + (cos(angle) * innerR).toFloat()).coerceIn(pad, w - pad)
+			val sy = (center.y + (sin(angle) * innerR).toFloat()).coerceIn(pad, h - pad)
+			val ex = (center.x + (cos(angle) * outerR).toFloat()).coerceIn(pad, w - pad)
+			val ey = (center.y + (sin(angle) * outerR).toFloat()).coerceIn(pad, h - pad)
+			if (hazeAlpha > 0.02f) {
+				drawLine(
+					color = inkColor.copy(alpha = hazeAlpha * 0.45f),
+					start = Offset(sx, sy),
+					end = Offset(ex, ey),
+					strokeWidth = speedLineStroke + 1.6.dp.toPx(),
+					cap = StrokeCap.Round,
+				)
+			}
 			drawLine(
-				color = inkColor.copy(alpha = if (isEnhanced) 0.36f else 0.22f),
-				start = Offset(sx.coerceIn(pad, w - pad), sy.coerceIn(pad, h - pad)),
-				end = Offset(ex.coerceIn(pad, w - pad), ey.coerceIn(pad, h - pad)),
-				strokeWidth = lineStroke,
+				color = inkColor.copy(alpha = speedLineAlpha.coerceAtMost(0.9f)),
+				start = Offset(sx, sy),
+				end = Offset(ex, ey),
+				strokeWidth = speedLineStroke,
 				cap = StrokeCap.Round,
 			)
 		}
 
-		// Moon / celestial disc behind shrine torii silhouette
-		drawCircle(
-			color = if (isWarm) Color(0xFFFFF4DC) else Color.White,
-			radius = w * 0.22f,
-			center = Offset(w * 0.50f, h * 0.44f),
-		)
+		// Celestial moon disc behind torii gate
+		val moonCenter = Offset(w * 0.50f, h * 0.44f)
+		val moonRadius = w * 0.22f
+		val moonFill = when {
+			amoled -> Color(0xFF1E222A)
+			warm -> Color(0xFFFFF4DC)
+			else -> lerp(Color(0xFFF0ECE4), Color.White, levelsFactor)
+		}
+		drawCircle(color = moonFill, radius = moonRadius, center = moonCenter)
+		val ringStroke = (3.0.dp * lineScale).toPx()
+		if (hazeAlpha > 0.02f) {
+			drawCircle(
+				color = inkColor.copy(alpha = hazeAlpha),
+				radius = moonRadius,
+				center = moonCenter,
+				style = Stroke(width = ringStroke + 2.0.dp.toPx()),
+			)
+		}
 		drawCircle(
 			color = inkColor,
-			radius = w * 0.22f,
-			center = Offset(w * 0.50f, h * 0.44f),
-			style = Stroke(width = if (isEnhanced) 2.4.dp.toPx() else 3.2.dp.toPx()),
+			radius = moonRadius,
+			center = moonCenter,
+			style = Stroke(width = ringStroke),
 		)
 
-		// Stylized Torii gate / manga architectural ink silhouette
-		val gateStroke = if (isEnhanced) 5.5.dp.toPx() else 6.8.dp.toPx()
+		// Stylized Torii gate architectural ink silhouette
+		val gateStroke = (6.4.dp * lineScale).toPx()
 		val topBeamY = h * 0.46f
 		val secondBeamY = h * 0.525f
 		val baseY = h * 0.80f
-		drawLine(
-			color = inkColor,
-			start = Offset(w * 0.23f, topBeamY),
-			end = Offset(w * 0.77f, topBeamY),
-			strokeWidth = gateStroke * 1.15f,
-			cap = StrokeCap.Round,
+		val gateSegments = listOf(
+			Triple(Offset(w * 0.23f, topBeamY), Offset(w * 0.77f, topBeamY), gateStroke * 1.15f),
+			Triple(Offset(w * 0.29f, secondBeamY), Offset(w * 0.71f, secondBeamY), gateStroke * 0.85f),
+			Triple(Offset(w * 0.36f, topBeamY), Offset(w * 0.34f, baseY), gateStroke),
+			Triple(Offset(w * 0.64f, topBeamY), Offset(w * 0.66f, baseY), gateStroke),
 		)
-		drawLine(
-			color = inkColor,
-			start = Offset(w * 0.29f, secondBeamY),
-			end = Offset(w * 0.71f, secondBeamY),
-			strokeWidth = gateStroke * 0.85f,
-			cap = StrokeCap.Round,
-		)
-		drawLine(
-			color = inkColor,
-			start = Offset(w * 0.36f, topBeamY),
-			end = Offset(w * 0.34f, baseY),
-			strokeWidth = gateStroke,
-			cap = StrokeCap.Round,
-		)
-		drawLine(
-			color = inkColor,
-			start = Offset(w * 0.64f, topBeamY),
-			end = Offset(w * 0.66f, baseY),
-			strokeWidth = gateStroke,
-			cap = StrokeCap.Round,
-		)
+		gateSegments.forEach { (start, end, strokeW) ->
+			if (hazeAlpha > 0.02f) {
+				drawLine(
+					color = inkColor.copy(alpha = hazeAlpha),
+					start = start,
+					end = end,
+					strokeWidth = strokeW + 2.4.dp.toPx(),
+					cap = StrokeCap.Round,
+				)
+			}
+			drawLine(
+				color = inkColor,
+				start = start,
+				end = end,
+				strokeWidth = strokeW,
+				cap = StrokeCap.Round,
+			)
+		}
 
-		// Sweeping diagonal slash arc for fine line-art contrast inspection
+		// Sweeping diagonal slash arc for contour edge inspection
 		val slashPath = Path().apply {
 			moveTo(w * 0.14f, h * 0.76f)
 			quadraticTo(w * 0.48f, h * 0.56f, w * 0.86f, h * 0.26f)
 		}
+		val slashWidth = (4.6.dp * lineScale).toPx()
+		val slashColor = when {
+			hasShader -> Color(0xFF5CE1E6)
+			amoled -> Color(0xFF38BDF8)
+			else -> Color(0xFF7CA4AB)
+		}
+		if (hazeAlpha > 0.02f) {
+			drawPath(
+				path = slashPath,
+				color = slashColor.copy(alpha = hazeAlpha * 1.1f),
+				style = Stroke(width = slashWidth + 2.5.dp.toPx(), cap = StrokeCap.Round),
+			)
+		}
 		drawPath(
 			path = slashPath,
-			color = if (isEnhanced) Color(0xFF5CE1E6) else Color(0xFF7CA4AB),
-			style = Stroke(
-				width = if (isEnhanced) 3.2.dp.toPx() else 5.2.dp.toPx(),
-				cap = StrokeCap.Round,
-			),
+			color = slashColor,
+			style = Stroke(width = slashWidth, cap = StrokeCap.Round),
 		)
 
-		// Crisp speech bubble in lower-left corner
+		// Speech bubble in lower-left corner with Japanese-style vertical dialogue strokes
 		val bubbleLeft = w * 0.12f
 		val bubbleTop = h * 0.72f
 		val bubbleW = w * 0.36f
 		val bubbleH = h * 0.14f
+		val bubbleStroke = (2.8.dp * lineScale).toPx()
 		drawRoundRect(
 			color = paperBg,
 			topLeft = Offset(bubbleLeft, bubbleTop),
 			size = Size(bubbleW, bubbleH),
 			cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
 		)
+		if (hazeAlpha > 0.02f) {
+			drawRoundRect(
+				color = inkColor.copy(alpha = hazeAlpha),
+				topLeft = Offset(bubbleLeft, bubbleTop),
+				size = Size(bubbleW, bubbleH),
+				cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+				style = Stroke(width = bubbleStroke + 1.8.dp.toPx()),
+			)
+		}
 		drawRoundRect(
 			color = inkColor,
 			topLeft = Offset(bubbleLeft, bubbleTop),
 			size = Size(bubbleW, bubbleH),
 			cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-			style = Stroke(width = if (isEnhanced) 2.2.dp.toPx() else 3.0.dp.toPx()),
+			style = Stroke(width = bubbleStroke),
 		)
-		// Simulated vertical manga dialogue ink strokes inside bubble
-		val textLineW = if (isEnhanced) 2.dp.toPx() else 3.dp.toPx()
+		val textLineW = (2.6.dp * lineScale).toPx()
 		for (col in 0..3) {
 			val tx = bubbleLeft + bubbleW * (0.22f + col * 0.18f)
 			drawLine(
@@ -1365,7 +1485,7 @@ private fun SampleMangaLineArtCanvas(
 			color = inkColor,
 			topLeft = Offset(pad, pad),
 			size = Size(panelW, panelH),
-			style = Stroke(width = if (isEnhanced) 3.dp.toPx() else 4.dp.toPx()),
+			style = Stroke(width = (3.8.dp * lineScale).toPx()),
 		)
 	}
 }

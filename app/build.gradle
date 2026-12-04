@@ -30,19 +30,25 @@ android {
 		}
 	}
 
-	def ksPath = System.getenv('NEMURI_KEYSTORE_PATH')
-	def ksPass = System.getenv('NEMURI_KEYSTORE_PASSWORD')
-	def ksAlias = System.getenv('NEMURI_KEY_ALIAS')
-	def ksKeyPass = System.getenv('NEMURI_KEY_PASSWORD')
-	def hasPersistentSigning = ksPath && ksPass && ksAlias && ksKeyPass && file(ksPath).exists()
+	def keystorePropsFile = rootProject.file('keystore.properties')
+	def keystoreProps = new Properties()
+	if (keystorePropsFile.exists()) {
+		keystorePropsFile.withInputStream { keystoreProps.load(it) }
+	}
+	def ksPath = System.getenv('NEMURI_KEYSTORE_PATH') ?: System.getenv('SIGNING_STORE_FILE') ?: keystoreProps.getProperty('storeFile')
+	def ksPass = System.getenv('NEMURI_KEYSTORE_PASSWORD') ?: System.getenv('SIGNING_STORE_PASSWORD') ?: keystoreProps.getProperty('storePassword')
+	def ksAlias = System.getenv('NEMURI_KEY_ALIAS') ?: System.getenv('SIGNING_KEY_ALIAS') ?: keystoreProps.getProperty('keyAlias')
+	def ksKeyPass = System.getenv('NEMURI_KEY_PASSWORD') ?: System.getenv('SIGNING_KEY_PASSWORD') ?: keystoreProps.getProperty('keyPassword')
+	def resolvedKsFile = ksPath ? (file(ksPath).exists() ? file(ksPath) : rootProject.file(ksPath)) : null
+	def hasPersistentSigning = resolvedKsFile != null && resolvedKsFile.exists() && ksPass && ksAlias && ksKeyPass
 	if (ksPath && !hasPersistentSigning) {
-		logger.warn('NEMURI_KEYSTORE_PATH is set, but persistent signing is incomplete; verify KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD secrets.')
+		logger.warn('Release keystore path is set, but persistent signing is incomplete or missing; falling back to debug signing.')
 	}
 
 	signingConfigs {
 		debug {
 			if (hasPersistentSigning) {
-				storeFile = file(ksPath)
+				storeFile = resolvedKsFile
 				storePassword = ksPass
 				keyAlias = ksAlias
 				keyPassword = ksKeyPass
@@ -55,7 +61,7 @@ android {
 		}
 		if (hasPersistentSigning) {
 			release {
-				storeFile = file(ksPath)
+				storeFile = resolvedKsFile
 				storePassword = ksPass
 				keyAlias = ksAlias
 				keyPassword = ksKeyPass
@@ -72,15 +78,22 @@ android {
 			minifyEnabled = true
 			shrinkResources = true
 			proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-			if (hasPersistentSigning) {
-				signingConfig = signingConfigs.release
-			}
+			signingConfig = hasPersistentSigning ? signingConfigs.release : signingConfigs.debug
 		}
 		preview {
 			initWith release
 			applicationIdSuffix = '.preview'
 			matchingFallbacks = ['release']
-			signingConfig = signingConfigs.debug
+			signingConfig = hasPersistentSigning ? signingConfigs.release : signingConfigs.debug
+		}
+	}
+
+	splits {
+		abi {
+			enable = !providers.gradleProperty('disableSplits').isPresent()
+			reset()
+			include 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+			universalApk = true
 		}
 	}
 

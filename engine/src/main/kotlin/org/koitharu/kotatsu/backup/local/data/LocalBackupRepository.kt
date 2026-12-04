@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onStart
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.Json
@@ -42,6 +43,7 @@ import org.koitharu.kotatsu.backup.local.data.model.TrackBackup
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.domain.CustomCoverCodec
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.SourceSettings
 import org.koitharu.kotatsu.core.util.CompositeResult
@@ -50,6 +52,8 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.data.TapGridSettings
 import org.koitharu.kotatsu.sync.data.db.SyncTriggers
 import org.koitharu.kotatsu.sync.data.model.FeedKeys
+import org.nemuri.app.core.crosswalk.BridgeSourceMangaEntity
+import org.nemuri.app.core.crosswalk.MasterCrosswalkEntity
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -173,6 +177,16 @@ class LocalBackupRepository @Inject constructor(
 			progress?.emit(commonProgress)
 			commonProgress++
 		}
+		runCatchingCancellable {
+			val nemuriState = dumpNemuriState()
+			output.putNextEntry(ZipEntry(NEMURI_STATE_ENTRY))
+			try {
+				json.encodeToStream(serializer<NemuriStateBackup>(), nemuriState, output)
+			} finally {
+				output.closeEntry()
+				output.flush()
+			}
+		}
 		progress?.emit(commonProgress)
 	}
 
@@ -186,6 +200,14 @@ class LocalBackupRepository @Inject constructor(
 		var entry = input.nextEntry
 		var result = CompositeResult.EMPTY
 		while (entry != null) {
+			if (entry.name.equals(NEMURI_STATE_ENTRY, ignoreCase = true)) {
+				result += runCatchingCancellable {
+					restoreNemuriState(input)
+				}.getOrElse { CompositeResult.EMPTY + Result.failure<Unit>(it) }
+				input.closeEntry()
+				entry = input.nextEntry
+				continue
+			}
 			val section = BackupSection.of(entry)
 			if (section in sections) {
 				// A broken section (unreadable record, bad JSON) costs only itself, never the sections after it
@@ -504,5 +526,254 @@ class LocalBackupRepository @Inject constructor(
 			out[key] = value.rawValue()
 		}
 		return out
+	}
+
+	private suspend fun dumpNemuriState(): NemuriStateBackup {
+		val rawSettings = settings.getAllValues()
+		val filteredSettings = LinkedHashMap<String, BackupPrimitive>()
+		for (key in NEMURI_STATE_SETTING_KEYS) {
+			if (key in AppSettings.SENSITIVE_BACKUP_KEYS) continue
+			rawSettings[key]?.let { BackupPrimitive.of(it) }?.let { filteredSettings[key] = it }
+		}
+		val customCovers = database.getPreferencesDao().findAll()
+			.filter { !it.coverUrlOverride.isNullOrBlank() }
+			.map { entity ->
+				val encoded = coverCodec.read(entity.coverUrlOverride)
+				NemuriCustomCoverBackup(
+					mangaId = entity.mangaId,
+					coverUrlOverride = entity.coverUrlOverride,
+					coverData = encoded?.data,
+					coverExtension = encoded?.extension,
+				)
+			}
+		val crosswalkDao = database.getCrosswalkDao()
+		val masters = crosswalkDao.findLibraryMasters().map(::NemuriCrosswalkMasterBackup)
+		val bridges = crosswalkDao.findAllBridges().map(::NemuriCrosswalkBridgeBackup)
+		return NemuriStateBackup(
+			version = 1,
+			settings = filteredSettings,
+			customCovers = customCovers,
+			crosswalkMasters = masters,
+			crosswalkBridges = bridges,
+		)
+	}
+
+	private suspend fun restoreNemuriState(input: InputStream): CompositeResult {
+		val backup = json.decodeFromString<NemuriStateBackup>(input.readBytes().decodeToString())
+		if (backup.settings.isNotEmpty()) {
+			val filtered = backup.settings.filterKeys {
+				it in NEMURI_STATE_SETTING_KEYS && it !in AppSettings.SENSITIVE_BACKUP_KEYS
+			}
+			if (filtered.isNotEmpty()) {
+				settings.upsertAll(filtered.toRawMap())
+			}
+		}
+		if (backup.customCovers.isNotEmpty()) {
+			val mangaDao = database.getMangaDao()
+			val prefsDao = database.getPreferencesDao()
+			for (cover in backup.customCovers) {
+				if (mangaDao.find(cover.mangaId) == null) continue
+				val existingPrefs = prefsDao.find(cover.mangaId)
+				val currentCover = existingPrefs?.coverUrlOverride
+				val resolvedCover = when {
+					cover.coverData != null -> coverCodec.materialize(
+						mangaId = cover.mangaId,
+						coverData = cover.coverData,
+						coverFileExtension = cover.coverExtension,
+						previousUrl = currentCover,
+					) ?: currentCover
+
+					coverCodec.isPortableCoverUrl(cover.coverUrlOverride) -> cover.coverUrlOverride
+					else -> currentCover
+				}
+				if (resolvedCover != null && resolvedCover != currentCover) {
+					val updated = existingPrefs?.copy(coverUrlOverride = resolvedCover) ?: MangaPrefsEntity(
+						mangaId = cover.mangaId,
+						mode = 0,
+						cfBrightness = 0f,
+						cfContrast = 0f,
+						cfInvert = false,
+						cfGrayscale = false,
+						cfBookEffect = false,
+						titleOverride = null,
+						coverUrlOverride = resolvedCover,
+						descriptionOverride = null,
+						contentRatingOverride = null,
+					)
+					prefsDao.upsert(updated)
+				}
+			}
+		}
+		if (backup.crosswalkMasters.isNotEmpty() || backup.crosswalkBridges.isNotEmpty()) {
+			val crosswalkDao = database.getCrosswalkDao()
+			val mangaDao = database.getMangaDao()
+			val masterIdMap = HashMap<Long, Long>(backup.crosswalkMasters.size)
+			database.withTransaction {
+				for (master in backup.crosswalkMasters) {
+					val existing = master.titleSlug.takeIf { it.isNotBlank() }?.let { crosswalkDao.findBySlug(it) }
+					val assignedId = crosswalkDao.upsertMasterWithFts(
+						MasterCrosswalkEntity(
+							masterWorkId = existing?.masterWorkId ?: 0L,
+							anilistId = master.anilistId,
+							malId = master.malId,
+							mangaUpdatesId = master.mangaUpdatesId,
+							kitsuId = master.kitsuId,
+							mangadexUuid = master.mangadexUuid,
+							titleCanonical = master.titleCanonical,
+							titleSlug = master.titleSlug,
+							titleEnglish = master.titleEnglish,
+							titleRomaji = master.titleRomaji,
+							titleNative = master.titleNative,
+							normalizedAliasesFts = master.normalizedAliasesFts,
+							updatedAt = master.updatedAt,
+						),
+					)
+					if (assignedId > 0L) {
+						masterIdMap[master.masterWorkId] = assignedId
+					}
+				}
+				for (bridge in backup.crosswalkBridges) {
+					if (mangaDao.find(bridge.mangaId) == null) continue
+					val resolvedMasterId = masterIdMap[bridge.masterWorkId] ?: bridge.masterWorkId
+					if (resolvedMasterId <= 0L) continue
+					crosswalkDao.upsertBridge(
+						BridgeSourceMangaEntity(
+							masterWorkId = resolvedMasterId,
+							mangaId = bridge.mangaId,
+							sourceName = bridge.sourceName,
+							sourceUrl = bridge.sourceUrl,
+							title = bridge.title,
+							isPrimary = bridge.isPrimary,
+							isOrphaned = bridge.isOrphaned,
+							linkedAt = bridge.linkedAt,
+						),
+					)
+				}
+			}
+		}
+		return CompositeResult.EMPTY
+	}
+
+	@Serializable
+	private data class NemuriStateBackup(
+		val version: Int = 1,
+		val settings: Map<String, BackupPrimitive> = emptyMap(),
+		val customCovers: List<NemuriCustomCoverBackup> = emptyList(),
+		val crosswalkMasters: List<NemuriCrosswalkMasterBackup> = emptyList(),
+		val crosswalkBridges: List<NemuriCrosswalkBridgeBackup> = emptyList(),
+	)
+
+	@Serializable
+	private data class NemuriCustomCoverBackup(
+		val mangaId: Long,
+		val coverUrlOverride: String? = null,
+		val coverData: String? = null,
+		val coverExtension: String? = null,
+	)
+
+	@Serializable
+	private data class NemuriCrosswalkMasterBackup(
+		val masterWorkId: Long = 0L,
+		val anilistId: Long? = null,
+		val malId: Long? = null,
+		val mangaUpdatesId: String? = null,
+		val kitsuId: Long? = null,
+		val mangadexUuid: String? = null,
+		val titleCanonical: String,
+		val titleSlug: String,
+		val titleEnglish: String? = null,
+		val titleRomaji: String? = null,
+		val titleNative: String? = null,
+		val normalizedAliasesFts: String = "",
+		val updatedAt: Long = 0L,
+	) {
+		constructor(entity: MasterCrosswalkEntity) : this(
+			masterWorkId = entity.masterWorkId,
+			anilistId = entity.anilistId,
+			malId = entity.malId,
+			mangaUpdatesId = entity.mangaUpdatesId,
+			kitsuId = entity.kitsuId,
+			mangadexUuid = entity.mangadexUuid,
+			titleCanonical = entity.titleCanonical,
+			titleSlug = entity.titleSlug,
+			titleEnglish = entity.titleEnglish,
+			titleRomaji = entity.titleRomaji,
+			titleNative = entity.titleNative,
+			normalizedAliasesFts = entity.normalizedAliasesFts,
+			updatedAt = entity.updatedAt,
+		)
+	}
+
+	@Serializable
+	private data class NemuriCrosswalkBridgeBackup(
+		val masterWorkId: Long,
+		val mangaId: Long,
+		val sourceName: String,
+		val sourceUrl: String,
+		val title: String,
+		val isPrimary: Boolean = true,
+		val isOrphaned: Boolean = false,
+		val linkedAt: Long = 0L,
+	) {
+		constructor(entity: BridgeSourceMangaEntity) : this(
+			masterWorkId = entity.masterWorkId,
+			mangaId = entity.mangaId,
+			sourceName = entity.sourceName,
+			sourceUrl = entity.sourceUrl,
+			title = entity.title,
+			isPrimary = entity.isPrimary,
+			isOrphaned = entity.isOrphaned,
+			linkedAt = entity.linkedAt,
+		)
+	}
+
+	private companion object {
+		const val NEMURI_STATE_ENTRY = "nemuri_state.json"
+
+		val NEMURI_STATE_SETTING_KEYS: Set<String> = setOf(
+			AppSettings.KEY_HAPTIC_FEEDBACK,
+			AppSettings.KEY_HAPTIC_STRENGTH,
+			AppSettings.KEY_READER_SHADER_MODE,
+			AppSettings.KEY_READER_SHADER_DESCREEN,
+			AppSettings.KEY_READER_SHADER_INK_LEVELS,
+			AppSettings.KEY_READER_SHADER_STRENGTH,
+			AppSettings.KEY_READER_AMOLED_NIGHT,
+			AppSettings.KEY_READER_AMBIENT_GLOW,
+			AppSettings.KEY_READER_SEAMLESS_STITCH,
+			AppSettings.KEY_READER_WIDE_SPLIT,
+			AppSettings.KEY_READER_WIDE_SPLIT_MANUAL,
+			AppSettings.KEY_READER_TOP_INFO_STRIP,
+			AppSettings.KEY_READER_STATUS_HUD_ENABLED,
+			AppSettings.KEY_READER_STATUS_HUD_PINNED,
+			AppSettings.KEY_NEURAL_UPSCALE_ENABLED,
+			AppSettings.KEY_NEURAL_UPSCALE_MODEL_ID,
+			AppSettings.KEY_NEURAL_UPSCALE_ACCELERATOR,
+			AppSettings.KEY_NEURAL_UPSCALE_PRELOAD,
+			AppSettings.KEY_NEURAL_MANGA_MODEL_ID,
+			AppSettings.KEY_NEURAL_WEBTOON_MODEL_ID,
+			AppSettings.KEY_NPU_LOOKAHEAD_PAGES,
+			AppSettings.KEY_NPU_HIRES_POLICY,
+			AppSettings.KEY_NPU_RAM_RESIDENCY,
+			AppSettings.KEY_AI_MODE,
+			AppSettings.KEY_AI_REMOTE_URL,
+			AppSettings.KEY_AI_REMOTE_ENABLED,
+			AppSettings.KEY_AI_REMOTE_MODEL,
+			AppSettings.KEY_AI_GEMINI_MODEL,
+			AppSettings.KEY_GEMINI_ZERO_THINKING,
+			AppSettings.KEY_AI_LOCAL_MODEL_ID,
+			AppSettings.KEY_AI_LOCAL_ACCELERATOR,
+			AppSettings.KEY_LOCAL_LLM_RAM_RESIDENCY,
+			AppSettings.KEY_AI_AUTO_UNLOAD_ON_READER,
+			AppSettings.KEY_AI_SHOW_RECAP_CARD,
+			AppSettings.KEY_AI_INCLUDE_NOVEL_EXCERPT,
+			AppSettings.KEY_AI_RECAP_DEPTH,
+			AppSettings.KEY_WHERE_WAS_I_PREFETCH_MODE,
+			AppSettings.KEY_AI_RESONANCE_ENABLED,
+			AppSettings.KEY_AI_CHARACTER_CODEX_ENABLED,
+			AppSettings.KEY_AI_OCR_LENS_ENABLED,
+			AppSettings.KEY_AI_OCR_SOURCE_SCRIPT,
+			AppSettings.KEY_AI_OCR_TARGET_LANGUAGE,
+			AppSettings.KEY_HIATUS_MONITOR_ENABLED,
+		)
 	}
 }

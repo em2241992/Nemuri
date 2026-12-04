@@ -1,10 +1,12 @@
 package org.nemuri.app.ui.enhance
 
+import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,9 +47,12 @@ import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
 import org.koitharu.kotatsu.reader.domain.UpscaleEffect
 import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.stats.domain.StatsPeriod
+import org.nemuri.app.core.cache.CacheQuotaTrimmer
+import org.nemuri.app.core.cache.CacheUsageReport
 import org.nemuri.app.core.cover.CoverVaultManager
 import org.nemuri.app.core.cover.CoverVaultStats
 import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.diagnostics.NemuriCrashLogger
 import org.nemuri.app.core.os.HapticStrength
 import org.nemuri.app.core.tracker.HiatusMonitor
 import org.nemuri.app.core.tracker.HiatusReturnEntry
@@ -86,11 +91,14 @@ data class EnhanceHubUiState(
 	val coverShelfCount: Int = 0,
 	val coverHeroBytes: Long = 0L,
 	val isOptimizingCovers: Boolean = false,
+	val cacheUsage: CacheUsageReport = CacheUsageReport(),
+	val isTrimmingCaches: Boolean = false,
 	val isLocalModelLoadedInRam: Boolean = false,
 	val isAutoUnloadLlmOnReaderLaunch: Boolean = true,
 	// Library Care: Crosswalk & Hiatus
 	val crosswalkMasterCount: Int = 0,
 	val crosswalkLinkedMangaCount: Int = 0,
+	val crosswalkCrossSourceGroups: Int = 0,
 	val isSyncingCrosswalk: Boolean = false,
 	val crosswalkLastSyncMs: Long = 0L,
 	val crosswalkStatusMessage: String = "",
@@ -163,6 +171,7 @@ data class EnhanceHubUiState(
 	val nanoDownloadedMb: Long = 0L,
 	val isStatsEnabled: Boolean = true,
 	val isScanningHealth: Boolean = true,
+	val lastCrashReport: NemuriCrashLogger.CrashReportSummary? = null,
 )
 
 private data class EnhanceStatsResult(
@@ -203,6 +212,7 @@ private data class EnhanceExtraRuntimeState(
 private data class EnhanceCrosswalkLiveState(
 	val masterCount: Int = 0,
 	val linkedMangaCount: Int = 0,
+	val crossSourceGroups: Int = 0,
 	val isSyncing: Boolean = false,
 	val statusMessage: String = "",
 )
@@ -212,11 +222,15 @@ private data class EnhanceVaultAndCrosswalkState(
 	val isOptimizingCovers: Boolean = false,
 	val masterCount: Int = 0,
 	val linkedMangaCount: Int = 0,
+	val crossSourceGroups: Int = 0,
 	val isSyncingCrosswalk: Boolean = false,
 	val crosswalkStatusMessage: String = "",
 	val dormantCount: Int = 0,
 	val pausedCount: Int = 0,
 	val hiatusReturns: List<HiatusReturnEntry> = emptyList(),
+	val cacheUsage: CacheUsageReport = CacheUsageReport(),
+	val isTrimmingCaches: Boolean = false,
+	val lastCrashReport: NemuriCrashLogger.CrashReportSummary? = null,
 )
 
 private data class EnhanceNeuralState(
@@ -228,6 +242,7 @@ private data class EnhanceNeuralState(
 
 @HiltViewModel
 class EnhanceHubViewModel @Inject constructor(
+	@ApplicationContext private val appContext: Context,
 	private val favouritesRepository: FavouritesRepository,
 	private val historyRepository: HistoryRepository,
 	private val databaseProvider: Provider<MangaDatabase>,
@@ -257,10 +272,27 @@ class EnhanceHubViewModel @Inject constructor(
 	private val dormantCountsFlow = MutableStateFlow(0 to 0)
 	private val hasHfTokenFlow = MutableStateFlow(secretStore.hasHuggingFaceToken())
 	private val nanoStateFlow = MutableStateFlow(EnhanceNanoState())
+	private val cacheQuotaStateFlow = MutableStateFlow(CacheUsageReport() to false)
+	private val lastCrashReportFlow = MutableStateFlow<NemuriCrashLogger.CrashReportSummary?>(null)
+	@Volatile
+	private var hasAutoMatchedCrosswalk = false
 
 	init {
 		refreshDiagnostics()
 		refreshNanoStatus(forceRefresh = false)
+		viewModelScope.launch(Dispatchers.IO) {
+			combine(
+				favouritesRepository.observeMangaCount(),
+				crosswalkResolver.observeLinkedMangaCount(),
+			) { libCount, linkedCount ->
+				libCount to linkedCount
+			}.collect { (libCount, linkedCount) ->
+				if (!hasAutoMatchedCrosswalk && libCount > 0 && linkedCount == 0) {
+					hasAutoMatchedCrosswalk = true
+					matchAndLinkCrosswalkTitles(silent = true)
+				}
+			}
+		}
 		viewModelScope.launch(Dispatchers.IO) {
 			settings.observe(
 				AppSettings.KEY_AI_MODE,
@@ -327,28 +359,36 @@ class EnhanceHubViewModel @Inject constructor(
 		combine(
 			crosswalkResolver.observeMasterCount(),
 			crosswalkResolver.observeLinkedMangaCount(),
+			crosswalkResolver.observeCrossSourceGroupCount(),
 			isSyncingCrosswalkFlow,
 			crosswalkStatusMessageFlow,
-		) { m, linked, syncing, status ->
+		) { m, linked, crossGroups, syncing, status ->
 			EnhanceCrosswalkLiveState(
 				masterCount = m,
 				linkedMangaCount = linked,
+				crossSourceGroups = crossGroups,
 				isSyncing = syncing,
 				statusMessage = status,
 			)
 		},
 		combine(dormantCountsFlow, hiatusMonitor.recentReturns) { d, ret -> d to ret },
-	) { coverPair, cwState, hiatusPair ->
+		cacheQuotaStateFlow,
+		lastCrashReportFlow,
+	) { coverPair, cwState, hiatusPair, cachePair, crashReport ->
 		EnhanceVaultAndCrosswalkState(
 			coverStats = coverPair.first,
 			isOptimizingCovers = coverPair.second,
 			masterCount = cwState.masterCount,
 			linkedMangaCount = cwState.linkedMangaCount,
+			crossSourceGroups = cwState.crossSourceGroups,
 			isSyncingCrosswalk = cwState.isSyncing,
 			crosswalkStatusMessage = cwState.statusMessage,
 			dormantCount = hiatusPair.first.first,
 			pausedCount = hiatusPair.first.second,
 			hiatusReturns = hiatusPair.second,
+			cacheUsage = cachePair.first,
+			isTrimmingCaches = cachePair.second,
+			lastCrashReport = crashReport,
 		)
 	}
 
@@ -450,10 +490,13 @@ class EnhanceHubViewModel @Inject constructor(
 			coverShelfCount = vaultCw.coverStats.shelfThumbCount,
 			coverHeroBytes = vaultCw.coverStats.heroCacheBytes,
 			isOptimizingCovers = vaultCw.isOptimizingCovers,
+			cacheUsage = vaultCw.cacheUsage,
+			isTrimmingCaches = vaultCw.isTrimmingCaches,
 			isLocalModelLoadedInRam = extra.localLlmState.isLoadedInRam,
 			isAutoUnloadLlmOnReaderLaunch = settings.isAutoUnloadLlmOnReaderLaunch,
 			crosswalkMasterCount = vaultCw.masterCount,
 			crosswalkLinkedMangaCount = vaultCw.linkedMangaCount,
+			crosswalkCrossSourceGroups = vaultCw.crossSourceGroups,
 			isSyncingCrosswalk = vaultCw.isSyncingCrosswalk,
 			crosswalkLastSyncMs = settings.crosswalkLastSyncMs,
 			crosswalkStatusMessage = vaultCw.crosswalkStatusMessage,
@@ -523,6 +566,7 @@ class EnhanceHubViewModel @Inject constructor(
 			nanoDownloadedMb = extra.nanoState.downloadedMb,
 			isStatsEnabled = settings.isStatsEnabled,
 			isScanningHealth = stats.isScanning || dupSnap.isScanningTier1,
+			lastCrashReport = vaultCw.lastCrashReport,
 		)
 	}.stateIn(
 		scope = viewModelScope,
@@ -550,6 +594,8 @@ class EnhanceHubViewModel @Inject constructor(
 				dormantCountsFlow.value = hiatusSummary.dormantCount to hiatusSummary.pausedCount
 			}
 			coverVaultManager.refreshStats()
+			cacheQuotaStateFlow.value = CacheQuotaTrimmer.inspectUsage(appContext) to false
+			lastCrashReportFlow.value = NemuriCrashLogger.readLastCrashReport(appContext)
 			refreshActiveAiEngineLabel()
 			statsResultFlow.value = EnhanceStatsResult(
 				isScanning = false,
@@ -568,6 +614,18 @@ class EnhanceHubViewModel @Inject constructor(
 		activeAiEngineLabelFlow.value = label
 	}
 
+	fun onCrashLogCopied() {
+		toastManager.show("Crash diagnostic copied to clipboard")
+	}
+
+	fun clearLastCrashReport() {
+		viewModelScope.launch(Dispatchers.IO) {
+			NemuriCrashLogger.clearLastCrashReport(appContext)
+			lastCrashReportFlow.value = null
+			toastManager.show("Crash diagnostic cleared")
+		}
+	}
+
 	// Overview Storage & Memory
 	fun optimizeAndDedupeCovers() {
 		if (isOptimizingCoversFlow.value) return
@@ -581,16 +639,36 @@ class EnhanceHubViewModel @Inject constructor(
 		}
 	}
 
+	fun trimCachesNow() {
+		if (cacheQuotaStateFlow.value.second) return
+		viewModelScope.launch(Dispatchers.IO) {
+			cacheQuotaStateFlow.update { it.first to true }
+			val res = CacheQuotaTrimmer.trimNow(appContext, force = true)
+			coverVaultManager.refreshStats()
+			cacheQuotaStateFlow.value = res.usageAfter to false
+			val freedMb = res.freedBytes / (1024f * 1024f)
+			val label = if (freedMb >= 1f) {
+				"${freedMb.toInt()} MB freed"
+			} else if (res.freedBytes > 0L) {
+				String.format(Locale.US, "%.1f MB freed", freedMb)
+			} else {
+				"Caches within quota (30m active files protected)"
+			}
+			toastManager.show("Cache trim complete • $label")
+		}
+	}
+
 	fun setAutoUnloadLlmOnReaderLaunch(enabled: Boolean) {
 		settings.isAutoUnloadLlmOnReaderLaunch = enabled
 	}
 
 	// Library Care: Crosswalk, Duplicates & Hiatus
-	fun matchAndLinkCrosswalkTitles() {
+	fun matchAndLinkCrosswalkTitles(silent: Boolean = false) {
 		if (isSyncingCrosswalkFlow.value) return
+		hasAutoMatchedCrosswalk = true
 		viewModelScope.launch(Dispatchers.IO) {
 			isSyncingCrosswalkFlow.value = true
-			crosswalkStatusMessageFlow.value = "Matching library titles & local tracker links…"
+			crosswalkStatusMessageFlow.value = if (silent) "" else "Matching library titles & local tracker links…"
 			val res = runCatchingCancellable {
 				crosswalkResolver.matchLibraryTitlesInMemory()
 			}
@@ -598,18 +676,23 @@ class EnhanceHubViewModel @Inject constructor(
 			res.onSuccess { summary ->
 				settings.crosswalkLastSyncMs = System.currentTimeMillis()
 				duplicateCache.ensureScanned(forceRefresh = true)
-				val msg = "Indexed ${summary.totalIndexedSeries} canonical series • Linked ${summary.linkedLibraryManga} library manga"
-				crosswalkStatusMessageFlow.value = msg
-				toastManager.show(msg)
+				crosswalkStatusMessageFlow.value = ""
+				if (!silent) {
+					toastManager.show(
+						"Linked ${summary.linkedLibraryManga} of ${summary.totalLibraryCount} library titles (${summary.crossSourceGroups} cross-source groups)",
+					)
+				}
 			}.onFailure { err ->
 				val msg = err.localizedMessage ?: "Crosswalk matching failed"
-				crosswalkStatusMessageFlow.value = msg
-				toastManager.show(msg)
+				crosswalkStatusMessageFlow.value = if (silent) "" else msg
+				if (!silent) {
+					toastManager.show(msg)
+				}
 			}
 		}
 	}
 
-	fun syncAndNormalizeCrosswalk() = matchAndLinkCrosswalkTitles()
+	fun syncAndNormalizeCrosswalk() = matchAndLinkCrosswalkTitles(silent = false)
 
 	fun setHiatusMonitorEnabled(enabled: Boolean) {
 		settings.isHiatusMonitorEnabled = enabled
@@ -672,7 +755,7 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	fun setReaderShaderStrength(strength: Float) {
-		settings.readerShaderStrength = strength.coerceIn(0.3f, 1.0f)
+		settings.readerShaderStrength = strength.coerceIn(0f, 1f)
 	}
 
 	fun setReaderDescreenEnabled(enabled: Boolean) {

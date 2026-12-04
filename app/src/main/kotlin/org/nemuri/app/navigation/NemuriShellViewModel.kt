@@ -27,6 +27,8 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreManager
 import org.koitharu.kotatsu.sync.SyncFeature
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
+import org.nemuri.app.core.cache.ChapterPageManifestCache
+import org.nemuri.app.core.cache.MangaSeedCache
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 import javax.inject.Provider
@@ -216,6 +218,10 @@ class NemuriShellViewModel @Inject constructor(
 	fun toggleIncognito() {
 		val next = !settings.isIncognitoModeEnabled
 		settings.isIncognitoModeEnabled = next
+		if (!next) {
+			ChapterPageManifestCache.clear()
+			MangaSeedCache.clear()
+		}
 		toastManager.show(if (next) "Incognito mode enabled" else "Incognito mode disabled")
 	}
 

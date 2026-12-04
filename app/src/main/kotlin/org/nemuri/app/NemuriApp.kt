@@ -32,6 +32,7 @@ import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.reader.domain.PageUpscaleEngine
 import org.koitharu.kotatsu.settings.sources.catalog.EXTENSION_APK_PREFIX
 import org.koitharu.kotatsu.settings.work.WorkScheduleManager
+import org.nemuri.app.core.diagnostics.NemuriCrashLogger
 import org.nemuri.app.crash.GlobalExceptionHandler
 import org.nemuri.app.security.AppLockManager
 import javax.inject.Inject
@@ -101,6 +102,11 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 			return
 		}
 		GlobalExceptionHandler.install(this)
+		NemuriCrashLogger.install(
+			context = this,
+			versionName = BuildConfig.VERSION_NAME,
+			buildType = BuildConfig.BUILD_TYPE,
+		)
 		EngineRuntimeConfig.init(
 			applicationId = BuildConfig.APPLICATION_ID,
 			versionCode = BuildConfig.VERSION_CODE,

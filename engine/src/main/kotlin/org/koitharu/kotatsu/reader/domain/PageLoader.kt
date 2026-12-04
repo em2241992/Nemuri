@@ -249,6 +249,23 @@ class PageLoader @Inject constructor(
 		}
 	}
 
+	suspend fun retryPage(page: MangaPage, bypassCache: Boolean = true): Uri {
+		val pageId = page.id
+		synchronized(tasks) {
+			tasks[pageId]?.cancel()
+			tasks.remove(pageId)
+		}
+		if (bypassCache) {
+			runCatchingCancellable {
+				val url = getPageUrl(page)
+				if (url.isNotBlank()) {
+					cache.remove(url)
+				}
+			}
+		}
+		return loadPage(page, force = true)
+	}
+
 	suspend fun loadPage(page: MangaPage, force: Boolean): Uri {
 		// Counts as shown while it loads, so the preloader never cancels it
 		setPageShown(page.id, true)

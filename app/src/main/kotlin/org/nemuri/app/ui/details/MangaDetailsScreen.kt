@@ -76,7 +76,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -819,6 +821,7 @@ fun MangaDetailsScreen(
 										}
 									},
 									onLongClick = {
+										NemuriHaptics.heavyClick(context)
 										if (isSelectionMode) {
 											viewModel.toggleChapterSelection(row.chapter.id)
 										} else {
@@ -1023,31 +1026,68 @@ fun MangaDetailsScreen(
 		}
 	}
 
-	// Chapter Context Menu Dialog
+	// Centered Chapter Context Menu Dialog
 	val menuChapter = chapterMenuTarget
 	if (menuChapter != null) {
-		NemuriModalSheet(
-			title = menuChapter.title,
-			subtitle = menuChapter.subtitle.ifBlank { null },
+		val chapterNumLabel = menuChapter.chapter.number.takeIf { it >= 0f }?.let { num ->
+			if (num % 1f == 0f) num.toInt().toString() else num.toString()
+		} ?: menuChapter.title
+		val previousAndCurrentCount = remember(menuChapter.chapter.id, uiState.chapters) {
+			viewModel.countChapterAndPrevious(menuChapter.chapter)
+		}
+		val isSingleMarkedRead = menuChapter.isRead || menuChapter.isCurrent
+		NemuriCenteredDialog(
+			title = "Chapter $chapterNumLabel Actions",
+			subtitle = menuChapter.title.takeUnless { it == "Chapter $chapterNumLabel" } ?: menuChapter.subtitle.ifBlank { null },
 			onDismiss = { chapterMenuTarget = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.End,
+				) {
+					TextButton(onClick = { chapterMenuTarget = null }) {
+						Text("Close", color = NemuriTheme.colors.textMuted)
+					}
+				}
+			},
 		) {
 			Column(
-				modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+				modifier = Modifier.fillMaxWidth(),
 				verticalArrangement = Arrangement.spacedBy(8.dp),
 			) {
 				SheetActionRow(
-					icon = Icons.Default.CheckBox,
-					label = "Mark read up to here",
+					icon = Icons.Default.DoneAll,
+					label = "✓ Mark This & All Previous as Read ($previousAndCurrentCount)",
 					onClick = {
-						viewModel.markChapterAsCurrent(menuChapter.chapter)
+						NemuriHaptics.click(context)
+						viewModel.markChapterAndPrevious(menuChapter.chapter, markAsRead = true)
+						chapterMenuTarget = null
+					},
+				)
+				SheetActionRow(
+					icon = Icons.Default.RadioButtonUnchecked,
+					label = "○ Mark This & All Previous as Unread ($previousAndCurrentCount)",
+					onClick = {
+						NemuriHaptics.click(context)
+						viewModel.markChapterAndPrevious(menuChapter.chapter, markAsRead = false)
+						chapterMenuTarget = null
+					},
+				)
+				SheetActionRow(
+					icon = if (isSingleMarkedRead) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+					label = if (isSingleMarkedRead) "○ Mark Single Chapter Unread" else "✓ Mark Single Chapter Read",
+					onClick = {
+						NemuriHaptics.click(context)
+						viewModel.toggleChapterRead(menuChapter)
 						chapterMenuTarget = null
 					},
 				)
 				if (!uiState.isLocalOnly && !menuChapter.isDownloaded) {
 					SheetActionRow(
 						icon = Icons.Default.Download,
-						label = "Download chapter",
+						label = "⬇ Download Chapter",
 						onClick = {
+							NemuriHaptics.click(context)
 							viewModel.downloadChapters(listOf(menuChapter.chapter.id))
 							chapterMenuTarget = null
 						},
@@ -1056,7 +1096,7 @@ fun MangaDetailsScreen(
 				if (menuChapter.isDownloaded) {
 					SheetActionRow(
 						icon = Icons.Default.DeleteOutline,
-						label = "Delete downloaded chapter",
+						label = "Delete Downloaded Chapter",
 						tint = NemuriTheme.colors.danger,
 						onClick = {
 							viewModel.deleteDownloadedChapters(setOf(menuChapter.chapter.id))
@@ -1066,7 +1106,7 @@ fun MangaDetailsScreen(
 				}
 				SheetActionRow(
 					icon = Icons.Default.SelectAll,
-					label = "Select multiple chapters",
+					label = "Select Multiple Chapters",
 					onClick = {
 						viewModel.toggleChapterSelection(menuChapter.chapter.id)
 						chapterMenuTarget = null
@@ -1277,6 +1317,39 @@ fun MangaDetailsScreen(
 							fontWeight = FontWeight.Medium,
 							color = NemuriTheme.colors.textPrimary,
 						)
+					}
+				}
+				if (uiState.hasCustomCoverOverride) {
+					Surface(
+						color = NemuriTheme.colors.surfaceElevated,
+						shape = rowShape,
+						modifier = Modifier
+							.fillMaxWidth()
+							.clip(rowShape)
+							.clickable {
+								NemuriHaptics.click(context)
+								showTitleActionsDialog = false
+								viewModel.resetCustomCoverOverride()
+							},
+					) {
+						Row(
+							modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(12.dp),
+						) {
+							Icon(
+								imageVector = Icons.Default.Restore,
+								contentDescription = null,
+								tint = NemuriTheme.colors.amber,
+								modifier = Modifier.size(18.dp),
+							)
+							Text(
+								text = "Reset Custom Cover to Default",
+								style = MaterialTheme.typography.bodyMedium,
+								fontWeight = FontWeight.Medium,
+								color = NemuriTheme.colors.textPrimary,
+							)
+						}
 					}
 				}
 			}

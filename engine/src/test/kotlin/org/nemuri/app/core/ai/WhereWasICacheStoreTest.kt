@@ -75,4 +75,17 @@ class WhereWasICacheStoreTest {
 		assertNull(reloaded.peek(mangaId = 1L, lastReadChapterId = 10L, isDetailed = false))
 		assertNotNull(reloaded.peek(mangaId = 505L, lastReadChapterId = 5050L, isDetailed = false))
 	}
+
+	@Test
+	fun incognitoTransientPut_doesNotPersistToDisk() {
+		val cacheFile = tempFolder.newFile("where_was_i_incognito.json")
+		val store = WhereWasICacheStore(cacheFile)
+		val entity = makeEntity(mangaId = 99L, chapterId = 300L, isDetailed = false)
+
+		store.put(entity, isDetailed = false, persistToDisk = false)
+
+		assertNotNull(store.peek(mangaId = 99L, lastReadChapterId = 300L, isDetailed = false))
+		val reloaded = WhereWasICacheStore(cacheFile)
+		assertNull(reloaded.peek(mangaId = 99L, lastReadChapterId = 300L, isDetailed = false))
+	}
 }

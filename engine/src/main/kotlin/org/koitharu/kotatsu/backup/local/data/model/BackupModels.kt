@@ -19,6 +19,8 @@ import org.koitharu.kotatsu.stats.data.StatsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaPrefsEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
+import org.nemuri.app.core.crosswalk.BridgeSourceMangaEntity
+import org.nemuri.app.core.crosswalk.MasterCrosswalkEntity
 
 @Serializable
 class BackupIndex(
@@ -581,3 +583,104 @@ sealed class BackupPrimitive {
 		is StringSetValue -> value
 	}
 }
+
+@Serializable
+data class NemuriCustomCoverBackup(
+	@SerialName("manga_id") val mangaId: Long,
+	@SerialName("cover_url") val coverUrl: String,
+)
+
+@Serializable
+data class NemuriCrosswalkMasterBackup(
+	@SerialName("master_work_id") val masterWorkId: Long,
+	@SerialName("anilist_id") val anilistId: Long? = null,
+	@SerialName("mal_id") val malId: Long? = null,
+	@SerialName("manga_updates_id") val mangaUpdatesId: String? = null,
+	@SerialName("kitsu_id") val kitsuId: Long? = null,
+	@SerialName("mangadex_uuid") val mangadexUuid: String? = null,
+	@SerialName("title_canonical") val titleCanonical: String,
+	@SerialName("title_slug") val titleSlug: String,
+	@SerialName("title_english") val titleEnglish: String? = null,
+	@SerialName("title_romaji") val titleRomaji: String? = null,
+	@SerialName("title_native") val titleNative: String? = null,
+	@SerialName("normalized_aliases_fts") val normalizedAliasesFts: String = "",
+	@SerialName("updated_at") val updatedAt: Long = 0L,
+) {
+
+	constructor(entity: MasterCrosswalkEntity) : this(
+		masterWorkId = entity.masterWorkId,
+		anilistId = entity.anilistId,
+		malId = entity.malId,
+		mangaUpdatesId = entity.mangaUpdatesId,
+		kitsuId = entity.kitsuId,
+		mangadexUuid = entity.mangadexUuid,
+		titleCanonical = entity.titleCanonical,
+		titleSlug = entity.titleSlug,
+		titleEnglish = entity.titleEnglish,
+		titleRomaji = entity.titleRomaji,
+		titleNative = entity.titleNative,
+		normalizedAliasesFts = entity.normalizedAliasesFts,
+		updatedAt = entity.updatedAt,
+	)
+
+	fun toEntity(targetMasterWorkId: Long = 0L) = MasterCrosswalkEntity(
+		masterWorkId = targetMasterWorkId,
+		anilistId = anilistId,
+		malId = malId,
+		mangaUpdatesId = mangaUpdatesId,
+		kitsuId = kitsuId,
+		mangadexUuid = mangadexUuid,
+		titleCanonical = titleCanonical,
+		titleSlug = titleSlug,
+		titleEnglish = titleEnglish,
+		titleRomaji = titleRomaji,
+		titleNative = titleNative,
+		normalizedAliasesFts = normalizedAliasesFts,
+		updatedAt = updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+	)
+}
+
+@Serializable
+data class NemuriCrosswalkBridgeBackup(
+	@SerialName("master_work_id") val masterWorkId: Long,
+	@SerialName("manga_id") val mangaId: Long,
+	@SerialName("source_name") val sourceName: String,
+	@SerialName("source_url") val sourceUrl: String,
+	@SerialName("title") val title: String,
+	@SerialName("is_primary") val isPrimary: Boolean = true,
+	@SerialName("is_orphaned") val isOrphaned: Boolean = false,
+	@SerialName("linked_at") val linkedAt: Long = 0L,
+) {
+
+	constructor(entity: BridgeSourceMangaEntity) : this(
+		masterWorkId = entity.masterWorkId,
+		mangaId = entity.mangaId,
+		sourceName = entity.sourceName,
+		sourceUrl = entity.sourceUrl,
+		title = entity.title,
+		isPrimary = entity.isPrimary,
+		isOrphaned = entity.isOrphaned,
+		linkedAt = entity.linkedAt,
+	)
+
+	fun toEntity(resolvedMasterWorkId: Long) = BridgeSourceMangaEntity(
+		masterWorkId = resolvedMasterWorkId,
+		mangaId = mangaId,
+		sourceName = sourceName,
+		sourceUrl = sourceUrl,
+		title = title,
+		isPrimary = isPrimary,
+		isOrphaned = isOrphaned,
+		linkedAt = linkedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+	)
+}
+
+@Serializable
+data class NemuriBackupState(
+	@SerialName("format_version") val formatVersion: Int = 1,
+	@SerialName("created_at") val createdAt: Long = System.currentTimeMillis(),
+	@SerialName("settings") val settings: Map<String, BackupPrimitive> = emptyMap(),
+	@SerialName("custom_covers") val customCovers: List<NemuriCustomCoverBackup> = emptyList(),
+	@SerialName("crosswalk_masters") val crosswalkMasters: List<NemuriCrosswalkMasterBackup> = emptyList(),
+	@SerialName("crosswalk_bridges") val crosswalkBridges: List<NemuriCrosswalkBridgeBackup> = emptyList(),
+)

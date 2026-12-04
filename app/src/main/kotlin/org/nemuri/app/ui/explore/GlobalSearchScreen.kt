@@ -55,6 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,7 +78,10 @@ import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.nemuri.app.browser.CloudFlareActivity
 import org.nemuri.app.browser.NemuriBrowserActivity
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.MangaTransferCache
+import org.nemuri.app.ui.components.BatchCategoryPickerDialog
+import org.nemuri.app.ui.components.BatchLibrarySelectionBar
 import org.nemuri.app.ui.components.MangaCompactGridCard
 import org.nemuri.app.ui.components.MangaCoverImage
 import org.nemuri.app.ui.components.NemuriEmptyState
@@ -93,11 +98,16 @@ fun GlobalSearchScreen(
 	onOpenSourceBrowse: (sourceName: String, query: String) -> Unit,
 	viewModel: GlobalSearchViewModel = viewModel(key = "global_search:$initialQuery"),
 ) {
+	val context = LocalContext.current
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
 	LaunchedEffect(initialQuery) {
 		viewModel.bind(initialQuery)
 	}
+
+	var showErrors by remember { mutableStateOf(false) }
+	val selectedManga = remember(uiState.activeQuery) { mutableStateMapOf<Long, Manga>() }
+	var showBatchCategoryPicker by remember { mutableStateOf(false) }
 
 	var retryTargetSource by remember { mutableStateOf<MangaSource?>(null) }
 	val cfLauncher = rememberLauncherForActivityResult(CloudFlareActivity.Contract()) { success ->
@@ -114,8 +124,6 @@ fun GlobalSearchScreen(
 			viewModel.retrySource(source)
 		}
 	}
-
-	var showErrors by remember { mutableStateOf(false) }
 
 	Column(
 		modifier = Modifier
@@ -283,6 +291,19 @@ fun GlobalSearchScreen(
 			)
 		} else {
 			HorizontalDivider(color = NemuriTheme.colors.border, modifier = Modifier.padding(top = 4.dp))
+		}
+
+		if (selectedManga.isNotEmpty()) {
+			BatchLibrarySelectionBar(
+				selectedCount = selectedManga.size,
+				onSelectAll = {
+					uiState.sections.forEach { sec ->
+						sec.items.forEach { m -> selectedManga[m.id] = m }
+					}
+				},
+				onClear = { selectedManga.clear() },
+				onAddSelectedToLibrary = { showBatchCategoryPicker = true },
+			)
 		}
 
 		if (uiState.activeQuery.isBlank()) {
@@ -569,12 +590,23 @@ fun GlobalSearchScreen(
 							horizontalArrangement = Arrangement.spacedBy(10.dp),
 						) {
 							items(section.items, key = { "${section.sourceName}:${it.id}" }) { manga ->
+								val isSelected = selectedManga.containsKey(manga.id)
 								MangaCompactGridCard(
 									manga = manga,
+									isSelected = isSelected,
 									inLibraryBadge = manga.id in uiState.favouriteIds,
 									onClick = {
-										MangaTransferCache.put(manga)
-										onOpenDetails(manga)
+										if (selectedManga.isNotEmpty()) {
+											NemuriHaptics.click(context)
+											if (isSelected) selectedManga.remove(manga.id) else selectedManga[manga.id] = manga
+										} else {
+											MangaTransferCache.put(manga)
+											onOpenDetails(manga)
+										}
+									},
+									onLongClick = {
+										NemuriHaptics.heavyClick(context)
+										if (isSelected) selectedManga.remove(manga.id) else selectedManga[manga.id] = manga
 									},
 									modifier = Modifier.width(116.dp),
 								)
@@ -682,6 +714,20 @@ fun GlobalSearchScreen(
 				}
 			}
 		}
+	}
+
+	if (showBatchCategoryPicker && selectedManga.isNotEmpty()) {
+		BatchCategoryPickerDialog(
+			selectedCount = selectedManga.size,
+			categories = uiState.categories,
+			defaultCategoryId = uiState.defaultCategoryId,
+			onConfirm = { chosenIds ->
+				viewModel.batchAddToLibrary(selectedManga.values.toList(), chosenIds)
+				selectedManga.clear()
+				showBatchCategoryPicker = false
+			},
+			onDismiss = { showBatchCategoryPicker = false },
+		)
 	}
 }
 

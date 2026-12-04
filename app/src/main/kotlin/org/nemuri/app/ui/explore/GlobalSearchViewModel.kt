@@ -27,6 +27,7 @@ import org.koitharu.kotatsu.ai.domain.LibraryResonanceHit
 import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
+import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
@@ -81,6 +82,8 @@ data class GlobalSearchUiState(
 	val sections: List<GlobalSearchSourceSection> = emptyList(),
 	val sourceErrors: List<GlobalSearchSourceError> = emptyList(),
 	val favouriteIds: Set<Long> = emptySet(),
+	val categories: List<FavouriteCategory> = emptyList(),
+	val defaultCategoryId: Long = 0L,
 	val isSearching: Boolean = false,
 	val completedCount: Int = 0,
 	val totalCount: Int = 0,
@@ -115,6 +118,39 @@ class GlobalSearchViewModel @Inject constructor(
 				.collect { ids ->
 					_uiState.update { it.copy(favouriteIds = ids) }
 				}
+		}
+		viewModelScope.launch {
+			favouritesRepository.observeCategoriesForLibrary()
+				.flowOn(Dispatchers.IO)
+				.catch { }
+				.collect { cats ->
+					_uiState.update {
+						it.copy(
+							categories = cats,
+							defaultCategoryId = favouritesRepository.defaultCategoryId,
+						)
+					}
+				}
+		}
+	}
+
+	fun batchAddToLibrary(mangas: Collection<Manga>, categoryIds: Set<Long>) {
+		val list = mangas.toList()
+		if (list.isEmpty()) return
+		viewModelScope.launch(Dispatchers.IO) {
+			val addedCount = runCatchingCancellable {
+				favouritesRepository.batchAddToCategories(list, categoryIds)
+			}.getOrDefault(0)
+			viewModelScope.launch(Dispatchers.IO) {
+				runCatchingCancellable { crosswalkResolver.matchLibraryTitlesInMemory() }
+			}
+			toastManager.show(
+				if (addedCount > 0) {
+					"Added $addedCount series to Library"
+				} else {
+					"Selected series are already in Library"
+				},
+			)
 		}
 	}
 

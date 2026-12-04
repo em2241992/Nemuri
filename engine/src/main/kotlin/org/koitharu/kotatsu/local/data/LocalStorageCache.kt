@@ -92,6 +92,15 @@ class LocalStorageCache(
 		}
 	}
 
+	suspend fun remove(url: String) = withContext(Dispatchers.IO) {
+		runCatching {
+			val cache = lruCache.get()
+			runInterruptible {
+				cache.get(url)?.delete()
+			}
+		}
+	}
+
 	suspend fun clear() {
 		val cache = lruCache.get()
 		runInterruptible(Dispatchers.IO) {

@@ -114,6 +114,8 @@ import org.koitharu.kotatsu.reader.ui.pager.ReaderPage
 import org.koitharu.kotatsu.stats.domain.StatsCollector
 import org.nemuri.app.browser.WebViewChallengeAction
 import org.nemuri.app.browser.toWebViewChallengeAction
+import org.nemuri.app.core.cache.ChapterPageManifestCache
+import org.nemuri.app.core.cache.MangaSeedCache
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.NemuriToastManager
 import org.nemuri.app.ui.settings.NeuralModelUiItem
@@ -257,6 +259,7 @@ data class ReaderUiState(
 	val pendingCloudFlare: CloudFlareProtectedException? = null,
 	val pendingInteractive: InteractiveActionRequiredException? = null,
 	val pendingChallengeUrl: String? = null,
+	val pageRetrySignal: Int = 0,
 )
 
 @HiltViewModel
@@ -390,6 +393,8 @@ class ReaderViewModel @Inject constructor(
 	private var preSmartSwapReaderMode: ReaderMode? = null
 	@Volatile
 	private var detectedHorizontalSliceInChapter = false
+	@Volatile
+	private var pendingWebViewPageRetry = false
 	private val autoWebtoonSwitchTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
 
 	init {
@@ -1345,9 +1350,24 @@ class ReaderViewModel @Inject constructor(
 
 	fun releaseUpscalerOnClose() {
 		neuralPreloadJob?.cancel()
+		if (effectiveIncognito) {
+			ChapterPageManifestCache.clear()
+			MangaSeedCache.clear()
+		}
 		CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
 			pageUpscaleEngine.onReaderClosed()
 		}
+	}
+
+	fun disableGlobalIncognito() {
+		settings.isIncognitoModeEnabled = false
+		effectiveIncognito = extraIncognito
+		if (!effectiveIncognito) {
+			ChapterPageManifestCache.clear()
+			MangaSeedCache.clear()
+		}
+		_uiState.update { it.copy(isIncognito = effectiveIncognito) }
+		toastManager.show("Incognito mode disabled")
 	}
 
 	override fun onCleared() {
@@ -1355,6 +1375,10 @@ class ReaderViewModel @Inject constructor(
 		neuralPreloadJob?.cancel()
 		spotOcrJob?.cancel()
 		fullPageOcrJob?.cancel()
+		if (effectiveIncognito) {
+			ChapterPageManifestCache.clear()
+			MangaSeedCache.clear()
+		}
 		activeDetails?.id?.let { statsCollector.onPauseOrClose(it) }
 		val shouldFlushProgress = isProgressDirty
 		val shouldUnloadLlm = LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey) == LocalLlmRamResidency.UNLOAD_IN_READER
@@ -1530,10 +1554,13 @@ class ReaderViewModel @Inject constructor(
 			.take(36)
 			.ifBlank { "Nemuri" }
 		val pageNum = page.index + 1
+		val chapterSlug = activeChapter?.number?.takeIf { it >= 0f }?.let { n ->
+			if (n % 1f == 0f) n.toInt().toString() else n.toString().replace('.', '_')
+		} ?: page.chapterId.toString()
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatchingCancellable {
 				val (bytes, ext, mimeType) = readExportablePageBytes(page)
-				val fileName = "${safeTitle}_P${pageNum}_${System.currentTimeMillis()}.$ext"
+				val fileName = "Nemuri_${safeTitle}_Ch${chapterSlug}_P${pageNum}.${ext}"
 				if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 					val values = ContentValues().apply {
 						put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
@@ -1636,7 +1663,7 @@ class ReaderViewModel @Inject constructor(
 				MangaTransferCache.put(updatedManga)
 				_uiState.update { it.copy(manga = updatedManga) }
 			}.onSuccess {
-				toastManager.show("Set page ${page.index + 1} as manga cover")
+				toastManager.show("Set Page ${page.index + 1} as custom cover")
 			}.onFailure { err ->
 				toastManager.show(err.localizedMessage ?: "Failed to update cover")
 			}
@@ -1644,7 +1671,12 @@ class ReaderViewModel @Inject constructor(
 	}
 
 	private suspend fun readExportablePageBytes(page: ReaderPage): Triple<ByteArray, String, String> {
-		val (rawUri, _) = resolveLogicalPageUri(page, force = false)
+		val preferredPair = if (_uiState.value.isNeuralUpscaleEnabled && settings.isNeuralUpscaleEnabled) {
+			loadPageImage(page, force = false).getOrNull()
+		} else {
+			null
+		}
+		val (rawUri, _) = preferredPair ?: resolveLogicalPageUri(page, force = false)
 		val effectiveUri = if (rawUri.isPdfUri()) {
 			pageLoader.loadPageImage(page.toMangaPage())
 		} else {
@@ -1973,11 +2005,25 @@ class ReaderViewModel @Inject constructor(
 			}
 		}
 
+	fun markPendingWebViewRetry() {
+		pendingWebViewPageRetry = true
+	}
+
+	fun triggerFailedPageRetryOnResume() {
+		if (!pendingWebViewPageRetry) return
+		pendingWebViewPageRetry = false
+		_uiState.update { it.copy(pageRetrySignal = it.pageRetrySignal + 1) }
+	}
+
 	private suspend fun resolveLogicalPageUri(
 		page: ReaderPage,
 		force: Boolean,
 	): Pair<Uri, Rect?> {
-		val uri = pageLoader.loadPage(page.toMangaPage(), force)
+		val uri = if (force) {
+			pageLoader.retryPage(page.toMangaPage(), bypassCache = true)
+		} else {
+			pageLoader.loadPage(page.toMangaPage(), force = false)
+		}
 		val bounds = pageLoader.getImageBounds(uri)
 		if (bounds != null && !bounds.isEmpty) {
 			val size = Size(bounds.width(), bounds.height())
