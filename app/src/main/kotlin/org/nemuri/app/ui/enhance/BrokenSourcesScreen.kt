@@ -4,8 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,21 +20,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,14 +58,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.koitharu.kotatsu.alternatives.domain.MigrationOptions
 import org.koitharu.kotatsu.core.model.chaptersCount
 import org.koitharu.kotatsu.core.model.getTitle
+import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.ui.components.MangaCoverImage
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriEmptyState
+import org.nemuri.app.ui.components.NemuriSegmentedTabBar
+import org.nemuri.app.ui.components.NemuriSegmentedTabItem
 import org.nemuri.app.ui.components.rememberSyncedTextField
 import org.nemuri.app.ui.settings.SettingsScaffold
 import org.nemuri.app.ui.theme.NemuriTheme
@@ -73,10 +85,12 @@ fun BrokenSourcesScreen(
 	viewModel: BrokenSourcesViewModel = viewModel(),
 ) {
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+	val context = LocalContext.current
 
 	val handleStepBack: () -> Unit = {
 		when {
 			uiState.showBatchConfirmDialog -> viewModel.dismissBatchConfirmDialog()
+			uiState.candidatePickerSeedId != null -> viewModel.dismissCandidatePicker()
 			uiState.step == BrokenWizardStep.MANUAL_PICK -> viewModel.closeManualPicker()
 			uiState.step == BrokenWizardStep.REVIEW -> viewModel.goToTargets()
 			uiState.step == BrokenWizardStep.TARGETS -> viewModel.goToSources()
@@ -85,14 +99,16 @@ fun BrokenSourcesScreen(
 	}
 
 	BackHandler(
-		enabled = uiState.showBatchConfirmDialog || uiState.step != BrokenWizardStep.SOURCES,
+		enabled = uiState.showBatchConfirmDialog ||
+			uiState.candidatePickerSeedId != null ||
+			uiState.step != BrokenWizardStep.SOURCES,
 		onBack = handleStepBack,
 	)
 
 	val stepTitle = when (uiState.step) {
-		BrokenWizardStep.SOURCES -> "1. Select Sources to Swap"
-		BrokenWizardStep.TARGETS -> "2. Prioritize Target Sources"
-		BrokenWizardStep.REVIEW -> "3. Review & Confirm"
+		BrokenWizardStep.SOURCES -> "1. Select Sources or Categories"
+		BrokenWizardStep.TARGETS -> "2. Target Priority & Strategy"
+		BrokenWizardStep.REVIEW -> "3. Review & Confirm Swap"
 		BrokenWizardStep.MANUAL_PICK -> "Manual Match: ${uiState.manualPickSeed?.title ?: "Select"}"
 	}
 
@@ -104,81 +120,258 @@ fun BrokenSourcesScreen(
 		when (uiState.step) {
 			BrokenWizardStep.SOURCES -> {
 				Column(modifier = Modifier.fillMaxSize()) {
+					val scopeTabs = ReSourceScopeMode.entries
+					NemuriSegmentedTabBar(
+						items = listOf(
+							NemuriSegmentedTabItem(
+								label = "By Source (${uiState.selectedSourceNames.size})",
+								icon = Icons.Default.Build,
+							),
+							NemuriSegmentedTabItem(
+								label = "By Category (${uiState.selectedCategoryIds.size})",
+								icon = Icons.Default.Bookmarks,
+							),
+						),
+						selectedIndex = scopeTabs.indexOf(uiState.scopeMode).coerceAtLeast(0),
+						onSelect = { idx ->
+							NemuriHaptics.click(context)
+							viewModel.setScopeMode(scopeTabs[idx])
+						},
+						modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+					)
+
 					LazyColumn(
 						modifier = Modifier.weight(1f),
-						contentPadding = PaddingValues(16.dp),
+						contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
 						verticalArrangement = Arrangement.spacedBy(8.dp),
 					) {
-						item {
-							Text(
-								text = "Broken or uninstalled sources are pre-selected. You can also check working sources to migrate off them.",
-								style = MaterialTheme.typography.bodySmall,
-								color = NemuriTheme.colors.textMuted,
-							)
-						}
-						if (uiState.librarySources.isEmpty()) {
-							item {
-								NemuriEmptyState(
-									icon = Icons.Default.Build,
-									title = "No external sources in library",
-									subtitle = "Add titles from installed sources to monitor source health.",
+						if (uiState.scopeMode == ReSourceScopeMode.BY_SOURCE) {
+							item(key = "source_hint") {
+								Text(
+									text = "Broken/uninstalled sources are pre-selected. Tap the expand arrow on any source to exclude individual titles.",
+									style = MaterialTheme.typography.bodySmall,
+									color = NemuriTheme.colors.textMuted,
 								)
 							}
-						} else {
-							items(uiState.librarySources, key = { it.sourceName }) { item ->
-								val selected = item.sourceName in uiState.selectedSourceNames
-								Surface(
-									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
-									shape = RoundedCornerShape(14.dp),
-									modifier = Modifier
-										.fillMaxWidth()
-										.border(
+							if (uiState.librarySources.isEmpty()) {
+								item(key = "empty_sources") {
+									NemuriEmptyState(
+										icon = Icons.Default.Build,
+										title = "No external sources in library",
+										subtitle = "Add titles from installed sources to monitor source health.",
+									)
+								}
+							} else {
+								items(uiState.librarySources, key = { it.sourceName }) { item ->
+									val selected = item.sourceName in uiState.selectedSourceNames
+									val expanded = uiState.expandedSourceName == item.sourceName
+									val loadedTitles = uiState.titlesBySource[item.sourceName]
+									val includedCount = loadedTitles?.count { it.id !in uiState.excludedMangaIds } ?: item.mangaCount
+									val cardShape = NemuriTheme.shapes.cardShape
+									Surface(
+										color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
+										shape = cardShape,
+										border = BorderStroke(
 											1.dp,
 											if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-											RoundedCornerShape(14.dp),
-										)
-										.clip(RoundedCornerShape(14.dp))
-										.clickable { viewModel.toggleSourceSelection(item.sourceName) },
-								) {
-									Row(
-										modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-										verticalAlignment = Alignment.CenterVertically,
+										),
+										modifier = Modifier.fillMaxWidth(),
 									) {
-										Checkbox(
-											checked = selected,
-											onCheckedChange = { viewModel.toggleSourceSelection(item.sourceName) },
-											colors = CheckboxDefaults.colors(
-												checkedColor = NemuriTheme.colors.cyan,
-												checkmarkColor = NemuriTheme.colors.onCyan,
-											),
-										)
-										Spacer(Modifier.width(6.dp))
-										Column(modifier = Modifier.weight(1f)) {
-											Text(
-												text = item.displayTitle,
-												style = MaterialTheme.typography.titleSmall,
-												color = NemuriTheme.colors.textPrimary,
-											)
-											Text(
-												text = "${item.mangaCount} title(s)",
-												style = MaterialTheme.typography.bodySmall,
-												color = NemuriTheme.colors.textMuted,
-											)
+										Column {
+											Row(
+												modifier = Modifier
+													.fillMaxWidth()
+													.clip(cardShape)
+													.clickable {
+														NemuriHaptics.click(context)
+														viewModel.toggleSourceSelection(item.sourceName)
+													}
+													.padding(horizontal = 10.dp, vertical = 8.dp),
+												verticalAlignment = Alignment.CenterVertically,
+											) {
+												Checkbox(
+													checked = selected,
+													onCheckedChange = {
+														NemuriHaptics.click(context)
+														viewModel.toggleSourceSelection(item.sourceName)
+													},
+													colors = CheckboxDefaults.colors(
+														checkedColor = NemuriTheme.colors.cyan,
+														checkmarkColor = NemuriTheme.colors.onCyan,
+													),
+												)
+												Column(modifier = Modifier.weight(1f)) {
+													Text(
+														text = item.displayTitle,
+														style = MaterialTheme.typography.titleSmall,
+														color = NemuriTheme.colors.textPrimary,
+													)
+													Text(
+														text = if (loadedTitles != null && includedCount != item.mangaCount) {
+															"$includedCount of ${item.mangaCount} title(s) selected"
+														} else {
+															"${item.mangaCount} title(s)"
+														},
+														style = MaterialTheme.typography.bodySmall,
+														color = NemuriTheme.colors.textMuted,
+													)
+												}
+												Surface(
+													color = if (item.isUnavailable) {
+														NemuriTheme.colors.danger.copy(alpha = 0.16f)
+													} else {
+														NemuriTheme.colors.healthy.copy(alpha = 0.16f)
+													},
+													shape = NemuriTheme.pillShape(),
+												) {
+													Text(
+														text = if (item.isUnavailable) "Unavailable" else "Installed",
+														style = MaterialTheme.typography.labelSmall,
+														color = if (item.isUnavailable) NemuriTheme.colors.danger else NemuriTheme.colors.healthy,
+														modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+													)
+												}
+												IconButton(
+													onClick = {
+														NemuriHaptics.click(context)
+														viewModel.toggleExpandSource(item.sourceName)
+													},
+												) {
+													Icon(
+														imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+														contentDescription = "Inspect titles",
+														tint = NemuriTheme.colors.textSecondary,
+													)
+												}
+											}
+											if (expanded) {
+												if (loadedTitles == null) {
+													Row(
+														modifier = Modifier
+															.fillMaxWidth()
+															.padding(horizontal = 16.dp, vertical = 10.dp),
+														horizontalArrangement = Arrangement.spacedBy(8.dp),
+														verticalAlignment = Alignment.CenterVertically,
+													) {
+														CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+														Text("Loading titles…", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textMuted)
+													}
+												} else {
+													Column(
+														modifier = Modifier.padding(start = 18.dp, end = 12.dp, bottom = 10.dp),
+														verticalArrangement = Arrangement.spacedBy(2.dp),
+													) {
+														loadedTitles.forEach { titleManga ->
+															val titleIncluded = titleManga.id !in uiState.excludedMangaIds
+															Row(
+																modifier = Modifier
+																	.fillMaxWidth()
+																	.clip(NemuriTheme.shape(8.dp))
+																	.clickable { viewModel.toggleMangaIncluded(titleManga.id) }
+																	.padding(vertical = 2.dp),
+																verticalAlignment = Alignment.CenterVertically,
+															) {
+																Checkbox(
+																	checked = titleIncluded,
+																	onCheckedChange = { viewModel.toggleMangaIncluded(titleManga.id) },
+																	colors = CheckboxDefaults.colors(
+																		checkedColor = NemuriTheme.colors.cyan,
+																		checkmarkColor = NemuriTheme.colors.onCyan,
+																	),
+																)
+																Text(
+																	text = titleManga.title,
+																	style = MaterialTheme.typography.bodySmall,
+																	color = if (titleIncluded) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textMuted,
+																	maxLines = 1,
+																	overflow = TextOverflow.Ellipsis,
+																	modifier = Modifier.weight(1f),
+																)
+															}
+														}
+													}
+												}
+											}
 										}
+									}
+								}
+							}
+						} else {
+							item(key = "cat_hint") {
+								Text(
+									text = "Pick one or more library shelves to batch-swap onto healthier sources, and optionally uncheck individual titles below.",
+									style = MaterialTheme.typography.bodySmall,
+									color = NemuriTheme.colors.textMuted,
+								)
+							}
+							item(key = "cat_chips") {
+								FlowRow(
+									horizontalArrangement = Arrangement.spacedBy(8.dp),
+									verticalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									uiState.categories.forEach { cat ->
+										val selected = cat.id in uiState.selectedCategoryIds
 										Surface(
-											color = if (item.isUnavailable) {
-												NemuriTheme.colors.danger.copy(alpha = 0.16f)
-											} else {
-												NemuriTheme.colors.healthy.copy(alpha = 0.16f)
+											onClick = {
+												NemuriHaptics.click(context)
+												viewModel.toggleCategorySelection(cat.id)
 											},
-											shape = RoundedCornerShape(999.dp),
+											shape = NemuriTheme.pillShape(),
+											color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+											border = BorderStroke(
+												1.dp,
+												if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+											),
 										) {
 											Text(
-												text = if (item.isUnavailable) "Unavailable" else "Installed",
-												style = MaterialTheme.typography.labelSmall,
-												color = if (item.isUnavailable) NemuriTheme.colors.danger else NemuriTheme.colors.healthy,
-												modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+												text = cat.title,
+												style = MaterialTheme.typography.labelMedium,
+												color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+												modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
 											)
+										}
+									}
+								}
+							}
+							if (uiState.categoryManga.isNotEmpty()) {
+								items(uiState.categoryManga, key = { it.id }) { m ->
+									val included = m.id !in uiState.excludedMangaIds
+									val rowShape = NemuriTheme.shape(12.dp)
+									Surface(
+										color = if (included) NemuriTheme.colors.card else NemuriTheme.colors.surfaceElevated,
+										shape = rowShape,
+										border = BorderStroke(1.dp, NemuriTheme.colors.border),
+										modifier = Modifier
+											.fillMaxWidth()
+											.clip(rowShape)
+											.clickable { viewModel.toggleMangaIncluded(m.id) },
+									) {
+										Row(
+											modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+											verticalAlignment = Alignment.CenterVertically,
+										) {
+											Checkbox(
+												checked = included,
+												onCheckedChange = { viewModel.toggleMangaIncluded(m.id) },
+												colors = CheckboxDefaults.colors(
+													checkedColor = NemuriTheme.colors.cyan,
+													checkmarkColor = NemuriTheme.colors.onCyan,
+												),
+											)
+											Column(modifier = Modifier.weight(1f)) {
+												Text(
+													text = m.title,
+													style = MaterialTheme.typography.bodyMedium,
+													color = NemuriTheme.colors.textPrimary,
+													maxLines = 1,
+													overflow = TextOverflow.Ellipsis,
+												)
+												Text(
+													text = m.source.getTitle(context),
+													style = MaterialTheme.typography.labelSmall,
+													color = NemuriTheme.colors.textMuted,
+												)
+											}
 										}
 									}
 								}
@@ -188,54 +381,139 @@ fun BrokenSourcesScreen(
 
 					Surface(color = NemuriTheme.colors.surface, tonalElevation = 4.dp) {
 						Button(
-							onClick = viewModel::goToTargets,
-							enabled = uiState.selectedSourceNames.isNotEmpty(),
+							onClick = {
+								NemuriHaptics.click(context)
+								viewModel.goToTargets()
+							},
+							enabled = uiState.selectedTitleCount > 0,
 							colors = ButtonDefaults.buttonColors(
 								containerColor = NemuriTheme.colors.cyan,
 								contentColor = NemuriTheme.colors.onCyan,
 							),
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier
 								.fillMaxWidth()
 								.padding(16.dp),
 						) {
-							Text("Next: Pick Target Sources (${uiState.selectedSourceNames.size})")
+							Text("Next: Pick Target Sources (${uiState.selectedTitleCount} title(s))")
 						}
 					}
 				}
 			}
 
 			BrokenWizardStep.TARGETS -> {
+				val filteredTargets = remember(uiState.orderedTargets, uiState.targetFilterQuery) {
+					val q = uiState.targetFilterQuery.trim()
+					uiState.orderedTargets.withIndex().filter { (_, t) ->
+						q.isEmpty() || t.title.contains(q, ignoreCase = true)
+					}
+				}
 				Column(modifier = Modifier.fillMaxSize()) {
 					LazyColumn(
 						modifier = Modifier.weight(1f),
 						contentPadding = PaddingValues(16.dp),
 						verticalArrangement = Arrangement.spacedBy(8.dp),
 					) {
-						item {
-							Text(
-								text = "Smart Replace checks selected sources in priority order and verifies chapters actually load before proposing a replacement.",
-								style = MaterialTheme.typography.bodySmall,
-								color = NemuriTheme.colors.textMuted,
-							)
+						item(key = "target_controls") {
+							Surface(
+								color = NemuriTheme.colors.card,
+								shape = NemuriTheme.shapes.cardShape,
+								border = BorderStroke(1.dp, NemuriTheme.colors.border),
+								modifier = Modifier.fillMaxWidth(),
+							) {
+								Column(
+									modifier = Modifier.padding(12.dp),
+									verticalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									val filterField = rememberSyncedTextField(uiState.targetFilterQuery, viewModel::setTargetFilterQuery)
+									OutlinedTextField(
+										value = filterField.fieldValue,
+										onValueChange = filterField::onValueChange,
+										placeholder = { Text("Filter target sources…") },
+										singleLine = true,
+										modifier = Modifier.fillMaxWidth(),
+									)
+									Row(
+										modifier = Modifier.fillMaxWidth(),
+										horizontalArrangement = Arrangement.SpaceBetween,
+										verticalAlignment = Alignment.CenterVertically,
+									) {
+										Text(
+											text = "${uiState.selectedTargetNames.size} of ${uiState.orderedTargets.size} selected",
+											style = MaterialTheme.typography.labelSmall,
+											color = NemuriTheme.colors.cyan,
+										)
+										Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+											TextButton(onClick = viewModel::selectPinnedTargets) {
+												Text("Pinned", color = NemuriTheme.colors.cyan)
+											}
+											TextButton(onClick = { viewModel.selectAllTargets(filteredTargets.map { it.value.name }) }) {
+												Text("All", color = NemuriTheme.colors.cyan)
+											}
+											TextButton(onClick = viewModel::clearTargets) {
+												Text("None", color = NemuriTheme.colors.textMuted)
+											}
+										}
+									}
+									Row(
+										modifier = Modifier.fillMaxWidth(),
+										horizontalArrangement = Arrangement.SpaceBetween,
+										verticalAlignment = Alignment.CenterVertically,
+									) {
+										Column(modifier = Modifier.weight(1f)) {
+											Text("Prefer Most Chapters", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
+											Text(
+												text = if (uiState.preferMostChapters) "Pick match with highest chapter count" else "Strict priority list order (#1, #2…)",
+												style = MaterialTheme.typography.labelSmall,
+												color = NemuriTheme.colors.textMuted,
+											)
+										}
+										Switch(
+											checked = uiState.preferMostChapters,
+											onCheckedChange = viewModel::setPreferMostChapters,
+										)
+									}
+									Row(
+										modifier = Modifier.fillMaxWidth(),
+										horizontalArrangement = Arrangement.SpaceBetween,
+										verticalAlignment = Alignment.CenterVertically,
+									) {
+										Column(modifier = Modifier.weight(1f)) {
+											Text("Verify Chapters Serve Pages", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
+											Text(
+												text = if (uiState.verifyPagesOnScan) "Tests first chapter image URL (slower, safer)" else "Skip page-load test (much faster scan)",
+												style = MaterialTheme.typography.labelSmall,
+												color = NemuriTheme.colors.textMuted,
+											)
+										}
+										Switch(
+											checked = uiState.verifyPagesOnScan,
+											onCheckedChange = viewModel::setVerifyPagesOnScan,
+										)
+									}
+								}
+							}
 						}
-						itemsIndexed(uiState.orderedTargets, key = { _, item -> item.name }) { idx, target ->
+
+						items(filteredTargets, key = { it.value.name }) { indexed ->
+							val idx = indexed.index
+							val target = indexed.value
 							val selected = target.name in uiState.selectedTargetNames
+							val cardShape = NemuriTheme.shapes.cardShape
 							Surface(
 								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
-								shape = RoundedCornerShape(14.dp),
+								shape = cardShape,
+								border = BorderStroke(
+									1.dp,
+									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+								),
 								modifier = Modifier
 									.fillMaxWidth()
-									.border(
-										1.dp,
-										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-										RoundedCornerShape(14.dp),
-									)
-									.clip(RoundedCornerShape(14.dp))
+									.clip(cardShape)
 									.clickable { viewModel.toggleTarget(target.name) },
 							) {
 								Row(
-									modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+									modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
 									verticalAlignment = Alignment.CenterVertically,
 								) {
 									Checkbox(
@@ -246,6 +524,18 @@ fun BrokenSourcesScreen(
 											checkmarkColor = NemuriTheme.colors.onCyan,
 										),
 									)
+									Surface(
+										shape = NemuriTheme.pillShape(),
+										color = MaterialTheme.colorScheme.secondaryContainer,
+									) {
+										Text(
+											text = "#${idx + 1}",
+											style = MaterialTheme.typography.labelSmall,
+											color = MaterialTheme.colorScheme.onSecondaryContainer,
+											modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+										)
+									}
+									Spacer(Modifier.width(8.dp))
 									Text(
 										text = target.title,
 										style = MaterialTheme.typography.titleSmall,
@@ -254,6 +544,12 @@ fun BrokenSourcesScreen(
 										maxLines = 1,
 										overflow = TextOverflow.Ellipsis,
 									)
+									IconButton(
+										onClick = { viewModel.moveTargetToTop(target.name) },
+										enabled = idx > 0,
+									) {
+										Icon(Icons.Default.PushPin, contentDescription = "Move to top", tint = NemuriTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
+									}
 									IconButton(
 										onClick = { viewModel.moveTarget(idx, -1) },
 										enabled = idx > 0,
@@ -273,18 +569,21 @@ fun BrokenSourcesScreen(
 
 					Surface(color = NemuriTheme.colors.surface, tonalElevation = 4.dp) {
 						Button(
-							onClick = viewModel::startSmartReplaceScan,
+							onClick = {
+								NemuriHaptics.click(context)
+								viewModel.startSmartReplaceScan()
+							},
 							enabled = uiState.selectedTargetNames.isNotEmpty(),
 							colors = ButtonDefaults.buttonColors(
 								containerColor = NemuriTheme.colors.cyan,
 								contentColor = NemuriTheme.colors.onCyan,
 							),
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier
 								.fillMaxWidth()
 								.padding(16.dp),
 						) {
-							Text("Scan & Propose Replacements")
+							Text("Scan ${uiState.selectedTitleCount} Title(s) Across ${uiState.selectedTargetNames.size} Source(s)")
 						}
 					}
 				}
@@ -294,8 +593,23 @@ fun BrokenSourcesScreen(
 				val readySelectedCount = uiState.proposals.count {
 					it.isSelected && !it.isApplied && it.workingReplacement != null
 				}
+				val readyCount = uiState.proposals.count { !it.isApplied && it.workingReplacement != null }
+				val downgradeCount = uiState.proposals.count { !it.isApplied && it.isDowngrade }
+				val noMatchCount = uiState.proposals.count { !it.isApplied && it.workingReplacement == null }
+				val appliedCount = uiState.proposals.count { it.isApplied }
+
+				val filteredProposals = remember(uiState.proposals, uiState.reviewFilter) {
+					when (uiState.reviewFilter) {
+						ReSourceReviewFilter.ALL -> uiState.proposals
+						ReSourceReviewFilter.READY -> uiState.proposals.filter { !it.isApplied && it.workingReplacement != null }
+						ReSourceReviewFilter.DOWNGRADE -> uiState.proposals.filter { !it.isApplied && it.isDowngrade }
+						ReSourceReviewFilter.NO_MATCH -> uiState.proposals.filter { !it.isApplied && it.workingReplacement == null }
+						ReSourceReviewFilter.APPLIED -> uiState.proposals.filter { it.isApplied }
+					}
+				}
+
 				Column(modifier = Modifier.fillMaxSize()) {
-					if (uiState.isScanning) {
+					if (uiState.isScanning || uiState.isApplying) {
 						Surface(
 							color = NemuriTheme.colors.tealContainer,
 							modifier = Modifier.fillMaxWidth(),
@@ -310,15 +624,27 @@ fun BrokenSourcesScreen(
 									verticalAlignment = Alignment.CenterVertically,
 								) {
 									Text(
-										text = "Testing healthy replacements (${uiState.scanDone}/${uiState.scanTotal})…",
+										text = if (uiState.isApplying) {
+											"Migrating (${uiState.applyDone}/${uiState.applyTotal})…"
+										} else {
+											"Scanning replacements (${uiState.scanDone}/${uiState.scanTotal})…"
+										},
 										style = MaterialTheme.typography.labelLarge,
 										color = NemuriTheme.colors.cyan,
 									)
-									TextButton(onClick = viewModel::cancelScan) {
-										Text("Stop", color = NemuriTheme.colors.amber)
+									if (uiState.isScanning) {
+										TextButton(onClick = viewModel::cancelScan) {
+											Text("Stop", color = NemuriTheme.colors.amber)
+										}
 									}
 								}
-								val frac = if (uiState.scanTotal > 0) uiState.scanDone.toFloat() / uiState.scanTotal else 0f
+								val frac = if (uiState.isApplying && uiState.applyTotal > 0) {
+									uiState.applyDone.toFloat() / uiState.applyTotal
+								} else if (uiState.scanTotal > 0) {
+									uiState.scanDone.toFloat() / uiState.scanTotal
+								} else {
+									0f
+								}
 								LinearProgressIndicator(
 									progress = { frac },
 									color = NemuriTheme.colors.cyan,
@@ -329,24 +655,79 @@ fun BrokenSourcesScreen(
 						}
 					}
 
+					Row(
+						modifier = Modifier
+							.fillMaxWidth()
+							.horizontalScroll(rememberScrollState())
+							.padding(horizontal = 16.dp, vertical = 8.dp),
+						horizontalArrangement = Arrangement.spacedBy(6.dp),
+					) {
+						ReSourceReviewFilter.entries.forEach { filter ->
+							val count = when (filter) {
+								ReSourceReviewFilter.ALL -> uiState.proposals.size
+								ReSourceReviewFilter.READY -> readyCount
+								ReSourceReviewFilter.DOWNGRADE -> downgradeCount
+								ReSourceReviewFilter.NO_MATCH -> noMatchCount
+								ReSourceReviewFilter.APPLIED -> appliedCount
+							}
+							val active = uiState.reviewFilter == filter
+							Surface(
+								onClick = { viewModel.setReviewFilter(filter) },
+								shape = NemuriTheme.pillShape(),
+								color = if (active) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+								border = BorderStroke(1.dp, if (active) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
+							) {
+								Text(
+									text = "${filter.label} ($count)",
+									style = MaterialTheme.typography.labelSmall,
+									color = if (active) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+									modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+								)
+							}
+						}
+					}
+
+					if (readyCount > 0) {
+						Row(
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(horizontal = 16.dp),
+							horizontalArrangement = Arrangement.spacedBy(8.dp),
+						) {
+							TextButton(onClick = viewModel::selectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
+								Text("Select All Ready", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
+							}
+							if (downgradeCount > 0) {
+								TextButton(onClick = viewModel::deselectDowngrades, contentPadding = PaddingValues(horizontal = 8.dp)) {
+									Text("Skip Downgrades", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.amber)
+								}
+							}
+							if (readySelectedCount > 0) {
+								TextButton(onClick = viewModel::deselectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
+									Text("Clear", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.textMuted)
+								}
+							}
+						}
+					}
+
 					LazyColumn(
 						modifier = Modifier.weight(1f),
 						contentPadding = PaddingValues(16.dp),
 						verticalArrangement = Arrangement.spacedBy(10.dp),
 					) {
-						items(uiState.proposals, key = { it.seed.id }) { proposal ->
+						items(filteredProposals, key = { it.seed.id }) { proposal ->
 							SmartReplaceProposalCard(
 								proposal = proposal,
 								enabled = !uiState.isApplying,
 								onToggleSelected = { viewModel.toggleProposalSelected(proposal.seed.id) },
-								onSelectCandidate = { cand -> viewModel.selectCandidateForProposal(proposal.seed.id, cand) },
+								onOpenCandidatePicker = { viewModel.openCandidatePicker(proposal.seed.id) },
 								onConfirmOne = { viewModel.confirmSingleProposal(proposal) },
 								onManualMigrate = { viewModel.openManualPicker(proposal.seed) },
 							)
 						}
 					}
 
-					val anyApplied = uiState.proposals.any { it.isApplied }
+					val anyApplied = appliedCount > 0
 					if (readySelectedCount > 0 || anyApplied) {
 						Surface(color = NemuriTheme.colors.surface, tonalElevation = 4.dp) {
 							Row(
@@ -368,7 +749,10 @@ fun BrokenSourcesScreen(
 								}
 								if (readySelectedCount > 0) {
 									Button(
-										onClick = viewModel::openBatchConfirmDialog,
+										onClick = {
+											NemuriHaptics.click(context)
+											viewModel.openBatchConfirmDialog()
+										},
 										enabled = !uiState.isApplying,
 										colors = ButtonDefaults.buttonColors(
 											containerColor = NemuriTheme.colors.cyan,
@@ -394,7 +778,7 @@ fun BrokenSourcesScreen(
 						contentPadding = PaddingValues(16.dp),
 						verticalArrangement = Arrangement.spacedBy(10.dp),
 					) {
-						item {
+						item(key = "manual_query") {
 							val queryField = rememberSyncedTextField(uiState.manualQuery, viewModel::setManualQuery)
 							OutlinedTextField(
 								value = queryField.fieldValue,
@@ -404,7 +788,7 @@ fun BrokenSourcesScreen(
 								modifier = Modifier.fillMaxWidth(),
 							)
 						}
-						item {
+						item(key = "manual_sources") {
 							Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
 								Row(
 									modifier = Modifier.fillMaxWidth(),
@@ -451,43 +835,83 @@ fun BrokenSourcesScreen(
 								}
 							}
 						}
-						item {
-							Button(
-								onClick = viewModel::searchManualCandidates,
-								enabled = !uiState.manualIsSearching && uiState.manualSelectedSourceNames.isNotEmpty(),
-								colors = ButtonDefaults.buttonColors(
-									containerColor = NemuriTheme.colors.cyan,
-									contentColor = NemuriTheme.colors.onCyan,
-								),
-								shape = NemuriTheme.shape(12.dp),
+						item(key = "manual_actions") {
+							Row(
 								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.spacedBy(8.dp),
 							) {
-								if (uiState.manualIsSearching) {
-									CircularProgressIndicator(
-										color = NemuriTheme.colors.onCyan,
-										strokeWidth = 2.dp,
-										modifier = Modifier.size(18.dp),
-									)
-									Spacer(Modifier.width(8.dp))
-									Text("Searching ${uiState.manualSelectedSourceNames.size} source(s)…")
-								} else {
-									Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-									Spacer(Modifier.width(8.dp))
-									Text("Search Selected Sources")
+								Button(
+									onClick = {
+										NemuriHaptics.click(context)
+										viewModel.searchManualCandidates()
+									},
+									enabled = !uiState.manualIsSearching && !uiState.manualIsRunningAi && uiState.manualSelectedSourceNames.isNotEmpty(),
+									colors = ButtonDefaults.buttonColors(
+										containerColor = NemuriTheme.colors.cyan,
+										contentColor = NemuriTheme.colors.onCyan,
+									),
+									shape = NemuriTheme.shape(12.dp),
+									modifier = Modifier.weight(1f),
+								) {
+									if (uiState.manualIsSearching) {
+										CircularProgressIndicator(
+											color = NemuriTheme.colors.onCyan,
+											strokeWidth = 2.dp,
+											modifier = Modifier.size(18.dp),
+										)
+										Spacer(Modifier.width(8.dp))
+										Text("Searching…")
+									} else {
+										Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+										Spacer(Modifier.width(8.dp))
+										Text("Search Sources")
+									}
+								}
+								if (uiState.isAiEnabled) {
+									OutlinedButton(
+										onClick = {
+											NemuriHaptics.click(context)
+											viewModel.runManualAiFallback()
+										},
+										enabled = !uiState.manualIsSearching && !uiState.manualIsRunningAi && uiState.manualSelectedSourceNames.isNotEmpty(),
+										shape = NemuriTheme.shape(12.dp),
+										border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+									) {
+										if (uiState.manualIsRunningAi) {
+											CircularProgressIndicator(
+												color = MaterialTheme.colorScheme.primary,
+												strokeWidth = 2.dp,
+												modifier = Modifier.size(16.dp),
+											)
+										} else {
+											Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+											Spacer(Modifier.width(4.dp))
+											Text("AI Aliases", color = MaterialTheme.colorScheme.primary)
+										}
+									}
 								}
 							}
 						}
-						if (uiState.manualHasSearched && !uiState.manualIsSearching && uiState.manualCandidates.isEmpty()) {
-							item {
+						if (uiState.manualAiQueries.isNotEmpty()) {
+							item(key = "manual_ai_queries") {
+								Text(
+									text = "AI tried: ${uiState.manualAiQueries.joinToString(" • ")}",
+									style = MaterialTheme.typography.labelSmall,
+									color = MaterialTheme.colorScheme.primary,
+								)
+							}
+						}
+						if (uiState.manualHasSearched && !uiState.manualIsSearching && !uiState.manualIsRunningAi && uiState.manualCandidates.isEmpty()) {
+							item(key = "manual_empty") {
 								NemuriEmptyState(
 									icon = Icons.Default.Search,
 									title = "No matches found",
-									subtitle = "Adjust the search query or select more target sources.",
+									subtitle = "Adjust the search query, select more target sources, or try AI Aliases.",
 								)
 							}
 						} else if (uiState.manualCandidates.isNotEmpty()) {
 							items(uiState.manualCandidates, key = { "${it.manga.source.name}:${it.manga.id}" }) { cand ->
-								val cardShape = NemuriTheme.shape(14.dp)
+								val cardShape = NemuriTheme.shapes.cardShape
 								Surface(
 									color = NemuriTheme.colors.card,
 									shape = cardShape,
@@ -506,7 +930,7 @@ fun BrokenSourcesScreen(
 											manga = cand.manga,
 											coverUrl = cand.manga.coverUrl,
 											modifier = Modifier
-												.size(width = 44.dp, height = 62.dp)
+												.size(width = 46.dp, height = 66.dp)
 												.clip(NemuriTheme.shape(8.dp)),
 										)
 										Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -518,7 +942,11 @@ fun BrokenSourcesScreen(
 												overflow = TextOverflow.Ellipsis,
 											)
 											Text(
-												text = "${cand.sourceTitle} • ${cand.chaptersCount} ch",
+												text = listOfNotNull(
+													cand.sourceTitle,
+													"${cand.chaptersCount} ch",
+													cand.latestChapterLabel,
+												).joinToString(" • "),
 												style = MaterialTheme.typography.bodySmall,
 												color = NemuriTheme.colors.textMuted,
 											)
@@ -543,34 +971,146 @@ fun BrokenSourcesScreen(
 		}
 	}
 
+	uiState.candidatePickerSeedId?.let { pickerSeedId ->
+		val proposal = uiState.proposals.firstOrNull { it.seed.id == pickerSeedId }
+		if (proposal != null) {
+			NemuriCenteredDialog(
+				title = "Choose Replacement",
+				subtitle = proposal.seed.title,
+				onDismiss = viewModel::dismissCandidatePicker,
+			) {
+				LazyColumn(
+					modifier = Modifier.fillMaxWidth(),
+					verticalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					items(proposal.alternateCandidates, key = { "${it.source.name}:${it.id}" }) { cand ->
+						val isCurrent = proposal.workingReplacement?.id == cand.id &&
+							proposal.workingReplacement.source.name == cand.source.name
+						val candCount = cand.chaptersCount()
+						val delta = candCount - proposal.seedChaptersCount
+						val rowShape = NemuriTheme.shape(12.dp)
+						Surface(
+							color = if (isCurrent) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+							shape = rowShape,
+							border = BorderStroke(1.dp, if (isCurrent) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
+							modifier = Modifier
+								.fillMaxWidth()
+								.clip(rowShape)
+								.clickable {
+									NemuriHaptics.click(context)
+									viewModel.selectCandidateForProposal(proposal.seed.id, cand)
+								},
+						) {
+							Row(
+								modifier = Modifier.padding(10.dp),
+								horizontalArrangement = Arrangement.spacedBy(10.dp),
+								verticalAlignment = Alignment.CenterVertically,
+							) {
+								MangaCoverImage(
+									manga = cand,
+									coverUrl = cand.coverUrl,
+									modifier = Modifier
+										.size(width = 40.dp, height = 56.dp)
+										.clip(NemuriTheme.shape(6.dp)),
+								)
+								Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+									Text(
+										text = cand.source.getTitle(context),
+										style = MaterialTheme.typography.titleSmall,
+										color = NemuriTheme.colors.textPrimary,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+									)
+									val latestLbl = formatLatestChapterLabel(cand.chapters)
+									Text(
+										text = listOfNotNull("${candCount} ch", latestLbl).joinToString(" • "),
+										style = MaterialTheme.typography.bodySmall,
+										color = NemuriTheme.colors.textMuted,
+									)
+									if (proposal.seedChaptersCount > 0) {
+										Text(
+											text = when {
+												delta > 0 -> "+$delta ch vs current"
+												delta < 0 -> "$delta ch vs current"
+												else -> "Same count"
+											},
+											style = MaterialTheme.typography.labelSmall,
+											color = if (delta >= 0) NemuriTheme.colors.healthy else NemuriTheme.colors.amber,
+										)
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	if (uiState.showBatchConfirmDialog) {
 		val count = uiState.proposals.count { it.isSelected && !it.isApplied && it.workingReplacement != null }
-		AlertDialog(
-			onDismissRequest = viewModel::dismissBatchConfirmDialog,
-			containerColor = NemuriTheme.colors.sheet,
-			titleContentColor = NemuriTheme.colors.textPrimary,
-			title = { Text("Confirm ReSource Swap") },
-			text = {
-				Text(
-					text = "Swap $count selected title(s) to their proposed healthy sources while preserving favourites, reading history, bookmarks, and trackers?",
-					color = NemuriTheme.colors.textMuted,
-				)
-			},
-			confirmButton = {
-				Button(
-					onClick = viewModel::confirmBatchMigration,
-					colors = ButtonDefaults.buttonColors(
-						containerColor = NemuriTheme.colors.cyan,
-						contentColor = NemuriTheme.colors.onCyan,
-					),
-				) { Text("ReSource ($count)") }
-			},
-			dismissButton = {
-				TextButton(onClick = viewModel::dismissBatchConfirmDialog) {
-					Text("Cancel", color = NemuriTheme.colors.textMuted)
+		var keepOldEntry by remember { mutableStateOf(false) }
+		var migrateHistory by remember { mutableStateOf(true) }
+		var migrateBookmarks by remember { mutableStateOf(true) }
+		var migrateCategories by remember { mutableStateOf(true) }
+		var migrateTrackers by remember { mutableStateOf(true) }
+		var migratePrefs by remember { mutableStateOf(true) }
+
+		NemuriCenteredDialog(
+			title = "Confirm ReSource Swap",
+			subtitle = "$count selected title(s)",
+			onDismiss = viewModel::dismissBatchConfirmDialog,
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(10.dp),
+				) {
+					TextButton(
+						onClick = viewModel::dismissBatchConfirmDialog,
+						modifier = Modifier.weight(0.4f),
+					) {
+						Text("Cancel", color = NemuriTheme.colors.textMuted)
+					}
+					Button(
+						onClick = {
+							NemuriHaptics.heavyClick(context)
+							viewModel.confirmBatchMigration(
+								MigrationOptions(
+									keepOldEntry = keepOldEntry,
+									migrateHistory = migrateHistory,
+									migrateBookmarks = migrateBookmarks,
+									migrateCategories = migrateCategories,
+									migrateTrackers = migrateTrackers,
+									migratePrefsAndCover = migratePrefs,
+								),
+							)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.cyan,
+							contentColor = NemuriTheme.colors.onCyan,
+						),
+						shape = NemuriTheme.shape(12.dp),
+						modifier = Modifier.weight(0.6f),
+					) {
+						Text("ReSource ($count)")
+					}
 				}
 			},
-		)
+		) {
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.verticalScroll(rememberScrollState()),
+				verticalArrangement = Arrangement.spacedBy(6.dp),
+			) {
+				MigrationOptionCheckbox("Keep old entries in library (Copy instead of Move)", keepOldEntry) { keepOldEntry = it }
+				MigrationOptionCheckbox("Migrate reading history & progress", migrateHistory) { migrateHistory = it }
+				MigrationOptionCheckbox("Migrate bookmarks", migrateBookmarks) { migrateBookmarks = it }
+				MigrationOptionCheckbox("Migrate library categories", migrateCategories) { migrateCategories = it }
+				MigrationOptionCheckbox("Migrate AniList / MAL / Kitsu trackers", migrateTrackers) { migrateTrackers = it }
+				MigrationOptionCheckbox("Migrate reader settings & custom covers", migratePrefs) { migratePrefs = it }
+			}
+		}
 	}
 }
 
@@ -579,20 +1119,21 @@ private fun SmartReplaceProposalCard(
 	proposal: SmartReplaceProposal,
 	enabled: Boolean,
 	onToggleSelected: () -> Unit,
-	onSelectCandidate: (org.koitharu.kotatsu.parsers.model.Manga) -> Unit,
+	onOpenCandidatePicker: () -> Unit,
 	onConfirmOne: () -> Unit,
 	onManualMigrate: () -> Unit,
 ) {
-	var showAltMenu by remember { mutableStateOf(false) }
 	val context = LocalContext.current
+	val cardShape = NemuriTheme.shapes.cardShape
 
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(14.dp),
+		shape = cardShape,
 		border = BorderStroke(
 			1.dp,
 			when {
 				proposal.isApplied -> NemuriTheme.colors.healthy.copy(alpha = 0.6f)
+				proposal.isDowngrade && proposal.isSelected -> NemuriTheme.colors.amber.copy(alpha = 0.7f)
 				proposal.isSelected -> NemuriTheme.colors.cyan.copy(alpha = 0.55f)
 				else -> NemuriTheme.colors.border
 			},
@@ -601,7 +1142,7 @@ private fun SmartReplaceProposalCard(
 	) {
 		Column(
 			modifier = Modifier.padding(12.dp),
-			verticalArrangement = Arrangement.spacedBy(8.dp),
+			verticalArrangement = Arrangement.spacedBy(10.dp),
 		) {
 			Row(verticalAlignment = Alignment.CenterVertically) {
 				if (proposal.workingReplacement != null && !proposal.isApplied) {
@@ -615,20 +1156,15 @@ private fun SmartReplaceProposalCard(
 						),
 					)
 				}
-				Column(modifier = Modifier.weight(1f)) {
-					Text(
-						text = proposal.seed.title,
-						style = MaterialTheme.typography.titleSmall,
-						color = NemuriTheme.colors.textPrimary,
-						maxLines = 2,
-						overflow = TextOverflow.Ellipsis,
-					)
-					Text(
-						text = "From: ${proposal.seedSourceTitle} (${proposal.seedChaptersCount} ch)",
-						style = MaterialTheme.typography.bodySmall,
-						color = NemuriTheme.colors.textMuted,
-					)
-				}
+				Text(
+					text = proposal.seed.title,
+					style = MaterialTheme.typography.titleSmall,
+					fontWeight = FontWeight.Bold,
+					color = NemuriTheme.colors.textPrimary,
+					maxLines = 2,
+					overflow = TextOverflow.Ellipsis,
+					modifier = Modifier.weight(1f),
+				)
 				if (proposal.isApplied) {
 					Icon(
 						imageVector = Icons.Default.CheckCircle,
@@ -638,74 +1174,150 @@ private fun SmartReplaceProposalCard(
 				}
 			}
 
-			if (proposal.workingReplacement != null) {
-				Text(
-					text = "Proposed: ${proposal.replacementSourceTitle} (${proposal.replacementChaptersCount} ch)",
-					style = MaterialTheme.typography.bodySmall,
-					color = NemuriTheme.colors.cyan,
+			// Side-by-side From -> To comparison row
+			Row(
+				modifier = Modifier.fillMaxWidth(),
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
+				verticalAlignment = Alignment.CenterVertically,
+			) {
+				// Current side
+				Row(
+					modifier = Modifier.weight(1f),
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					MangaCoverImage(
+						manga = proposal.seed,
+						coverUrl = proposal.seed.coverUrl,
+						modifier = Modifier
+							.size(width = 40.dp, height = 56.dp)
+							.clip(NemuriTheme.shape(6.dp)),
+					)
+					Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+						Text(
+							text = proposal.seedSourceTitle,
+							style = MaterialTheme.typography.labelMedium,
+							color = NemuriTheme.colors.textSecondary,
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
+						)
+						Text(
+							text = listOfNotNull("${proposal.seedChaptersCount} ch", proposal.seedLatestChapterLabel).joinToString(" • "),
+							style = MaterialTheme.typography.labelSmall,
+							color = NemuriTheme.colors.textMuted,
+						)
+					}
+				}
+
+				Icon(
+					imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+					contentDescription = null,
+					tint = NemuriTheme.colors.cyan,
+					modifier = Modifier.size(16.dp),
 				)
-				if (!proposal.isApplied) {
+
+				// Target side
+				val replacement = proposal.workingReplacement
+				if (replacement != null) {
 					Row(
+						modifier = Modifier.weight(1f),
 						horizontalArrangement = Arrangement.spacedBy(8.dp),
 						verticalAlignment = Alignment.CenterVertically,
 					) {
-						if (proposal.alternateCandidates.size > 1) {
-							Box {
-								OutlinedButton(
-									onClick = { showAltMenu = true },
-									border = BorderStroke(1.dp, NemuriTheme.colors.border),
-									shape = NemuriTheme.shape(10.dp),
-								) {
-									Text("Switch (${proposal.alternateCandidates.size})", color = NemuriTheme.colors.textSecondary)
-								}
-								DropdownMenu(expanded = showAltMenu, onDismissRequest = { showAltMenu = false }) {
-									proposal.alternateCandidates.forEach { cand ->
-										DropdownMenuItem(
-											text = { Text("${cand.source.getTitle(context)} (${cand.chaptersCount()} ch)") },
-											onClick = {
-												showAltMenu = false
-												onSelectCandidate(cand)
-											},
-										)
-									}
-								}
+						MangaCoverImage(
+							manga = replacement,
+							coverUrl = replacement.coverUrl,
+							modifier = Modifier
+								.size(width = 40.dp, height = 56.dp)
+								.clip(NemuriTheme.shape(6.dp)),
+						)
+						Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+							Text(
+								text = proposal.replacementSourceTitle.orEmpty(),
+								style = MaterialTheme.typography.labelMedium,
+								fontWeight = FontWeight.SemiBold,
+								color = NemuriTheme.colors.cyan,
+								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
+							)
+							Text(
+								text = listOfNotNull("${proposal.replacementChaptersCount} ch", proposal.replacementLatestChapterLabel).joinToString(" • "),
+								style = MaterialTheme.typography.labelSmall,
+								color = NemuriTheme.colors.textSecondary,
+							)
+							if (proposal.seedChaptersCount > 0) {
+								val delta = proposal.chapterDelta
+								Text(
+									text = when {
+										delta > 0 -> "+$delta ch"
+										delta < 0 -> "$delta ch"
+										else -> "Same"
+									},
+									style = MaterialTheme.typography.labelSmall,
+									color = if (delta >= 0) NemuriTheme.colors.healthy else NemuriTheme.colors.amber,
+								)
 							}
 						}
+					}
+				} else {
+					Text(
+						text = "No automatic match",
+						style = MaterialTheme.typography.labelSmall,
+						color = NemuriTheme.colors.amber,
+						modifier = Modifier.weight(1f),
+					)
+				}
+			}
+
+			if (!proposal.isApplied) {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					if (proposal.alternateCandidates.size > 1) {
 						OutlinedButton(
-							onClick = onManualMigrate,
+							onClick = {
+								NemuriHaptics.click(context)
+								onOpenCandidatePicker()
+							},
 							enabled = enabled,
 							border = BorderStroke(1.dp, NemuriTheme.colors.border),
 							shape = NemuriTheme.shape(10.dp),
+							contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
 						) {
-							Text("Manual", color = NemuriTheme.colors.textSecondary)
+							Text("Switch (${proposal.alternateCandidates.size})", color = NemuriTheme.colors.textSecondary)
 						}
+					}
+					OutlinedButton(
+						onClick = {
+							NemuriHaptics.click(context)
+							onManualMigrate()
+						},
+						enabled = enabled,
+						border = BorderStroke(1.dp, NemuriTheme.colors.border),
+						shape = NemuriTheme.shape(10.dp),
+						contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+					) {
+						Text("Manual", color = NemuriTheme.colors.textSecondary)
+					}
+					Spacer(Modifier.weight(1f))
+					if (proposal.workingReplacement != null) {
 						Button(
-							onClick = onConfirmOne,
+							onClick = {
+								NemuriHaptics.click(context)
+								onConfirmOne()
+							},
 							enabled = enabled,
 							colors = ButtonDefaults.buttonColors(
 								containerColor = NemuriTheme.colors.tealContainer,
 								contentColor = NemuriTheme.colors.cyan,
 							),
 							shape = NemuriTheme.shape(10.dp),
+							contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
 						) {
-							Text("1-Tap Confirm")
+							Text("Swap Now")
 						}
-					}
-				}
-			} else if (!proposal.isApplied) {
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.SpaceBetween,
-					verticalAlignment = Alignment.CenterVertically,
-				) {
-					Text(
-						text = "No automatic working match found.",
-						style = MaterialTheme.typography.bodySmall,
-						color = NemuriTheme.colors.amber,
-						modifier = Modifier.weight(1f),
-					)
-					TextButton(onClick = onManualMigrate) {
-						Text("Pick Manually →", color = NemuriTheme.colors.cyan)
 					}
 				}
 			}

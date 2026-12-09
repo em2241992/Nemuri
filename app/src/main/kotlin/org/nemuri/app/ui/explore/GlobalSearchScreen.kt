@@ -1,5 +1,6 @@
 package org.nemuri.app.ui.explore
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -108,6 +109,10 @@ fun GlobalSearchScreen(
 	var showErrors by remember { mutableStateOf(false) }
 	val selectedManga = remember(uiState.activeQuery) { mutableStateMapOf<Long, Manga>() }
 	var showBatchCategoryPicker by remember { mutableStateOf(false) }
+
+	BackHandler(enabled = selectedManga.isNotEmpty()) {
+		selectedManga.clear()
+	}
 
 	var retryTargetSource by remember { mutableStateOf<MangaSource?>(null) }
 	val cfLauncher = rememberLauncherForActivityResult(CloudFlareActivity.Contract()) { success ->

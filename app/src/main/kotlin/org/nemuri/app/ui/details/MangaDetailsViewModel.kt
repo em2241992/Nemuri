@@ -339,6 +339,7 @@ class MangaDetailsViewModel @Inject constructor(
 	private val sessionPrefetchedRecapKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 	private var translateJob: Job? = null
 	private var aiLabelJob: Job? = null
+	private var relatedJob: Job? = null
 	private var autoSanitizedStaleRecapMangaId: Long = 0L
 	private var autoReverseSyncedMangaId: Long = 0L
 
@@ -530,6 +531,7 @@ class MangaDetailsViewModel @Inject constructor(
 		manifestPreResolveJob?.cancel()
 		preResolvedManifestChapterId = 0L
 		translateJob?.cancel()
+		relatedJob?.cancel()
 		generatingRecapFlow.value = false
 		selectedRecapDepthFlow.value = null
 		depthPreviewRecapFlow.value = null
@@ -574,7 +576,7 @@ class MangaDetailsViewModel @Inject constructor(
 		startObserveCombined(mangaId)
 		loadDetails(mangaId = mangaId, cachedManga = cachedManga, force = false)
 
-		viewModelScope.launch(Dispatchers.IO) {
+		relatedJob = viewModelScope.launch(Dispatchers.IO) {
 			rawDetailsFlow
 				.filter { it?.isLoaded == true }
 				.mapLatest { details ->
@@ -975,8 +977,8 @@ class MangaDetailsViewModel @Inject constructor(
 		settings.aiRecapDepth = depth.key
 		val details = rawDetailsFlow.value
 		val state = uiState.value
-		if (details != null && state.history != null) {
-			if (quarantineLocked && focusQuery.isBlank()) {
+		if (details != null && state.history != null && quarantineLocked && focusQuery.isBlank() && !forceRefresh) {
+			viewModelScope.launch(Dispatchers.IO) {
 				val branchChapters = details.chapters[state.selectedBranch] ?: details.allChapters
 				val orderedAscending = if (branchChapters.size >= 2 && branchChapters.first().number > branchChapters.last().number) {
 					branchChapters.asReversed()
@@ -998,19 +1000,19 @@ class MangaDetailsViewModel @Inject constructor(
 					readCount = readCount,
 					depth = depth,
 				)
-				if (cachedForDepth != null && !forceRefresh) {
+				if (cachedForDepth != null) {
 					depthPreviewRecapFlow.value = cachedForDepth
 					storeCachedRecapFlow.value = cachedForDepth
 					recapCachedInstantFlow.value = true
-					return
+				} else {
+					generateRecap(
+						forceRefresh = false,
+						depthOverride = depth,
+						quarantineLocked = true,
+						focusQuery = "",
+					)
 				}
 			}
-			generateRecap(
-				forceRefresh = forceRefresh,
-				depthOverride = depth,
-				quarantineLocked = quarantineLocked,
-				focusQuery = focusQuery,
-			)
 		} else if (details != null) {
 			generateRecap(
 				forceRefresh = forceRefresh,
@@ -1029,24 +1031,26 @@ class MangaDetailsViewModel @Inject constructor(
 		val details = rawDetailsFlow.value
 		val historyChapterId = state.history?.chapterId
 		if (details != null && historyChapterId != null) {
-			val preferredDepth = selectedRecapDepthFlow.value ?: RecapDepth.fromKey(settings.aiRecapDepth)
-			val mangaId = details.toManga().id
-			val cached = whereWasICacheStore.get(
-				mangaId = mangaId,
-				lastReadChapterId = historyChapterId,
-				isDetailed = preferredDepth == RecapDepth.DETAILED,
-			) ?: whereWasICacheStore.findAnyForChapter(mangaId, historyChapterId)
-			if (cached != null &&
-				!isDeletedLocalEngineLabel(cached.displayEngineLabel(), hasReadyLocalModelFlow.value) &&
-				(cached.isAiGenerated || !aiRouterProvider.get().isAiEnabled())
-			) {
-				storeCachedRecapFlow.value = cached
-				depthPreviewRecapFlow.value = cached
-				recapCachedInstantFlow.value = true
-				return
+			viewModelScope.launch(Dispatchers.IO) {
+				val preferredDepth = selectedRecapDepthFlow.value ?: RecapDepth.fromKey(settings.aiRecapDepth)
+				val mangaId = details.toManga().id
+				val cached = whereWasICacheStore.get(
+					mangaId = mangaId,
+					lastReadChapterId = historyChapterId,
+					isDetailed = preferredDepth == RecapDepth.DETAILED,
+				) ?: whereWasICacheStore.findAnyForChapter(mangaId, historyChapterId)
+				if (cached != null &&
+					!isDeletedLocalEngineLabel(cached.displayEngineLabel(), hasReadyLocalModelFlow.value) &&
+					(cached.isAiGenerated || !aiRouterProvider.get().isAiEnabled())
+				) {
+					storeCachedRecapFlow.value = cached
+					depthPreviewRecapFlow.value = cached
+					recapCachedInstantFlow.value = true
+				} else if (uiState.value.aiRecap == null && !uiState.value.isGeneratingRecap) {
+					generateRecap(forceRefresh = false, depthOverride = uiState.value.recapDepth)
+				}
 			}
-		}
-		if (uiState.value.aiRecap == null && !uiState.value.isGeneratingRecap) {
+		} else if (uiState.value.aiRecap == null && !uiState.value.isGeneratingRecap) {
 			generateRecap(forceRefresh = false, depthOverride = uiState.value.recapDepth)
 		}
 	}

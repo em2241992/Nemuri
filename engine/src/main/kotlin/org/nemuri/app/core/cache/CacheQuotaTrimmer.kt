@@ -103,7 +103,7 @@ object CacheQuotaTrimmer {
 		if (nowMs - lastTrimMs < AUTO_TRIM_INTERVAL_MS) {
 			return@withContext CacheTrimResult(
 				freedBytes = 0L,
-				usageAfter = inspectUsage(appCtx),
+				usageAfter = CacheUsageReport(),
 				skippedDueToActiveReader = false,
 			)
 		}

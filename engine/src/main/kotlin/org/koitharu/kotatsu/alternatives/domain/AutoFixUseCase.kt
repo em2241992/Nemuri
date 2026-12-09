@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.koitharu.kotatsu.core.model.chaptersCount
+import org.koitharu.kotatsu.core.model.isBroken
 import org.koitharu.kotatsu.core.model.isExternalSource
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
@@ -58,21 +59,45 @@ class AutoFixUseCase @Inject constructor(
 		return seed to replacement
 	}
 
-	suspend fun loadSeed(mangaId: Long): Manga = checkNotNull(
-		mangaDataRepository.findMangaById(mangaId, withChapters = true),
-	) { "Manga $mangaId not found" }.getDetailsSafe()
-
-	/** Every match found in [targets], in [targets] order. Sources still searching after 40s are dropped. */
-	suspend fun findCandidates(seed: Manga, targets: List<String>): List<Manga> {
-		val found = ArrayList<Manga>()
-		withTimeoutOrNull(TimeUnit.SECONDS.toMillis(40)) {
-			alternativesUseCase(seed, targets.toSet()).toList(found)
+	suspend fun loadSeed(mangaId: Long): Manga {
+		val local = checkNotNull(
+			mangaDataRepository.findMangaById(mangaId, withChapters = true),
+		) { "Manga $mangaId not found" }
+		return if (!local.source.isBroken && local.chapters.isNullOrEmpty()) {
+			local.getDetailsSafe()
+		} else {
+			local
 		}
-		return found.sortedBy { targets.indexOf(it.source.name) }
 	}
 
-	/** The first candidate whose first chapter actually serves pages. */
-	suspend fun pickWorking(candidates: List<Manga>): Manga? = candidates.firstOrNull { it.isHealthy() }
+	/** Every match found in [targets], in [targets] order or sorted by chapter count. */
+	suspend fun findCandidates(
+		seed: Manga,
+		targets: List<String>,
+		preferMostChapters: Boolean = false,
+		timeoutMs: Long = 15_000L,
+	): List<Manga> {
+		val found = ArrayList<Manga>()
+		withTimeoutOrNull(timeoutMs) {
+			alternativesUseCase(seed, targets.toSet()).toList(found)
+		}
+		return if (preferMostChapters) {
+			found.sortedWith(
+				compareByDescending<Manga> { it.chaptersCount() }
+					.thenBy { targets.indexOf(it.source.name).let { idx -> if (idx < 0) Int.MAX_VALUE else idx } },
+			)
+		} else {
+			found.sortedBy { targets.indexOf(it.source.name) }
+		}
+	}
+
+	/** The first candidate whose first chapter actually serves pages (or first candidate when [verifyPages] is false). */
+	suspend fun pickWorking(candidates: List<Manga>, verifyPages: Boolean = true): Manga? =
+		if (!verifyPages) {
+			candidates.firstOrNull { !it.chapters.isNullOrEmpty() } ?: candidates.firstOrNull()
+		} else {
+			candidates.firstOrNull { it.isHealthy() }
+		}
 
 	private suspend fun Manga.isHealthy(): Boolean = runCatchingCancellable {
 		val repo = mangaRepositoryFactory.create(source)

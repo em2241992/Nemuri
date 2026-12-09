@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -278,7 +280,7 @@ class EnhanceHubViewModel @Inject constructor(
 	private var hasAutoMatchedCrosswalk = false
 
 	init {
-		refreshDiagnostics()
+		refreshDiagnosticsInternal(forceDuplicateRescan = false)
 		refreshNanoStatus(forceRefresh = false)
 		viewModelScope.launch(Dispatchers.IO) {
 			combine(
@@ -401,7 +403,9 @@ class EnhanceHubViewModel @Inject constructor(
 		neuralCombinedFlow,
 		extraRuntimeFlow,
 		vaultAndCrosswalkFlow,
-		settings.observeChanges().onStart { emit(null) },
+		settings.observeChanges()
+			.filter { it == null || it in ENHANCE_HUB_PREF_KEYS }
+			.onStart { emit(null) },
 	) { values ->
 		@Suppress("UNCHECKED_CAST")
 		val libraryCount = values[0] as Int
@@ -568,14 +572,16 @@ class EnhanceHubViewModel @Inject constructor(
 			isScanningHealth = stats.isScanning || dupSnap.isScanningTier1,
 			lastCrashReport = vaultCw.lastCrashReport,
 		)
-	}.stateIn(
+	}.flowOn(Dispatchers.IO).stateIn(
 		scope = viewModelScope,
 		started = SharingStarted.WhileSubscribed(5_000L),
 		initialValue = EnhanceHubUiState(),
 	)
 
-	fun refreshDiagnostics() {
-		duplicateCache.ensureScanned(forceRefresh = true)
+	fun refreshDiagnostics() = refreshDiagnosticsInternal(forceDuplicateRescan = true)
+
+	private fun refreshDiagnosticsInternal(forceDuplicateRescan: Boolean) {
+		duplicateCache.ensureScanned(forceRefresh = forceDuplicateRescan)
 		viewModelScope.launch(Dispatchers.IO) {
 			statsResultFlow.value = statsResultFlow.value.copy(isScanning = true)
 			val stats = runCatchingCancellable {
@@ -1113,5 +1119,59 @@ class EnhanceHubViewModel @Inject constructor(
 		if (bytes <= 0L) return "Custom"
 		val mb = bytes.toFloat() / (1024f * 1024f)
 		return if (mb >= 10f) "${mb.toInt()} MB" else String.format(Locale.US, "%.1f MB", mb)
+	}
+
+	private companion object {
+		val ENHANCE_HUB_PREF_KEYS: Set<String> = setOf(
+			AppSettings.KEY_AI_AUTO_UNLOAD_ON_READER,
+			AppSettings.KEY_CROSSWALK_LAST_SYNC_MS,
+			AppSettings.KEY_HIATUS_MONITOR_ENABLED,
+			AppSettings.KEY_CHECK_DUPLICATES,
+			AppSettings.KEY_MIGRATE_DUPLICATE_PROGRESS,
+			AppSettings.KEY_DUPLICATE_WINNER_STRATEGY,
+			AppSettings.KEY_IGNORED_DUPLICATE_PAIRS,
+			AppSettings.KEY_READER_TOP_INFO_STRIP,
+			AppSettings.KEY_READER_SEAMLESS_STITCH,
+			AppSettings.KEY_READER_WIDE_SPLIT,
+			AppSettings.KEY_READER_WIDE_SPLIT_MANUAL,
+			AppSettings.KEY_READER_SHADER_MODE,
+			AppSettings.KEY_READER_SHADER_STRENGTH,
+			AppSettings.KEY_READER_SHADER_DESCREEN,
+			AppSettings.KEY_READER_SHADER_INK_LEVELS,
+			AppSettings.KEY_READER_AMOLED_NIGHT,
+			AppSettings.KEY_READER_AMBIENT_GLOW,
+			AppSettings.KEY_HAPTIC_STRENGTH,
+			AppSettings.KEY_READER_UPSCALE,
+			AppSettings.KEY_NEURAL_UPSCALE_ENABLED,
+			AppSettings.KEY_NEURAL_UPSCALE_ACCELERATOR,
+			AppSettings.KEY_NEURAL_UPSCALE_PRELOAD,
+			AppSettings.KEY_NPU_LOOKAHEAD_PAGES,
+			AppSettings.KEY_NPU_HIRES_POLICY,
+			AppSettings.KEY_NPU_RAM_RESIDENCY,
+			AppSettings.KEY_NEURAL_UPSCALE_MODEL_ID,
+			AppSettings.KEY_NEURAL_MANGA_MODEL_ID,
+			AppSettings.KEY_NEURAL_WEBTOON_MODEL_ID,
+			AppSettings.KEY_AI_MODE,
+			AppSettings.KEY_AI_LOCAL_MODEL_ID,
+			AppSettings.KEY_AI_LOCAL_ACCELERATOR,
+			AppSettings.KEY_LOCAL_LLM_RAM_RESIDENCY,
+			AppSettings.KEY_AI_RECAP_DEPTH,
+			AppSettings.KEY_WHERE_WAS_I_PREFETCH_MODE,
+			AppSettings.KEY_AI_SHOW_RECAP_CARD,
+			AppSettings.KEY_AI_INCLUDE_NOVEL_EXCERPT,
+			AppSettings.KEY_AI_RESONANCE_ENABLED,
+			AppSettings.KEY_AI_CHARACTER_CODEX_ENABLED,
+			AppSettings.KEY_AI_OCR_LENS_ENABLED,
+			AppSettings.KEY_AI_OCR_SOURCE_SCRIPT,
+			AppSettings.KEY_AI_OCR_TARGET_LANGUAGE,
+			AppSettings.KEY_GEMINI_ZERO_THINKING,
+			AppSettings.KEY_STATS_ENABLED,
+			AppSettings.KEY_CF_BRIGHTNESS,
+			AppSettings.KEY_CF_CONTRAST,
+			AppSettings.KEY_CF_INVERTED,
+			AppSettings.KEY_CF_GRAYSCALE,
+			AppSettings.KEY_CF_BOOK,
+			AppSettings.KEY_CF_WARMTH,
+		)
 	}
 }

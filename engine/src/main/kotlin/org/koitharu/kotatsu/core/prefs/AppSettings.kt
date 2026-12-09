@@ -384,6 +384,16 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		prefs.edit { remove(KEY_IGNORED_DUPLICATE_PAIRS) }
 	}
 
+	var migrationTargetOrder: List<String>
+		get() = prefs.getString(KEY_MIGRATION_TARGET_ORDER, "")
+			.orEmpty()
+			.split(',')
+			.map { it.trim() }
+			.filter { it.isNotEmpty() }
+		set(value) = prefs.edit {
+			putString(KEY_MIGRATION_TARGET_ORDER, value.distinct().joinToString(","))
+		}
+
 	var isGridSpacingIncreased: Boolean
 		get() = prefs.getBoolean(KEY_GRID_SPACING_INCREASED, false)
 		set(value) = prefs.edit { putBoolean(KEY_GRID_SPACING_INCREASED, value) }
@@ -2292,6 +2302,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_LOCAL_LLM_RAM_RESIDENCY = "local_llm_ram_residency"
 		const val KEY_WHERE_WAS_I_PREFETCH_MODE = "where_was_i_prefetch_mode"
 		const val KEY_CROSSWALK_LAST_SYNC_MS = "crosswalk_last_sync_ms"
+		const val KEY_MIGRATION_TARGET_ORDER = "nemuri_migration_target_order"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")
 

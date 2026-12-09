@@ -20,6 +20,7 @@ data class ParsedTitleSignature(
 	val wordTokens: List<String>,
 	val partOrSequelMarker: String?,
 	val editionFlags: Set<EditionFlag>,
+	val wordTokenSet: Set<String> = wordTokens.toHashSet(),
 ) {
 	val hasNonStandardEdition: Boolean
 		get() = editionFlags.any { it != EditionFlag.SPINOFF }
@@ -88,32 +89,74 @@ object TitleSignatureParser {
 	)
 
 	private val STOP_WORDS = setOf("the", "a", "an")
+	private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
+	private val WHITESPACE_REGEX = Regex("""\s+""")
+	private val DIACRITICS_REGEX = Regex("""\p{M}+""")
+	private val TRAILING_NUMBER_SKIP_WORDS = setOf(
+		"level", "lv", "lvl", "no", "number", "room", "district", "ward", "unit",
+		"type", "rank", "tier", "class", "age", "year", "chapter", "vol", "volume",
+	)
+	private val AUTHOR_STOP_WORDS = setOf("unknown", "various", "anonymous", "studio", "team", "and")
+
+	fun extractEditionFlagsFromTags(tags: Collection<String>): Set<EditionFlag> {
+		if (tags.isEmpty()) return emptySet()
+		val flags = mutableSetOf<EditionFlag>()
+		for (tag in tags) {
+			if (isColoredTag(tag)) flags.add(EditionFlag.COLORED)
+			if (isUncensoredTag(tag)) flags.add(EditionFlag.UNCENSORED)
+			if (isOriginVariantTag(tag)) flags.add(EditionFlag.ORIGIN_VARIANT)
+			if (isSpinoffTag(tag)) flags.add(EditionFlag.SPINOFF)
+		}
+		return flags
+	}
 
 	fun parse(
 		rawTitle: String,
 		tags: Collection<String> = emptyList(),
 	): ParsedTitleSignature {
 		val normalizedFull = stripDiacritics(rawTitle).trim()
-		val flags = mutableSetOf<EditionFlag>()
-
-		val combinedSignal = buildString {
-			append(normalizedFull)
-			for (tag in tags) {
-				append(' ')
-				append(stripDiacritics(tag))
+		val tagFlags = extractEditionFlagsFromTags(tags)
+		if (tags.isNotEmpty()) {
+			val combinedTagText = buildString {
+				for (tag in tags) {
+					append(stripDiacritics(tag))
+					append(' ')
+				}
 			}
+			val combined = "$normalizedFull $combinedTagText"
+			val extra = mutableSetOf<EditionFlag>().apply { addAll(tagFlags) }
+			if (COLORED_REGEX.containsMatchIn(combined)) extra.add(EditionFlag.COLORED)
+			if (UNCENSORED_REGEX.containsMatchIn(combined)) extra.add(EditionFlag.UNCENSORED)
+			if (SPINOFF_REGEX.containsMatchIn(combined)) extra.add(EditionFlag.SPINOFF)
+			return parseNormalized(rawTitle, normalizedFull, extra)
 		}
+		return parseNormalized(rawTitle, normalizedFull, tagFlags)
+	}
 
-		if (COLORED_REGEX.containsMatchIn(combinedSignal) || tags.any { isColoredTag(it) }) {
+	fun parse(
+		rawTitle: String,
+		precomputedTagFlags: Set<EditionFlag>,
+	): ParsedTitleSignature {
+		val normalizedFull = stripDiacritics(rawTitle).trim()
+		return parseNormalized(rawTitle, normalizedFull, precomputedTagFlags)
+	}
+
+	private fun parseNormalized(
+		rawTitle: String,
+		normalizedFull: String,
+		baseFlags: Set<EditionFlag>,
+	): ParsedTitleSignature {
+		val flags = if (baseFlags.isEmpty()) mutableSetOf() else baseFlags.toMutableSet()
+		if (COLORED_REGEX.containsMatchIn(normalizedFull)) {
 			flags.add(EditionFlag.COLORED)
 		}
-		if (UNCENSORED_REGEX.containsMatchIn(combinedSignal) || tags.any { isUncensoredTag(it) }) {
+		if (UNCENSORED_REGEX.containsMatchIn(normalizedFull)) {
 			flags.add(EditionFlag.UNCENSORED)
 		}
-		if (ORIGIN_VARIANT_REGEX.containsMatchIn(normalizedFull) || tags.any { isOriginVariantTag(it) }) {
+		if (ORIGIN_VARIANT_REGEX.containsMatchIn(normalizedFull)) {
 			flags.add(EditionFlag.ORIGIN_VARIANT)
 		}
-		if (SPINOFF_REGEX.containsMatchIn(combinedSignal) || tags.any { isSpinoffTag(it) }) {
+		if (SPINOFF_REGEX.containsMatchIn(normalizedFull)) {
 			flags.add(EditionFlag.SPINOFF)
 		}
 
@@ -163,7 +206,7 @@ object TitleSignatureParser {
 				val prefix = working.substring(0, m.range.first).trim()
 				// Avoid treating "Level 2" or "Room 3" as sequel #2
 				val lastWord = prefix.substringAfterLast(' ').lowercase(Locale.ROOT)
-				if (prefix.length >= 4 && lastWord !in setOf("level", "lv", "lvl", "no", "number", "room", "district", "ward", "unit", "type", "rank", "tier", "class", "age", "year", "chapter", "vol", "volume")) {
+				if (prefix.length >= 4 && lastWord !in TRAILING_NUMBER_SKIP_WORDS) {
 					partMarker = m.groupValues[1]
 					working = prefix
 				}
@@ -172,9 +215,9 @@ object TitleSignatureParser {
 
 		val rawTokens = working
 			.lowercase(Locale.ROOT)
-			.replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+			.replace(NON_ALNUM_REGEX, " ")
 			.trim()
-			.split(Regex("""\s+"""))
+			.split(WHITESPACE_REGEX)
 			.filter { it.isNotBlank() }
 
 		val filteredNoise = rawTokens.filterNot { it in NOISE_WORDS }
@@ -205,13 +248,27 @@ object TitleSignatureParser {
 		) {
 			return 0f
 		}
-		val setA = a.wordTokens.toSet()
-		val setB = b.wordTokens.toSet()
+		val setA = a.wordTokenSet
+		val setB = b.wordTokenSet
 		if (setA.isEmpty() || setB.isEmpty()) return 0f
-		val intersection = setA.count { it in setB }
+		val intersection = if (setA.size <= setB.size) {
+			setA.count { it in setB }
+		} else {
+			setB.count { it in setA }
+		}
 		if (intersection == 0) return 0f
 		val union = setA.size + setB.size - intersection
 		return if (union <= 0) 0f else intersection.toFloat() / union.toFloat()
+	}
+
+	fun wordJaccardAtLeast(a: ParsedTitleSignature, b: ParsedTitleSignature, minThreshold: Float): Float {
+		val sizeA = a.wordTokenSet.size
+		val sizeB = b.wordTokenSet.size
+		if (sizeA == 0 || sizeB == 0) return 0f
+		val minSize = if (sizeA <= sizeB) sizeA else sizeB
+		val maxSize = if (sizeA >= sizeB) sizeA else sizeB
+		if (minSize.toFloat() < minThreshold * maxSize.toFloat()) return 0f
+		return wordJaccard(a, b)
 	}
 
 	fun isHardVeto(
@@ -232,21 +289,22 @@ object TitleSignatureParser {
 		return edA != edB
 	}
 
-	fun hasAuthorConflict(authorA: String?, authorB: String?): Boolean {
-		val tokensA = tokenizeAuthor(authorA)
-		val tokensB = tokenizeAuthor(authorB)
+	fun hasAuthorConflict(authorA: String?, authorB: String?): Boolean =
+		hasAuthorConflict(tokenizeAuthor(authorA), tokenizeAuthor(authorB))
+
+	fun hasAuthorConflict(tokensA: Set<String>, tokensB: Set<String>): Boolean {
 		if (tokensA.isEmpty() || tokensB.isEmpty()) return false
 		return tokensA.none { it in tokensB }
 	}
 
-	private fun tokenizeAuthor(author: String?): Set<String> {
+	fun tokenizeAuthor(author: String?): Set<String> {
 		if (author.isNullOrBlank()) return emptySet()
 		return stripDiacritics(author)
 			.lowercase(Locale.ROOT)
-			.replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+			.replace(NON_ALNUM_REGEX, " ")
 			.trim()
-			.split(Regex("""\s+"""))
-			.filter { it.length >= 2 && it !in setOf("unknown", "various", "anonymous", "studio", "team", "and") }
+			.split(WHITESPACE_REGEX)
+			.filter { it.length >= 2 && it !in AUTHOR_STOP_WORDS }
 			.toSet()
 	}
 
@@ -294,6 +352,6 @@ object TitleSignatureParser {
 
 	private fun stripDiacritics(input: String): String {
 		val decomposed = Normalizer.normalize(input, Normalizer.Form.NFKD)
-		return decomposed.replace(Regex("""\p{M}+"""), "")
+		return decomposed.replace(DIACRITICS_REGEX, "")
 	}
 }

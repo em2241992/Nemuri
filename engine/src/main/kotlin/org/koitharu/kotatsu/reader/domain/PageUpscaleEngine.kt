@@ -61,8 +61,14 @@ class PageUpscaleEngine @Inject constructor(
 	private val cacheDir: File
 		get() = File(context.cacheDir, "neural_upscale").apply { mkdirs() }
 
-	private val _cacheBytesFlow = MutableStateFlow(computeCacheSizeBytes())
+	private val _cacheBytesFlow = MutableStateFlow(0L)
 	val cacheBytesFlow: StateFlow<Long> = _cacheBytesFlow.asStateFlow()
+
+	init {
+		engineScope.launch {
+			_cacheBytesFlow.value = computeCacheSizeBytes()
+		}
+	}
 
 	private val inFlight = ConcurrentHashMap<String, InFlightTask>()
 	private val activeAuxiliaryJobs = ConcurrentHashMap.newKeySet<Job>()

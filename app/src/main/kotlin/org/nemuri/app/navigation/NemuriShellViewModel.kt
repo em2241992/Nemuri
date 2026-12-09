@@ -82,6 +82,7 @@ class NemuriShellViewModel @Inject constructor(
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
+	val navController = NemuriNavController()
 	private val schemaVersionFlow = MutableStateFlow(0)
 	private val onboardingGuardResolved = MutableStateFlow(settings.hasOnboardingDecisionRecorded)
 
@@ -153,7 +154,7 @@ class NemuriShellViewModel @Inject constructor(
 	private val contentStatsFlow = combine(
 		trackingRepository.observeUnreadUpdatesCount(),
 		extensionStoreManager.hasUpdates,
-		historyRepository.observeAll().map { it.take(4) },
+		historyRepository.observeAll(4),
 		favouritesRepository.observeMangaCount(),
 		schemaVersionFlow,
 	) { unreadFeed, hasUpdates, recent, libCount, schemaVer ->

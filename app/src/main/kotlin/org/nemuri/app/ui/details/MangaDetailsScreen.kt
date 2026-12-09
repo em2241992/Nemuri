@@ -205,7 +205,7 @@ fun MangaDetailsScreen(
 	onOpenTrackerSettings: () -> Unit = {},
 	onOpenGlobalSearch: (String) -> Unit = {},
 	sharedCoverKey: String? = null,
-	viewModel: MangaDetailsViewModel = viewModel(),
+	viewModel: MangaDetailsViewModel = viewModel(key = "details:$mangaId:${sourceName.orEmpty()}"),
 ) {
 	val context = LocalContext.current
 	val coroutineScope = rememberCoroutineScope()

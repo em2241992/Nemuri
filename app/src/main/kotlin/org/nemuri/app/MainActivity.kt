@@ -124,7 +124,7 @@ class MainActivity : FragmentActivity() {
 		setContent {
 			val shellViewModel: NemuriShellViewModel = viewModel()
 			val shellState by shellViewModel.uiState.collectAsStateWithLifecycle()
-			val navController = remember { NemuriNavController() }
+			val navController = shellViewModel.navController
 			val appLockManager = remember { AppLockManager.from(this@MainActivity) }
 			val isAppLocked by appLockManager.isLocked.collectAsStateWithLifecycle()
 			var isResolvingExternalLink by remember { mutableStateOf(false) }
@@ -601,6 +601,16 @@ private fun NemuriAppRoot(
 													oldMangaId = targetDest.mangaId,
 													migratedMangaId = migrated.id,
 													migratedSourceName = migrated.source.name,
+												)
+											},
+											onInspectCandidate = { candidate ->
+												MangaTransferCache.put(candidate)
+												navController.navigate(
+													AppDestination.MangaDetails(
+														candidate.id,
+														candidate.source.name,
+														"migrate-inspect-${candidate.id}",
+													),
 												)
 											},
 											onBack = { navController.popBackStack() },

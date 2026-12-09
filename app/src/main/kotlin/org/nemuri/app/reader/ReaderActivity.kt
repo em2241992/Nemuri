@@ -30,6 +30,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.ImageView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -323,8 +324,12 @@ class ReaderActivity : FragmentActivity() {
 		applySystemBarsVisibility(false)
 
 		setContent {
-			NemuriTheme {
-				val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+			val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+			NemuriTheme(
+				themeMode = uiState.appThemeMode,
+				amoled = uiState.isAppAmoled,
+				colorScheme = uiState.appColorScheme,
+			) {
 				val appLockManager = remember { AppLockManager.from(this@ReaderActivity) }
 				val isAppLocked by appLockManager.isLocked.collectAsStateWithLifecycle()
 				val isMangaNsfw = remember(uiState.manga) {
@@ -421,17 +426,14 @@ class ReaderActivity : FragmentActivity() {
 	}
 
 	override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-		if (viewModel.uiState.value.volumeButtonsEnabled && event.action == KeyEvent.ACTION_DOWN) {
-			when (event.keyCode) {
-				KeyEvent.KEYCODE_VOLUME_UP -> {
-					volumeKeyCallback?.invoke(false)
-					return true
-				}
-				KeyEvent.KEYCODE_VOLUME_DOWN -> {
-					volumeKeyCallback?.invoke(true)
-					return true
-				}
+		if (!AppLockManager.from(this).isLocked.value &&
+			viewModel.uiState.value.volumeButtonsEnabled &&
+			(event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+		) {
+			if (event.action == KeyEvent.ACTION_DOWN) {
+				volumeKeyCallback?.invoke(event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
 			}
+			return true
 		}
 		return super.dispatchKeyEvent(event)
 	}
@@ -498,6 +500,10 @@ private fun ReaderRootScreen(
 	var tempHudHiddenInFullscreen by remember { mutableStateOf(false) }
 	var visibleCrossoverTitle by remember { mutableStateOf<String?>(null) }
 
+	BackHandler(enabled = uiState.isOcrLensActive || uiState.isFullPageTranslateVisible) {
+		viewModel.closeOcrLens()
+	}
+
 	LaunchedEffect(showHud) {
 		if (showHud) tempHudHiddenInFullscreen = false
 	}
@@ -525,10 +531,16 @@ private fun ReaderRootScreen(
 	}
 
 	val cfLauncher = rememberLauncherForActivityResult(CloudFlareActivity.Contract()) { solved ->
-		if (solved) viewModel.retry()
+		if (solved) {
+			viewModel.retry()
+			viewModel.triggerFailedPageRetryOnResume()
+		}
 	}
 	val browserLauncher = rememberLauncherForActivityResult(NemuriBrowserActivity.Contract()) { solved ->
-		if (solved) viewModel.retry()
+		if (solved) {
+			viewModel.retry()
+			viewModel.triggerFailedPageRetryOnResume()
+		}
 	}
 
 	val glowPrimary = uiState.coverGradientColors?.first?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
@@ -698,6 +710,8 @@ private fun ReaderRootScreen(
 						}
 						quickActionPage = page
 					},
+					onLaunchCloudFlare = { ex -> cfLauncher.launch(ex) },
+					onLaunchInteractive = { ex -> browserLauncher.launch(ex) },
 				)
 			}
 		}
@@ -742,19 +756,29 @@ private fun ReaderRootScreen(
 			ReaderScrubberEdgeSnapOverlay(targetEdge = previewSnapEdge!!)
 		}
 
+		// Shared single clock/battery listener for both TopMicroInfoBar & ReaderMinimalStatusHud
+		val showStatusHud = uiState.isStatusHudEnabled && !uiState.isLoading &&
+			(showHud || (uiState.isStatusHudPinned && !tempHudHiddenInFullscreen))
+		val showTopMicroBar = uiState.isTopInfoStripEnabled && !showHud && !uiState.isLoading
+		val (hudClockText, hudBatteryPercent) = rememberReaderClockAndBattery(
+			listenForBroadcasts = showTopMicroBar || showHud,
+		)
+
 		// Persistent Top Micro Info Strip (visible strictly when reading with HUD hidden)
 		AnimatedVisibility(
-			visible = uiState.isTopInfoStripEnabled && !showHud && !uiState.isLoading,
+			visible = showTopMicroBar,
 			enter = fadeIn(),
 			exit = fadeOut(),
 			modifier = Modifier.align(Alignment.TopCenter),
 		) {
-			TopMicroInfoBar(uiState = uiState)
+			TopMicroInfoBar(
+				uiState = uiState,
+				timeText = hudClockText,
+				batteryPercent = hudBatteryPercent,
+			)
 		}
 
 		// Minimal 26.dp Interactive Status HUD (Time • Battery % • Page X / Y • Active Engine Badge)
-		val showStatusHud = uiState.isStatusHudEnabled && !uiState.isLoading &&
-			(showHud || (uiState.isStatusHudPinned && !tempHudHiddenInFullscreen))
 		AnimatedVisibility(
 			visible = showStatusHud,
 			enter = fadeIn(),
@@ -774,6 +798,8 @@ private fun ReaderRootScreen(
 			ReaderMinimalStatusHud(
 				uiState = uiState,
 				controlsVisible = showHud,
+				clockText = hudClockText,
+				batteryPct = hudBatteryPercent,
 				onClick = {
 					if (showHud) {
 						viewModel.toggleStatusHudPinned()
@@ -1672,9 +1698,10 @@ private fun rememberReaderClockAndBattery(
 @Composable
 private fun TopMicroInfoBar(
 	uiState: ReaderUiState,
+	timeText: String,
+	batteryPercent: Int?,
 	modifier: Modifier = Modifier,
 ) {
-	val (timeText, batteryPercent) = rememberReaderClockAndBattery(listenForBroadcasts = true)
 
 	val chapterTotal = uiState.chapters.size.coerceAtLeast(1)
 	val chapterIdx = uiState.chapters.indexOfFirst { it.chapter.id == uiState.currentChapterId }
@@ -1736,11 +1763,12 @@ private fun TopMicroInfoBar(
 private fun ReaderMinimalStatusHud(
 	uiState: ReaderUiState,
 	controlsVisible: Boolean,
+	clockText: String,
+	batteryPct: Int?,
 	onClick: () -> Unit,
 	onLongClick: () -> Unit,
 	modifier: Modifier = Modifier,
 ) {
-	val (clockText, batteryPct) = rememberReaderClockAndBattery(listenForBroadcasts = controlsVisible)
 
 	val pageLabel = remember(
 		uiState.isTextMode,
@@ -1897,6 +1925,8 @@ private fun MangaReaderViewport(
 	onRegisterVolumeHandler: (((Boolean) -> Unit)?) -> Unit,
 	onToggleHud: () -> Unit,
 	onLongPressPage: (ReaderPage) -> Unit,
+	onLaunchCloudFlare: (org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException) -> Unit = {},
+	onLaunchInteractive: (org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException) -> Unit = {},
 ) {
 	val pages = uiState.pages
 	val latestOnToggleHud by rememberUpdatedState(onToggleHud)
@@ -2108,6 +2138,8 @@ private fun MangaReaderViewport(
 						onTapNormalized = ::handleWebtoonTap,
 						onLongPress = { latestOnLongPressPage(page) },
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
+						onLaunchCloudFlare = onLaunchCloudFlare,
+						onLaunchInteractive = onLaunchInteractive,
 						fallbackUrl = uiState.manga?.publicUrl,
 						onFindAlternative = migrateAction,
 						modifier = Modifier.fillMaxWidth(),
@@ -2302,6 +2334,8 @@ private fun MangaReaderViewport(
 						onTapNormalized = ::handlePagedTap,
 						onLongPress = { latestOnLongPressPage(firstPage) },
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
+						onLaunchCloudFlare = onLaunchCloudFlare,
+						onLaunchInteractive = onLaunchInteractive,
 						fallbackUrl = uiState.manga?.publicUrl,
 						onFindAlternative = migrateAction,
 						modifier = Modifier.fillMaxSize(),
@@ -2367,6 +2401,8 @@ private fun MangaReaderViewport(
 						onTapNormalized = { nx, ny -> handlePagedTap(nx * 0.5f, ny) },
 						onLongPress = { latestOnLongPressPage(leftPage) },
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
+						onLaunchCloudFlare = onLaunchCloudFlare,
+						onLaunchInteractive = onLaunchInteractive,
 						fallbackUrl = uiState.manga?.publicUrl,
 						onFindAlternative = migrateAction,
 						modifier = Modifier
@@ -2393,6 +2429,8 @@ private fun MangaReaderViewport(
 						onTapNormalized = { nx, ny -> handlePagedTap(0.5f + nx * 0.5f, ny) },
 						onLongPress = { latestOnLongPressPage(rightPage) },
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
+						onLaunchCloudFlare = onLaunchCloudFlare,
+						onLaunchInteractive = onLaunchInteractive,
 						fallbackUrl = uiState.manga?.publicUrl,
 						onFindAlternative = migrateAction,
 						modifier = Modifier
@@ -2487,6 +2525,8 @@ private fun SsivPageView(
 	onTapNormalized: (Float, Float) -> Unit,
 	onLongPress: () -> Unit = {},
 	onWebViewChallengeLaunched: () -> Unit = {},
+	onLaunchCloudFlare: (org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException) -> Unit = {},
+	onLaunchInteractive: (org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException) -> Unit = {},
 	fallbackUrl: String? = null,
 	onFindAlternative: (() -> Unit)? = null,
 	isActivePage: Boolean = false,
@@ -2510,13 +2550,6 @@ private fun SsivPageView(
 	var errorText by remember(stitchKey) { mutableStateOf<String?>(null) }
 	var errorThrowable by remember(stitchKey) { mutableStateOf<Throwable?>(null) }
 	var imageReady by remember(stitchKey) { mutableStateOf(false) }
-
-	val cfPageLauncher = rememberLauncherForActivityResult(CloudFlareActivity.Contract()) { solved ->
-		if (solved) retryToken++
-	}
-	val browserPageLauncher = rememberLauncherForActivityResult(NemuriBrowserActivity.Contract()) { solved ->
-		if (solved) retryToken++
-	}
 
 	LaunchedEffect(pageRetrySignal) {
 		if (pageRetrySignal > 0 && errorText != null) {
@@ -2802,8 +2835,8 @@ private fun SsivPageView(
 									NemuriHaptics.click(context)
 									onWebViewChallengeLaunched()
 									when (challenge) {
-										is WebViewChallengeAction.CloudFlare -> cfPageLauncher.launch(challenge.exception)
-										is WebViewChallengeAction.Interactive -> browserPageLauncher.launch(challenge.exception)
+										is WebViewChallengeAction.CloudFlare -> onLaunchCloudFlare(challenge.exception)
+										is WebViewChallengeAction.Interactive -> onLaunchInteractive(challenge.exception)
 										is WebViewChallengeAction.BrowserUrl -> runCatching {
 											context.startActivity(challenge.toBrowserIntent(context))
 										}

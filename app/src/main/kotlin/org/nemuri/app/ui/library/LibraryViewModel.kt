@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -238,14 +239,18 @@ class LibraryViewModel @Inject constructor(
 			downloadedIds = downloaded,
 			isTrackerRunning = running,
 		)
-	}
+	}.shareIn(
+		scope = viewModelScope,
+		started = SharingStarted.WhileSubscribed(5_000L),
+		replay = 1,
+	)
 
 	private val mangaListFlow = combine(controls, prefsFlow, supplementaryFlow) { ctrl, prefs, supp ->
 		val effectiveCatId = resolveCategoryId(ctrl.categoryId, supp.categories, prefs.showAllTab)
 		val catSort = supp.categories.firstOrNull { it.id == effectiveCatId }?.order ?: prefs.allSortOrder
 		val filterSet = setOfNotNull(ctrl.quickFilter.option)
 		Triple(effectiveCatId, catSort, filterSet)
-	}.flatMapLatest { (catId, order, filterSet) ->
+	}.distinctUntilChanged().flatMapLatest { (catId, order, filterSet) ->
 		if (catId == ALL_CATEGORIES_ID) {
 			favouritesRepository.observeAll(order, filterSet, Int.MAX_VALUE)
 		} else {

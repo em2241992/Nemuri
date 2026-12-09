@@ -1,5 +1,6 @@
 package org.nemuri.app.ui.explore
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -168,6 +169,10 @@ fun SourceBrowseScreen(
 	var showLanguageVariantSheet by remember { mutableStateOf(false) }
 	val selectedManga = remember(sourceName) { mutableStateMapOf<Long, Manga>() }
 	var showBatchCategoryPicker by remember { mutableStateOf(false) }
+
+	BackHandler(enabled = selectedManga.isNotEmpty()) {
+		selectedManga.clear()
+	}
 
 	val hasFilterControls = true
 

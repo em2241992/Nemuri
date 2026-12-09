@@ -64,16 +64,43 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun findByIds(ids: Collection<Long>): List<FavouriteManga>
 
 	@Query(
+		"SELECT COUNT(DISTINCT manga_id) AS cnt, COALESCE(MAX(created_at), 0) AS max_ts " +
+			"FROM favourites WHERE deleted_at = 0",
+	)
+	abstract suspend fun findLibraryFingerprint(): LibraryFingerprint
+
+	data class LibraryFingerprint(
+		@ColumnInfo(name = "cnt") val count: Int,
+		@ColumnInfo(name = "max_ts") val latestCreatedAt: Long,
+	)
+
+	@Query(
 		"SELECT manga.manga_id AS manga_id, manga.title AS title, manga.alt_title AS alt_title, " +
 			"manga.url AS url, manga.source AS source, manga.source_title AS source_title, " +
-			"manga.rating AS rating, manga.author AS author, " +
-			"(SELECT GROUP_CONCAT(tags.title, '|') FROM manga_tags INNER JOIN tags ON tags.tag_id = manga_tags.tag_id WHERE manga_tags.manga_id = manga.manga_id) AS tag_titles " +
+			"manga.rating AS rating, manga.author AS author, NULL AS tag_titles " +
 			"FROM favourites INNER JOIN manga ON manga.manga_id = favourites.manga_id " +
 			"WHERE favourites.deleted_at = 0 " +
 			"GROUP BY favourites.manga_id " +
 			"ORDER BY MAX(favourites.created_at) DESC",
 	)
 	abstract suspend fun findDuplicateSeeds(): List<DuplicateMangaSeed>
+
+	@Query(
+		"SELECT manga_tags.manga_id AS manga_id, tags.title AS title " +
+			"FROM manga_tags INNER JOIN tags ON tags.tag_id = manga_tags.tag_id " +
+			"WHERE manga_tags.manga_id IN (SELECT DISTINCT manga_id FROM favourites WHERE deleted_at = 0) " +
+			"AND lower(tags.title) IN (" +
+			"'full color','full colour','colored','official colored','digital colored','fan colored'," +
+			"'uncensored','decensored','oneshot','one-shot','pre-serialization','original webcomic'," +
+			"'spin-off','spinoff','anthology','4-koma','yonkoma','side story','gaiden'" +
+			")",
+	)
+	abstract suspend fun findEditionTagRows(): List<MangaTagTitleRow>
+
+	data class MangaTagTitleRow(
+		@ColumnInfo(name = "manga_id") val mangaId: Long,
+		@ColumnInfo(name = "title") val title: String,
+	)
 
 	data class DuplicateMangaSeed(
 		@ColumnInfo(name = "manga_id") val mangaId: Long,

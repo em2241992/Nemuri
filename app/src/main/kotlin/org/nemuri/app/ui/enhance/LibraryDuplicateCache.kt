@@ -23,6 +23,7 @@ import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
+import org.koitharu.kotatsu.favourites.data.FavouritesDao
 import org.koitharu.kotatsu.favourites.data.toManga
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.domain.ParsedTitleSignature
@@ -31,6 +32,7 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -68,6 +70,12 @@ class LibraryDuplicateCache @Inject constructor(
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 	private val scanMutex = Mutex()
 	private var activeScanJob: Job? = null
+	@Volatile
+	private var lastFingerprint: FavouritesDao.LibraryFingerprint? = null
+	@Volatile
+	private var lastNovelSourceIds: Set<Long> = emptySet()
+	@Volatile
+	private var lastIgnoredSignature: Int = 0
 
 	private val _snapshot = MutableStateFlow(DuplicateScanSnapshot())
 	val snapshot: StateFlow<DuplicateScanSnapshot> = _snapshot.asStateFlow()
@@ -80,14 +88,14 @@ class LibraryDuplicateCache @Inject constructor(
 		}
 		activeScanJob?.cancel()
 		activeScanJob = scope.launch {
-			runCatchingCancellable { runTwoStageScan() }
+			runCatchingCancellable { runTwoStageScan(forceRefresh = forceRefresh) }
 		}
 	}
 
 	suspend fun refreshNow() {
 		activeScanJob?.cancel()
 		scanMutex.withLock {
-			runTwoStageScan()
+			runTwoStageScan(forceRefresh = true)
 		}
 	}
 
@@ -140,7 +148,25 @@ class LibraryDuplicateCache @Inject constructor(
 		val isEditionVariant: Boolean,
 	)
 
-	private suspend fun runTwoStageScan() {
+	private suspend fun runTwoStageScan(forceRefresh: Boolean = false) {
+		val db = databaseProvider.get()
+		val novelSourceIds = settings.novelSourceIds
+		val ignoredPairKeys = settings.ignoredDuplicatePairs
+		val ignoredSig = ignoredPairKeys.hashCode()
+		if (!forceRefresh && _snapshot.value.lastScanAtMs > 0L) {
+			val fp = withContext(Dispatchers.IO) { db.getFavouritesDao().findLibraryFingerprint() }
+			if (fp == lastFingerprint && novelSourceIds == lastNovelSourceIds && ignoredSig == lastIgnoredSignature) {
+				_snapshot.update { it.copy(lastScanAtMs = System.currentTimeMillis()) }
+				return
+			}
+		}
+
+		fun isPairIgnored(idA: Long, idB: Long): Boolean {
+			if (ignoredPairKeys.isEmpty() || idA == 0L || idB == 0L || idA == idB) return false
+			val key = if (idA < idB) "$idA:$idB" else "$idB:$idA"
+			return key in ignoredPairKeys
+		}
+
 		_snapshot.update {
 			it.copy(
 				isScanningTier1 = true,
@@ -148,10 +174,14 @@ class LibraryDuplicateCache @Inject constructor(
 			)
 		}
 
-		val db = databaseProvider.get()
-		val novelSourceIds = settings.novelSourceIds
-		val (seeds, trackerByManga, masterByManga) = withContext(Dispatchers.IO) {
-			val favSeeds = db.getFavouritesDao().findDuplicateSeeds()
+		val favDao = db.getFavouritesDao()
+		val fingerprint = withContext(Dispatchers.IO) { favDao.findLibraryFingerprint() }
+		val (seeds, tagsByManga, trackerByManga, masterByManga) = withContext(Dispatchers.IO) {
+			val favSeeds = favDao.findDuplicateSeeds()
+			val tagMap = HashMap<Long, MutableList<String>>()
+			for (row in favDao.findEditionTagRows()) {
+				tagMap.getOrPut(row.mangaId) { ArrayList(2) }.add(row.title)
+			}
 			val scrobbleRows = db.getScrobblingDao().findAllKeys()
 			val crosswalkBridges = runCatching { db.getCrosswalkDao().findAllBridges() }.getOrDefault(emptyList())
 			val trackerMap = HashMap<Long, MutableSet<Long>>()
@@ -163,10 +193,13 @@ class LibraryDuplicateCache @Inject constructor(
 			for (b in crosswalkBridges) {
 				masterMap[b.mangaId] = b.masterWorkId
 			}
-			Triple(favSeeds, trackerMap, masterMap)
+			LoadBundle(favSeeds, tagMap, trackerMap, masterMap)
 		}
 
 		if (seeds.size < 2) {
+			lastFingerprint = fingerprint
+			lastNovelSourceIds = novelSourceIds
+			lastIgnoredSignature = ignoredSig
 			_snapshot.value = DuplicateScanSnapshot(
 				isScanningTier1 = false,
 				isScanningTier2 = false,
@@ -185,10 +218,10 @@ class LibraryDuplicateCache @Inject constructor(
 			val index: Int,
 			val mangaId: Long,
 			val isNovel: Boolean,
-			val author: String?,
+			val authorTokens: Set<String>,
 			val primarySig: ParsedTitleSignature,
 			val allSigs: List<ParsedTitleSignature>,
-			val indexTokens: List<String>,
+			val fuzzySigs: List<ParsedTitleSignature>,
 			val trackers: Set<Long>,
 			val masterWorkId: Long?,
 		)
@@ -205,11 +238,7 @@ class LibraryDuplicateCache @Inject constructor(
 					seed.url.endsWith(".epub", ignoreCase = true) ||
 					seed.source.equals("LOCAL_EPUB", ignoreCase = true)
 
-				val tags = seed.tagTitles
-					?.split('|')
-					?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-					.orEmpty()
-
+				val tagFlags = TitleSignatureParser.extractEditionFlagsFromTags(tagsByManga[seed.mangaId].orEmpty())
 				val rawTitles = ArrayList<String>(4).apply {
 					if (seed.title.isNotBlank()) add(seed.title)
 					seed.altTitle?.split('\n', ';', '|')?.forEach { alt ->
@@ -217,26 +246,25 @@ class LibraryDuplicateCache @Inject constructor(
 						if (trimmed.isNotEmpty()) add(trimmed)
 					}
 				}
-				val primarySig = TitleSignatureParser.parse(seed.title, tags)
+				val primarySig = TitleSignatureParser.parse(seed.title, tagFlags)
 				val allSigs = if (rawTitles.isEmpty()) {
 					listOf(primarySig)
 				} else {
-					rawTitles.map { TitleSignatureParser.parse(it, tags) }
-				}
-				val tokenSet = LinkedHashSet<String>()
-				for (sig in allSigs) {
-					for (tok in sig.wordTokens) {
-						if (tok.length >= 2) tokenSet.add(tok)
+					rawTitles.mapIndexed { tIdx, raw ->
+						if (tIdx == 0 && raw == seed.title) primarySig else TitleSignatureParser.parse(raw, tagFlags)
 					}
+				}
+				val fuzzySigs = allSigs.filter { sig ->
+					sig.wordTokenSet.size > 1 || sig.cleanCoreTitle.length > 10
 				}
 				PreparedSeed(
 					index = idx,
 					mangaId = seed.mangaId,
 					isNovel = isNovel,
-					author = seed.author,
+					authorTokens = TitleSignatureParser.tokenizeAuthor(seed.author),
 					primarySig = primarySig,
 					allSigs = allSigs,
-					indexTokens = tokenSet.toList(),
+					fuzzySigs = fuzzySigs,
 					trackers = trackerByManga[seed.mangaId].orEmpty(),
 					masterWorkId = masterByManga[seed.mangaId],
 				)
@@ -283,13 +311,13 @@ class LibraryDuplicateCache @Inject constructor(
 					for (bPos in (aPos + 1) until capped.size) {
 						val pb = prepared[capped[bPos]]
 						if (pa.mangaId == pb.mangaId) continue
-						if (settings.isDuplicatePairIgnored(pa.mangaId, pb.mangaId)) continue
+						if (isPairIgnored(pa.mangaId, pb.mangaId)) continue
 						if (TitleSignatureParser.isHardVeto(pa.isNovel, pb.isNovel, pa.primarySig, pb.primarySig)) {
 							continue
 						}
 						val sharesTracker = isTrackerBucket ||
 							(pa.trackers.isNotEmpty() && pb.trackers.any { it in pa.trackers })
-						if (!sharesTracker && TitleSignatureParser.hasAuthorConflict(pa.author, pb.author)) {
+						if (!sharesTracker && TitleSignatureParser.hasAuthorConflict(pa.authorTokens, pb.authorTokens)) {
 							continue
 						}
 						if (!sharesTracker) {
@@ -357,8 +385,8 @@ class LibraryDuplicateCache @Inject constructor(
 
 		val strategy = settings.duplicateWinnerStrategy
 		val mangaIds = prepared.map { it.mangaId }
-		val tier1ExactItems = buildPairItems(tier1ExactRaw, mangaIds, summaryCache, strategy)
-		val tier1EditionItems = buildPairItems(tier1EditionRaw, mangaIds, summaryCache, strategy)
+		val tier1ExactItems = buildPairItems(tier1ExactRaw, mangaIds, summaryCache, strategy, ignoredPairKeys)
+		val tier1EditionItems = buildPairItems(tier1EditionRaw, mangaIds, summaryCache, strategy, ignoredPairKeys)
 
 		_snapshot.update {
 			it.copy(
@@ -372,15 +400,47 @@ class LibraryDuplicateCache @Inject constructor(
 			)
 		}
 
-		// --- Tier 2: Inverted word-token index on Dispatchers.Default (wordJaccard >= 0.82f) ---
+		// --- Tier 2: Rarest-token prefix-filtered inverted index on Dispatchers.Default (wordJaccard >= 0.82f) ---
 		val tier2EditionRaw = ArrayList<RawPair>()
 		val tier2ReviewRaw = ArrayList<RawPair>()
 		withContext(Dispatchers.Default) {
-			val tokenIndex = HashMap<String, MutableList<Int>>()
+			val docFreq = HashMap<String, Int>(prepared.size * 3)
 			for (p in prepared) {
 				val kind = if (p.isNovel) 'N' else 'M'
-				for (tok in p.indexTokens) {
-					tokenIndex.getOrPut("$kind:$tok") { ArrayList(2) }.add(p.index)
+				for (sig in p.fuzzySigs) {
+					for (tok in sig.wordTokenSet) {
+						if (tok.length >= 2) {
+							val key = "$kind:$tok"
+							docFreq[key] = (docFreq[key] ?: 0) + 1
+						}
+					}
+				}
+			}
+
+			val tokenIndex = HashMap<String, MutableList<Int>>(docFreq.size)
+			for (p in prepared) {
+				val kind = if (p.isNovel) 'N' else 'M'
+				val indexedForManga = HashSet<String>(8)
+				for (sig in p.fuzzySigs) {
+					val tokens = sig.wordTokenSet.filter { it.length >= 2 }
+					if (tokens.isEmpty()) continue
+					// Prefix filter guarantee: for Jaccard >= T, two sets MUST share at least
+					// one token among the rarest (|S| - ceil(T * |S|) + 1) tokens of the title.
+					val totalLen = sig.wordTokenSet.size
+					val prefixLen = (totalLen - ceil(MIN_FUZZY_JACCARD * totalLen).toInt() + 1).coerceAtLeast(1)
+					val rarest = if (tokens.size <= prefixLen) {
+						tokens
+					} else {
+						tokens.sortedWith(
+							compareBy<String> { docFreq["$kind:$it"] ?: Int.MAX_VALUE }.thenBy { it },
+						).take(prefixLen)
+					}
+					for (tok in rarest) {
+						val key = "$kind:$tok"
+						if (indexedForManga.add(key)) {
+							tokenIndex.getOrPut(key) { ArrayList(2) }.add(p.index)
+						}
+					}
 				}
 			}
 
@@ -394,22 +454,22 @@ class LibraryDuplicateCache @Inject constructor(
 
 				val pa = prepared[lo]
 				val pb = prepared[hi]
-				if (settings.isDuplicatePairIgnored(pa.mangaId, pb.mangaId)) return
+				if (isPairIgnored(pa.mangaId, pb.mangaId)) return
 				val idKey = pairLongKey(pa.mangaId, pb.mangaId)
 				if (idKey in seenPairKeys) return
 
 				if (TitleSignatureParser.isHardVeto(pa.isNovel, pb.isNovel, pa.primarySig, pb.primarySig)) {
 					return
 				}
-				if (TitleSignatureParser.hasAuthorConflict(pa.author, pb.author)) {
+				if (TitleSignatureParser.hasAuthorConflict(pa.authorTokens, pb.authorTokens)) {
 					return
 				}
 
 				var bestJaccard = 0f
-				for (sigA in pa.allSigs) {
-					for (sigB in pb.allSigs) {
+				for (sigA in pa.fuzzySigs) {
+					for (sigB in pb.fuzzySigs) {
 						if (TitleSignatureParser.isHardVeto(pa.isNovel, pb.isNovel, sigA, sigB)) continue
-						val j = TitleSignatureParser.wordJaccard(sigA, sigB)
+						val j = TitleSignatureParser.wordJaccardAtLeast(sigA, sigB, MIN_FUZZY_JACCARD)
 						if (j > bestJaccard) bestJaccard = j
 					}
 				}
@@ -465,9 +525,12 @@ class LibraryDuplicateCache @Inject constructor(
 		}
 
 		val latestStrategy = settings.duplicateWinnerStrategy
-		val allEditionItems = tier1EditionItems + buildPairItems(tier2EditionRaw, mangaIds, summaryCache, latestStrategy)
-		val allReviewItems = buildPairItems(tier2ReviewRaw, mangaIds, summaryCache, latestStrategy)
+		val allEditionItems = tier1EditionItems + buildPairItems(tier2EditionRaw, mangaIds, summaryCache, latestStrategy, ignoredPairKeys)
+		val allReviewItems = buildPairItems(tier2ReviewRaw, mangaIds, summaryCache, latestStrategy, ignoredPairKeys)
 
+		lastFingerprint = fingerprint
+		lastNovelSourceIds = novelSourceIds
+		lastIgnoredSignature = ignoredSig
 		_snapshot.value = DuplicateScanSnapshot(
 			isScanningTier1 = false,
 			isScanningTier2 = false,
@@ -536,16 +599,17 @@ class LibraryDuplicateCache @Inject constructor(
 		mangaIds: List<Long>,
 		summaryCache: Map<Long, DuplicateEntrySummary>,
 		strategy: org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy,
+		ignoredPairKeys: Set<String>,
 	): List<DuplicatePairItem> {
 		if (raw.isEmpty()) return emptyList()
 		return raw.mapNotNull { candidate ->
 			val idA = mangaIds.getOrNull(candidate.idxA) ?: return@mapNotNull null
 			val idB = mangaIds.getOrNull(candidate.idxB) ?: return@mapNotNull null
-			if (settings.isDuplicatePairIgnored(idA, idB)) return@mapNotNull null
-			val sumA = summaryCache[idA] ?: return@mapNotNull null
-			val sumB = summaryCache[idB] ?: return@mapNotNull null
 			val minId = min(idA, idB)
 			val maxId = max(idA, idB)
+			if ("$minId:$maxId" in ignoredPairKeys) return@mapNotNull null
+			val sumA = summaryCache[idA] ?: return@mapNotNull null
+			val sumB = summaryCache[idB] ?: return@mapNotNull null
 			DuplicatePairItem(
 				key = "${minId}_$maxId",
 				bucket = candidate.bucket,
@@ -556,6 +620,13 @@ class LibraryDuplicateCache @Inject constructor(
 			).orderedBy(strategy)
 		}
 	}
+
+	private data class LoadBundle(
+		val seeds: List<FavouritesDao.DuplicateMangaSeed>,
+		val tagsByManga: Map<Long, List<String>>,
+		val trackerByManga: Map<Long, Set<Long>>,
+		val masterByManga: Map<Long, Long>,
+	)
 
 	private companion object {
 		const val SQL_CHUNK_SIZE = 900

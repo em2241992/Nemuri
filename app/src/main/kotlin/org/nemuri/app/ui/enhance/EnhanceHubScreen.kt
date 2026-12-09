@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -115,13 +115,15 @@ fun EnhanceHubScreen(
 	viewModel: EnhanceHubViewModel = viewModel(),
 ) {
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+	val context = LocalContext.current
 	val bottomPadding = rememberRootTabBottomPadding()
 	var selectedTab by rememberSaveable { mutableStateOf(EnhanceHubTab.OVERVIEW) }
+	var hubSearchQuery by rememberSaveable { mutableStateOf("") }
 	var showAiPreviewSheet by rememberSaveable { mutableStateOf(false) }
 	var showRecapDialog by rememberSaveable { mutableStateOf(false) }
-	val listState = rememberLazyListState()
+	val listState = remember(selectedTab) { LazyListState() }
 	val tabReselectEvents = LocalTabReselectEvents.current
-	LaunchedEffect(tabReselectEvents) {
+	LaunchedEffect(tabReselectEvents, listState) {
 		tabReselectEvents.filter { it == AppTab.ENHANCE }.collect {
 			if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
 				if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
@@ -129,11 +131,48 @@ fun EnhanceHubScreen(
 		}
 	}
 
+	val quickJumpEntries = remember(onOpenBrokenSources, onOpenDuplicates, onOpenStats, onOpenAiSettings) {
+		listOf(
+			EnhanceHubJumpEntry("ReSource • Mass Source Swap", "Care • Batch swap dead or slow sources", EnhanceHubTab.LIBRARY_CARE, onOpenBrokenSources),
+			EnhanceHubJumpEntry("Duplicate Scanner", "Care • Merge exact duplicates & editions", EnhanceHubTab.LIBRARY_CARE, onOpenDuplicates),
+			EnhanceHubJumpEntry("Crosswalk Indexer", "Care • Canonical title normalization & links", EnhanceHubTab.LIBRARY_CARE),
+			EnhanceHubJumpEntry("Hiatus Monitor", "Care • Dormant series & return alerts", EnhanceHubTab.LIBRARY_CARE),
+			EnhanceHubJumpEntry("Storage & Cache Quota", "Care • Trim NPU, Page & Cover caches", EnhanceHubTab.LIBRARY_CARE),
+			EnhanceHubJumpEntry("Reading Stats & Streaks", "Overview • Session history & page telemetry", EnhanceHubTab.OVERVIEW, onOpenStats),
+			EnhanceHubJumpEntry("Cover Vault", "Overview • Optimize & dedupe shelf thumbnails", EnhanceHubTab.OVERVIEW),
+			EnhanceHubJumpEntry("GPU Shaders & Descreen", "Shaders • Anime4K, ArtCNN, FSR & Crisp Ink", EnhanceHubTab.SHADERS_AND_PAGE),
+			EnhanceHubJumpEntry("Smart Swap & Page Layout", "Shaders • Auto-Webtoon & Wide Split", EnhanceHubTab.SHADERS_AND_PAGE),
+			EnhanceHubJumpEntry("AMOLED Night & Ambient Glow", "Shaders • Pure black backdrop & edge halo", EnhanceHubTab.SHADERS_AND_PAGE),
+			EnhanceHubJumpEntry("Haptic Strength", "Shaders • Hardware vibration intensity", EnhanceHubTab.SHADERS_AND_PAGE),
+			EnhanceHubJumpEntry("NPU 2x Upscaler Studio", "Upscaler • Neural catalog & QNN/ORT accelerator", EnhanceHubTab.NPU_UPSCALER),
+			EnhanceHubJumpEntry("Where Was I? Recap", "AI Models • Spoiler-quarantined brief & depth", EnhanceHubTab.TEXT_AND_VISION_AI),
+			EnhanceHubJumpEntry("AI Engines & Gemini Nano", "AI Models • Local LLM, Gemini & OCR Lens", EnhanceHubTab.TEXT_AND_VISION_AI, onOpenAiSettings),
+		)
+	}
+	val matchingJumps = remember(hubSearchQuery, quickJumpEntries) {
+		val q = hubSearchQuery.trim()
+		if (q.isEmpty()) {
+			emptyList()
+		} else {
+			quickJumpEntries.filter {
+				it.title.contains(q, ignoreCase = true) || it.subtitle.contains(q, ignoreCase = true)
+			}.take(6)
+		}
+	}
+
 	Column(modifier = Modifier.fillMaxSize()) {
 		NemuriTopSearchHeader(
-			query = "",
-			onQueryChange = {},
-			placeholder = "Enhance Hub • Overview, Care, Shaders, NPU & AI",
+			query = hubSearchQuery,
+			onQueryChange = { hubSearchQuery = it },
+			onSearchSubmit = {
+				matchingJumps.firstOrNull()?.let { target ->
+					NemuriHaptics.click(context)
+					selectedTab = target.tab
+					hubSearchQuery = ""
+					target.directAction?.invoke()
+				}
+			},
+			placeholder = "Jump to Care, ReSource, Shaders, NPU or AI…",
 			onTuneClick = {
 				when (selectedTab) {
 					EnhanceHubTab.TEXT_AND_VISION_AI -> onOpenAiSettings()
@@ -143,6 +182,68 @@ fun EnhanceHubScreen(
 			},
 			onSettingsClick = onOpenSettings,
 		)
+
+		if (hubSearchQuery.isNotBlank()) {
+			Surface(
+				color = NemuriTheme.colors.card,
+				shape = NemuriTheme.shapes.cardShape,
+				border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(horizontal = 14.dp, vertical = 4.dp),
+			) {
+				Column(modifier = Modifier.padding(vertical = 4.dp)) {
+					if (matchingJumps.isEmpty()) {
+						Text(
+							text = "No matching EnhanceHub section",
+							style = MaterialTheme.typography.bodySmall,
+							color = NemuriTheme.colors.textMuted,
+							modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+						)
+					} else {
+						matchingJumps.forEach { entry ->
+							Row(
+								modifier = Modifier
+									.fillMaxWidth()
+									.clickable {
+										NemuriHaptics.click(context)
+										selectedTab = entry.tab
+										hubSearchQuery = ""
+										entry.directAction?.invoke()
+									}
+									.padding(horizontal = 14.dp, vertical = 9.dp),
+								horizontalArrangement = Arrangement.SpaceBetween,
+								verticalAlignment = Alignment.CenterVertically,
+							) {
+								Column(modifier = Modifier.weight(1f)) {
+									Text(
+										text = entry.title,
+										style = MaterialTheme.typography.bodyMedium,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.textPrimary,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+									)
+									Text(
+										text = entry.subtitle,
+										style = MaterialTheme.typography.labelSmall,
+										color = NemuriTheme.colors.textMuted,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+									)
+								}
+								Icon(
+									imageVector = Icons.Default.ChevronRight,
+									contentDescription = null,
+									tint = NemuriTheme.colors.cyan,
+									modifier = Modifier.size(18.dp),
+								)
+							}
+						}
+					}
+				}
+			}
+		}
 
 		// 5 zero-overlap flat Configure tabs (single-track non-scrolling)
 		val hubTabs = EnhanceHubTab.entries
@@ -217,7 +318,7 @@ fun EnhanceHubScreen(
 			isWarmBedtimeActive = uiState.isWarmBedtimePresetActive,
 			isAmoledNightMode = uiState.isReaderAmoledNightMode,
 			isAmbientGlowEnabled = uiState.isReaderAmbientGlowEnabled,
-			previewModel = null,
+			previewModel = uiState.sampleCoverUrl,
 			onSelectShaderPreset = viewModel::setReaderShaderPreset,
 			onSetInkLevels = viewModel::setReaderInkLevelsEnabled,
 			onSetDescreen = viewModel::setReaderDescreenEnabled,
@@ -1434,6 +1535,13 @@ private fun EnhanceToolCard(
 		}
 	}
 }
+
+private data class EnhanceHubJumpEntry(
+	val title: String,
+	val subtitle: String,
+	val tab: EnhanceHubTab,
+	val directAction: (() -> Unit)? = null,
+)
 
 private fun formatHubDuration(durationMs: Long): String {
 	if (durationMs <= 0L) return "0m"

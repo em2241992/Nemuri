@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -167,16 +169,27 @@ class DuplicateScannerViewModel @Inject constructor(
 	val uiState: StateFlow<DuplicateScannerUiState> = combine(
 		duplicateCache.snapshot,
 		localState,
-		settings.observeChanges().onStart { emit(null) },
+		settings.observeChanges()
+			.filter { key ->
+				key == null ||
+					key == AppSettings.KEY_DUPLICATE_WINNER_STRATEGY ||
+					key == AppSettings.KEY_CHECK_DUPLICATES ||
+					key == AppSettings.KEY_IGNORED_DUPLICATE_PAIRS ||
+					key == AppSettings.KEY_AI_MODE
+			}
+			.onStart { emit(null) },
 	) { snap, local, _ ->
 		val strategy = settings.duplicateWinnerStrategy
-		val ignoredCount = settings.ignoredDuplicatePairs.size
+		val ignoredPairKeys = settings.ignoredDuplicatePairs
+		val ignoredCount = ignoredPairKeys.size
 
 		fun List<DuplicatePairItem>.prepareVisible(): List<DuplicatePairItem> =
 			asSequence()
 				.filterNot { pair ->
-					pair.key in local.dismissedKeys ||
-						settings.isDuplicatePairIgnored(pair.first.manga.id, pair.second.manga.id)
+					val idA = pair.first.manga.id
+					val idB = pair.second.manga.id
+					val ignoredKey = if (idA < idB) "$idA:$idB" else "$idB:$idA"
+					pair.key in local.dismissedKeys || ignoredKey in ignoredPairKeys
 				}
 				.map { it.orderedBy(strategy) }
 				.toList()
@@ -210,7 +223,7 @@ class DuplicateScannerViewModel @Inject constructor(
 			batchAiDone = local.batchAiDone,
 			batchAiTotal = local.batchAiTotal,
 		)
-	}.stateIn(
+	}.flowOn(Dispatchers.Default).stateIn(
 		scope = viewModelScope,
 		started = SharingStarted.WhileSubscribed(5_000L),
 		initialValue = DuplicateScannerUiState(

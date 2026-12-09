@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Size
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import androidx.core.net.toFile
@@ -80,6 +81,7 @@ import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ChaptersSortOrder
+import org.koitharu.kotatsu.core.prefs.ColorScheme
 import org.koitharu.kotatsu.core.prefs.ReaderMode
 import org.koitharu.kotatsu.core.prefs.ReaderScrubberEdge
 import org.koitharu.kotatsu.core.prefs.ReaderTapZoneMode
@@ -260,6 +262,9 @@ data class ReaderUiState(
 	val pendingInteractive: InteractiveActionRequiredException? = null,
 	val pendingChallengeUrl: String? = null,
 	val pageRetrySignal: Int = 0,
+	val appThemeMode: Int = AppCompatDelegate.MODE_NIGHT_YES,
+	val isAppAmoled: Boolean = false,
+	val appColorScheme: ColorScheme = ColorScheme.DEFAULT,
 )
 
 @HiltViewModel
@@ -300,6 +305,9 @@ class ReaderViewModel @Inject constructor(
 				keepScreenOn = settings.isReaderKeepScreenOn,
 				volumeButtonsEnabled = settings.isReaderVolumeButtonsEnabled,
 				is32BitColors = settings.is32BitColorsEnabled,
+				appThemeMode = settings.theme,
+				isAppAmoled = settings.isAmoledTheme,
+				appColorScheme = settings.colorScheme,
 				isChaptersReversed = settings.isChaptersReverse,
 				pagesGridColumns = settings.readerPagesGridColumns,
 				colorFilter = initialCf,
@@ -441,7 +449,10 @@ class ReaderViewModel @Inject constructor(
 					AppSettings.KEY_READER_VOLUME_BUTTONS,
 					AppSettings.KEY_READER_TOP_INFO_STRIP,
 					AppSettings.KEY_PAGES_NUMBERS,
-					AppSettings.KEY_READER_ZOOM_BUTTONS -> syncGlobalReaderSettingsFromPrefs()
+					AppSettings.KEY_READER_ZOOM_BUTTONS,
+					AppSettings.KEY_THEME,
+					AppSettings.KEY_THEME_AMOLED,
+					AppSettings.KEY_COLOR_THEME -> syncGlobalReaderSettingsFromPrefs()
 
 					AppSettings.KEY_NEURAL_UPSCALE_ENABLED,
 					AppSettings.KEY_NEURAL_UPSCALE_ACCELERATOR,
@@ -709,6 +720,9 @@ class ReaderViewModel @Inject constructor(
 				isTopInfoStripEnabled = settings.isReaderTopInfoStripEnabled,
 				showPageNumbers = settings.isPagesNumbersEnabled,
 				isZoomButtonsEnabled = settings.isReaderZoomButtonsEnabled,
+				appThemeMode = settings.theme,
+				isAppAmoled = settings.isAmoledTheme,
+				appColorScheme = settings.colorScheme,
 			)
 		}
 	}

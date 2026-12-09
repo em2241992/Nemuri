@@ -117,7 +117,9 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 		appLogger.setEnabled(settings.isVerboseLoggingEnabled)
 		runCatching { appLockManager.get() }
 		activityLifecycleCallbacks.forEach(::registerActivityLifecycleCallbacks)
-		cleanupDownloadedExtensionApks()
+		processLifecycleScope.launch(Dispatchers.IO) {
+			cleanupDownloadedExtensionApks()
+		}
 		workScheduleManager.get().init()
 		processLifecycleScope.launch(Dispatchers.Default) {
 			runCatching {
