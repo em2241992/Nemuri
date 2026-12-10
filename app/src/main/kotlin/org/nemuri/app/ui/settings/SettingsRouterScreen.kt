@@ -11,6 +11,7 @@ fun SettingsRouterScreen(
 	onOpenExtensionsCatalog: () -> Unit,
 	onBack: () -> Unit,
 	onOpenOnboarding: (() -> Unit)? = null,
+	onOpenEnhanceHub: (() -> Unit)? = null,
 	settingsViewModel: SettingsViewModel = viewModel(),
 ) {
 	val handleRerunSetupWizard: () -> Unit = {
@@ -46,6 +47,7 @@ fun SettingsRouterScreen(
 		SettingsSection.READING -> ReadingSettingsScreen(
 			viewModel = settingsViewModel,
 			onBack = onBack,
+			onOpenEnhanceHub = onOpenEnhanceHub,
 		)
 
 		SettingsSection.DOWNLOADS_STORAGE -> DownloadsStorageSettingsScreen(

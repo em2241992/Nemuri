@@ -123,7 +123,11 @@ interface AppModule {
 				// lands in the same frame. Hopping to Dispatchers.Default showed the placeholder for
 				// a frame first, so even cached covers blinked in. Fetch/decode limits are Mihon's.
 				.fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(8))
-				.decoderCoroutineContext(Dispatchers.IO.limitedParallelism(3))
+				.decoderCoroutineContext(
+					Dispatchers.IO.limitedParallelism(
+						if (Runtime.getRuntime().availableProcessors() >= 6) 4 else 3,
+					),
+				)
 				.diskCache(diskCacheFactory)
 				.logger(if (BuildConfig.DEBUG) DebugLogger() else null)
 				.allowRgb565(context.isLowRamDevice())

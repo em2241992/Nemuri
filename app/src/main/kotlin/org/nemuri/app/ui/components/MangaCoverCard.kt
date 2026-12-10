@@ -34,7 +34,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,7 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.size.Precision
@@ -138,6 +141,8 @@ interface CoverVaultEntryPoint {
 	fun coverVaultManager(): CoverVaultManager
 }
 
+val LocalCoverVaultManager = staticCompositionLocalOf<CoverVaultManager?> { null }
+
 @Composable
 fun MangaCoverImage(
 	manga: Manga?,
@@ -148,8 +153,9 @@ fun MangaCoverImage(
 ) {
 	val context = LocalContext.current
 	val isPreview = LocalInspectionMode.current
-	val coverVault = remember(context, isPreview) {
-		if (isPreview) {
+	val providedVault = LocalCoverVaultManager.current
+	val coverVault = remember(context, isPreview, providedVault) {
+		providedVault ?: if (isPreview) {
 			null
 		} else {
 			runCatching {
@@ -166,10 +172,12 @@ fun MangaCoverImage(
 	val gradientPair = remember(coverVault, coverUrl) {
 		coverVault?.getCoverGradient(coverUrl)
 	}
-	val gradientColors = if (gradientPair != null) {
-		listOf(Color(gradientPair.first), Color(gradientPair.second))
-	} else {
-		listOf(Color(0xFF141824), Color(0xFF0B0E14))
+	val gradientColors = remember(gradientPair) {
+		if (gradientPair != null) {
+			listOf(Color(gradientPair.first), Color(gradientPair.second))
+		} else {
+			listOf(Color(0xFF141824), Color(0xFF0B0E14))
+		}
 	}
 
 	if (!isPreview && useShelfThumb && manga != null && !coverUrl.isNullOrBlank() && shelfThumbFile == null) {
@@ -178,67 +186,61 @@ fun MangaCoverImage(
 		}
 	}
 
-	val monogram = manga?.title
-		?.trim()
-		?.split(' ')
-		?.filter { it.isNotEmpty() }
-		?.take(2)
-		?.joinToString("") { it.first().uppercase() }
-		?.ifEmpty { "?" }
-		?: "?"
+	val monogram = remember(manga?.title) {
+		manga?.title
+			?.trim()
+			?.split(' ')
+			?.filter { it.isNotEmpty() }
+			?.take(2)
+			?.joinToString("") { it.first().uppercase() }
+			?.ifEmpty { "?" }
+			?: "?"
+	}
+
+	val imageRequest = remember(context, shelfThumbFile, coverUrl, useShelfThumb, manga?.id, manga?.coverUrl) {
+		if (coverUrl.isNullOrBlank()) {
+			null
+		} else {
+			ImageRequest.Builder(context)
+				.data(shelfThumbFile ?: coverUrl)
+				.size(
+					if (useShelfThumb) {
+						Size(NemuriTuningDefaults.COVER_THUMB_WIDTH, NemuriTuningDefaults.COVER_THUMB_HEIGHT)
+					} else {
+						Size.ORIGINAL
+					},
+				)
+				.precision(Precision.INEXACT)
+				.allowHardware(useShelfThumb)
+				.mangaExtra(manga)
+				.stableMangaCoverKey(manga, coverUrl)
+				.build()
+		}
+	}
+
+	var showMonogram by remember(shelfThumbFile, coverUrl) {
+		mutableStateOf(imageRequest == null)
+	}
 
 	Box(
 		modifier = modifier.background(Brush.verticalGradient(colors = gradientColors)),
 		contentAlignment = Alignment.Center,
 	) {
-		if (coverUrl.isNullOrBlank()) {
+		if (showMonogram) {
 			Text(
 				text = monogram,
-				style = MaterialTheme.typography.titleLarge,
+				style = MaterialTheme.typography.titleMedium,
 				color = NemuriTheme.colors.textDim,
 			)
-		} else {
-			SubcomposeAsyncImage(
-				model = ImageRequest.Builder(context)
-					.data(shelfThumbFile ?: coverUrl)
-					.size(
-						if (useShelfThumb) {
-							Size(NemuriTuningDefaults.COVER_THUMB_WIDTH, NemuriTuningDefaults.COVER_THUMB_HEIGHT)
-						} else {
-							Size.ORIGINAL
-						},
-					)
-					.precision(Precision.INEXACT)
-					.allowHardware(useShelfThumb)
-					.mangaExtra(manga)
-					.stableMangaCoverKey(manga, coverUrl)
-					.build(),
+		}
+		if (imageRequest != null) {
+			AsyncImage(
+				model = imageRequest,
 				contentDescription = manga?.title,
 				contentScale = contentScale,
-				loading = {
-					Box(
-						modifier = Modifier.fillMaxSize(),
-						contentAlignment = Alignment.Center,
-					) {
-						Text(
-							text = monogram,
-							style = MaterialTheme.typography.titleMedium,
-							color = NemuriTheme.colors.textDim,
-						)
-					}
-				},
-				error = {
-					Box(
-						modifier = Modifier.fillMaxSize(),
-						contentAlignment = Alignment.Center,
-					) {
-						Text(
-							text = monogram,
-							style = MaterialTheme.typography.titleMedium,
-							color = NemuriTheme.colors.textDim,
-						)
-					}
-				},
+				onLoading = { showMonogram = true },
+				onSuccess = { showMonogram = false },
+				onError = { showMonogram = true },
 				modifier = Modifier.fillMaxSize(),
 			)
 		}

@@ -96,7 +96,7 @@ class LocalStorageCache(
 		runCatching {
 			val cache = lruCache.get()
 			runInterruptible {
-				cache.get(url)?.delete()
+				cache.delete(url)
 			}
 		}
 	}

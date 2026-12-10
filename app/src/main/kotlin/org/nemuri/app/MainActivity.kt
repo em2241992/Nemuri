@@ -2,6 +2,7 @@ package org.nemuri.app
 
 import android.content.Intent
 import android.os.Bundle
+import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.koitharu.kotatsu.core.nav.ReaderIntent
@@ -78,6 +80,8 @@ import org.nemuri.app.security.AppLockManager
 import org.nemuri.app.security.AppLockShieldOverlay
 import org.nemuri.app.security.ObserveWindowSecurity
 import org.nemuri.app.ui.bookmarks.BookmarksScreen
+import org.nemuri.app.ui.components.CoverVaultEntryPoint
+import org.nemuri.app.ui.components.LocalCoverVaultManager
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.NemuriCapsuleToastHost
 import org.nemuri.app.ui.components.NemuriClassicBottomBar
@@ -120,7 +124,9 @@ class MainActivity : FragmentActivity() {
 	override fun onCreate(savedInstanceState: Bundle?) {
 		super.onCreate(savedInstanceState)
 		enableEdgeToEdge()
-		latestIntent = intent
+		if (savedInstanceState == null) {
+			latestIntent = intent
+		}
 		setContent {
 			val shellViewModel: NemuriShellViewModel = viewModel()
 			val shellState by shellViewModel.uiState.collectAsStateWithLifecycle()
@@ -253,7 +259,18 @@ private fun NemuriAppRoot(
 	}
 	val reduceMotion = LocalReducedMotion.current
 	val saveableStateHolder = rememberSaveableStateHolder()
+	val seenDestKeys = remember { mutableMapOf<AppDestination, String>() }
+	LaunchedEffect(navController.backStack.size, navController.currentDestination) {
+		val activeSet = navController.backStack.toSet()
+		val stale = seenDestKeys.keys.filter { it !is AppDestination.TabRoot && it !in activeSet }
+		stale.forEach { dest ->
+			seenDestKeys.remove(dest)?.let { key ->
+				saveableStateHolder.removeState(key)
+			}
+		}
+	}
 	var backGestureProgress by remember { mutableFloatStateOf(0f) }
+	var backGestureSign by remember { mutableFloatStateOf(1f) }
 	val tabReselectFlow = remember { MutableSharedFlow<AppTab>(extraBufferCapacity = 4) }
 	val handleSelectTab: (AppTab) -> Unit = { clickedTab ->
 		if (navController.currentDestination is AppDestination.TabRoot &&
@@ -273,6 +290,7 @@ private fun NemuriAppRoot(
 		try {
 			progressFlow.collect { backEvent ->
 				if (!reduceMotion) {
+					backGestureSign = if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
 					backGestureProgress = backEvent.progress.coerceIn(0f, 1f)
 				}
 			}
@@ -283,12 +301,31 @@ private fun NemuriAppRoot(
 		}
 	}
 
+	val handleContinueReading: (org.koitharu.kotatsu.parsers.model.Manga?) -> Unit = { manga ->
+		if (manga != null) {
+			MangaTransferCache.put(manga)
+			context.startActivity(ReaderActivity.newIntent(context, manga))
+		} else {
+			shellViewModel.showToast("No reading history yet")
+		}
+	}
+
+	val coverVault = remember(context) {
+		runCatching {
+			EntryPointAccessors.fromApplication(
+				context.applicationContext,
+				CoverVaultEntryPoint::class.java,
+			).coverVaultManager()
+		}.getOrNull()
+	}
+
 	SharedTransitionLayout {
 		CompositionLocalProvider(
 			LocalSharedTransitionScope provides this,
 			LocalLayoutStudioPrefs provides layoutPrefs,
 			LocalDensity provides scaledDensity,
 			LocalTabReselectEvents provides tabReselectFlow,
+			LocalCoverVaultManager provides coverVault,
 		) {
 			val dockToastBottom = if (!isWideLayout && showRootNavChrome) {
 				rememberRootTabBottomPadding(hasBottomDock = true, extraBottom = 4.dp)
@@ -307,7 +344,11 @@ private fun NemuriAppRoot(
 							currentTab = navController.currentTab,
 							unreadFeedCount = shellState.unreadFeedCount,
 							hasExtensionUpdates = shellState.hasExtensionUpdates,
+							isIncognito = shellState.isIncognito,
+							recentReads = shellState.recentReads,
 							onSelectTab = handleSelectTab,
+							onContinueReading = handleContinueReading,
+							onToggleIncognito = shellViewModel::toggleIncognito,
 							modifier = Modifier.fillMaxHeight(),
 						)
 					}
@@ -322,7 +363,7 @@ private fun NemuriAppRoot(
 									val s = 1f - progress * 0.06f
 									scaleX = s
 									scaleY = s
-									translationX = progress * 42.dp.toPx()
+									translationX = progress * backGestureSign * 42.dp.toPx()
 									alpha = 1f - progress * 0.12f
 								}
 							},
@@ -339,18 +380,15 @@ private fun NemuriAppRoot(
 										fadeIn(nemuriEffectsSpring()) togetherWith fadeOut(nemuriEffectsSpring())
 									}
 
-									targetState !is AppDestination.TabRoot && initialState is AppDestination.TabRoot -> {
-										(slideInHorizontally(nemuriSpatialSpring()) { it / 6 } + fadeIn(nemuriEffectsSpring())) togetherWith
-											fadeOut(nemuriEffectsSpring())
-									}
-
-									initialState !is AppDestination.TabRoot && targetState is AppDestination.TabRoot -> {
+									navController.lastTransitionWasPop ||
+										(initialState !is AppDestination.TabRoot && targetState is AppDestination.TabRoot) -> {
 										fadeIn(nemuriEffectsSpring()) togetherWith
 											(slideOutHorizontally(nemuriSpatialSpring()) { it / 6 } + fadeOut(nemuriEffectsSpring()))
 									}
 
 									else -> {
-										fadeIn(nemuriEffectsSpring()) togetherWith fadeOut(nemuriEffectsSpring())
+										(slideInHorizontally(nemuriSpatialSpring()) { it / 6 } + fadeIn(nemuriEffectsSpring())) togetherWith
+											fadeOut(nemuriEffectsSpring())
 									}
 								}
 							},
@@ -364,7 +402,7 @@ private fun NemuriAppRoot(
 										"tab-${targetDest.tab.name}"
 									} else {
 										"dest-${targetDest.hashCode()}"
-									}
+									}.also { key -> seenDestKeys[targetDest] = key }
 								}
 								saveableStateHolder.SaveableStateProvider(stateKey) {
 									when (targetDest) {
@@ -690,6 +728,9 @@ private fun NemuriAppRoot(
 													navController.navigate(AppDestination.Onboarding)
 												}
 											},
+											onOpenEnhanceHub = {
+												navController.selectTab(AppTab.ENHANCE)
+											},
 											onBack = { navController.popBackStack() },
 										)
 									}
@@ -701,12 +742,14 @@ private fun NemuriAppRoot(
 
 				AnimatedVisibility(
 					visible = shellState.isIncognito && !isOnboardingActive,
-					enter = slideInVertically(nemuriSpatialSpring()) { -it } + fadeIn(nemuriEffectsSpring()),
-					exit = slideOutVertically(nemuriSpatialSpring()) { -it } + fadeOut(nemuriEffectsSpring()),
+					enter = slideInVertically(nemuriSpatialSpring()) { it } + fadeIn(nemuriEffectsSpring()),
+					exit = slideOutVertically(nemuriSpatialSpring()) { it } + fadeOut(nemuriEffectsSpring()),
 					modifier = Modifier
-						.align(Alignment.TopCenter)
-						.statusBarsPadding()
-						.padding(top = 6.dp),
+						.align(if (isWideLayout) Alignment.BottomEnd else Alignment.BottomCenter)
+						.padding(
+							bottom = if (isWideLayout) 18.dp else dockToastBottom + 8.dp,
+							end = if (isWideLayout) 20.dp else 0.dp,
+						),
 				) {
 					Surface(
 						onClick = {
@@ -745,14 +788,6 @@ private fun NemuriAppRoot(
 					exit = slideOutVertically(nemuriSpatialSpring()) { it / 2 } + fadeOut(nemuriEffectsSpring()),
 					modifier = Modifier.align(Alignment.BottomCenter),
 				) {
-					val handleContinueReading: (org.koitharu.kotatsu.parsers.model.Manga?) -> Unit = { manga ->
-						if (manga != null) {
-							MangaTransferCache.put(manga)
-							context.startActivity(ReaderActivity.newIntent(context, manga))
-						} else {
-							shellViewModel.showToast("No reading history yet")
-						}
-					}
 					if (layoutPrefs.isClassicBottomBar) {
 						NemuriClassicBottomBar(
 							currentTab = navController.currentTab,

@@ -104,10 +104,10 @@ fun LocalStorageScreen(
 				val summary = buildString {
 					append("${uiState.items.size} title(s)")
 					if (uiState.usedStorageLabel.isNotBlank()) {
-						append(" • Used ${uiState.usedStorageLabel}")
+						append(" â€¢ Used ${uiState.usedStorageLabel}")
 					}
 					if (uiState.freeStorageLabel.isNotBlank()) {
-						append(" • Free ${uiState.freeStorageLabel}")
+						append(" â€¢ Free ${uiState.freeStorageLabel}")
 					}
 				}
 				Text(
@@ -127,10 +127,10 @@ fun LocalStorageScreen(
 			}
 			Surface(
 				color = NemuriTheme.colors.cyan,
-				shape = RoundedCornerShape(10.dp),
+				shape = NemuriTheme.shape(10.dp),
 				modifier = Modifier
 					.padding(end = 8.dp)
-					.clip(RoundedCornerShape(10.dp))
+					.clip(NemuriTheme.shape(10.dp))
 					.clickable { importPicker.launch(arrayOf("*/*")) },
 			) {
 				Row(
@@ -157,7 +157,7 @@ fun LocalStorageScreen(
 		OutlinedTextField(
 			value = queryField.fieldValue,
 			onValueChange = queryField::onValueChange,
-			placeholder = { Text("Filter CBZ, EPUB & PDF files…") },
+			placeholder = { Text("Filter CBZ, EPUB & PDF filesâ€¦") },
 			leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
 			trailingIcon = {
 				if (queryField.fieldValue.text.isNotEmpty()) {
@@ -167,7 +167,7 @@ fun LocalStorageScreen(
 				}
 			},
 			singleLine = true,
-			shape = RoundedCornerShape(14.dp),
+			shape = NemuriTheme.shape(14.dp),
 			colors = OutlinedTextFieldDefaults.colors(
 				focusedBorderColor = NemuriTheme.colors.cyan,
 				unfocusedBorderColor = NemuriTheme.colors.border,
@@ -183,7 +183,7 @@ fun LocalStorageScreen(
 
 		when {
 			uiState.isLoading -> {
-				NemuriLoadingState(message = "Scanning local storage…")
+				NemuriLoadingState(message = "Scanning local storageâ€¦")
 			}
 
 			uiState.items.isEmpty() -> {
@@ -195,11 +195,11 @@ fun LocalStorageScreen(
 					} else {
 						"Try clearing the filter to view all local titles."
 					},
-					actionLabel = if (uiState.query.isBlank()) "Import Files" else null,
+					actionLabel = if (uiState.query.isBlank()) "Import Files" else "Clear Filter",
 					onAction = if (uiState.query.isBlank()) {
 						{ importPicker.launch(arrayOf("*/*")) }
 					} else {
-						null
+						{ viewModel.setQuery("") }
 					},
 				)
 			}
@@ -265,11 +265,11 @@ private fun LocalMangaRow(
 ) {
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(14.dp),
+		shape = NemuriTheme.shape(14.dp),
 		modifier = Modifier
 			.fillMaxWidth()
-			.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp))
-			.clip(RoundedCornerShape(14.dp))
+			.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(14.dp))
+			.clip(NemuriTheme.shape(14.dp))
 			.clickable(onClick = onOpen),
 	) {
 		Row(
@@ -282,7 +282,7 @@ private fun LocalMangaRow(
 				coverUrl = entry.manga.coverUrl,
 				modifier = Modifier
 					.size(width = 50.dp, height = 72.dp)
-					.clip(RoundedCornerShape(9.dp)),
+					.clip(NemuriTheme.shape(9.dp)),
 			)
 			Column(
 				modifier = Modifier.weight(1f),
@@ -302,7 +302,7 @@ private fun LocalMangaRow(
 					)
 					Surface(
 						color = NemuriTheme.colors.tealContainer,
-						shape = RoundedCornerShape(6.dp),
+						shape = NemuriTheme.shape(6.dp),
 					) {
 						NonWrappingBadgeText(
 							text = entry.formatBadge,

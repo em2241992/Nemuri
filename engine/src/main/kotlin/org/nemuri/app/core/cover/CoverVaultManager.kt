@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.LruCache
 import androidx.core.net.toUri
 import coil3.ImageLoader
 import coil3.request.ImageRequest
@@ -25,7 +26,9 @@ import coil3.size.Size
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +41,7 @@ import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.core.util.ext.mangaExtra
+import org.koitharu.kotatsu.core.util.ext.stableMangaCoverKey
 import org.koitharu.kotatsu.core.util.ext.toBitmapOrNull
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
@@ -105,6 +109,10 @@ class CoverVaultManager @Inject constructor(
 	private val passiveInFlight = ConcurrentHashMap.newKeySet<String>()
 	private val paletteCache = ConcurrentHashMap<String, Pair<Int, Int>>()
 	private val thumbIndex = ConcurrentHashMap<String, File>()
+	private val sha256Cache = object : LruCache<String, String>(512) {}
+	private val debounceLock = Any()
+	@Volatile
+	private var passiveFlushJob: Job? = null
 
 	private val vaultRoot: File
 		get() = File(context.filesDir, "cover_vault").apply { mkdirs() }
@@ -152,10 +160,22 @@ class CoverVaultManager @Inject constructor(
 					thumbIndex[hash] = existing
 					if (paletteCache.containsKey(hash)) return@launch
 				}
-				transcodeShelfThumbInternal(manga, url, hash)
-				refreshStats()
+				if (transcodeShelfThumbInternal(manga, url, hash, persistNow = false)) {
+					schedulePassiveFlush()
+				}
 			} finally {
 				passiveInFlight.remove(hash)
+			}
+		}
+	}
+
+	private fun schedulePassiveFlush() {
+		synchronized(debounceLock) {
+			passiveFlushJob?.cancel()
+			passiveFlushJob = scope.launch {
+				delay(2_500L)
+				persistPalettesSnapshot()
+				refreshStats()
 			}
 		}
 	}
@@ -429,20 +449,30 @@ class CoverVaultManager @Inject constructor(
 		).also { _stats.value = it }
 	}
 
-	private suspend fun transcodeShelfThumbInternal(manga: Manga, coverUrl: String, hash: String): Boolean {
+	private suspend fun transcodeShelfThumbInternal(
+		manga: Manga,
+		coverUrl: String,
+		hash: String,
+		persistNow: Boolean = true,
+	): Boolean {
 		val request = ImageRequest.Builder(context)
 			.data(coverUrl)
 			.size(NemuriTuningDefaults.COVER_THUMB_WIDTH, NemuriTuningDefaults.COVER_THUMB_HEIGHT)
 			.allowHardware(false)
 			.allowConversionToBitmap(true)
 			.mangaExtra(manga)
+			.stableMangaCoverKey(manga, coverUrl)
 			.build()
 		val bmp = runCatchingCancellable { imageLoaderProvider.get().execute(request).toBitmapOrNull() }.getOrNull()
 			?: return false
-		return writeShelfThumbAndPalette(bmp, hash)
+		return writeShelfThumbAndPalette(bmp, hash, persistNow = persistNow)
 	}
 
-	private suspend fun writeShelfThumbAndPalette(source: Bitmap, hash: String): Boolean {
+	private suspend fun writeShelfThumbAndPalette(
+		source: Bitmap,
+		hash: String,
+		persistNow: Boolean = true,
+	): Boolean {
 		if (source.isRecycled || source.width <= 0 || source.height <= 0) return false
 		val targetW = NemuriTuningDefaults.COVER_THUMB_WIDTH
 		val targetH = NemuriTuningDefaults.COVER_THUMB_HEIGHT
@@ -464,7 +494,9 @@ class CoverVaultManager @Inject constructor(
 			}
 			thumbIndex[hash] = dest
 			paletteCache[hash] = palette
-			persistPalettesSnapshot()
+			if (persistNow) {
+				persistPalettesSnapshot()
+			}
 			true
 		} catch (_: Throwable) {
 			tmp.delete()
@@ -757,13 +789,20 @@ class CoverVaultManager @Inject constructor(
 	}
 
 	private fun sha256Hex(raw: String): String {
+		synchronized(sha256Cache) {
+			sha256Cache.get(raw)?.let { return it }
+		}
 		val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
-		return buildString(digest.size * 2) {
+		val hex = buildString(digest.size * 2) {
 			for (b in digest) {
 				append(((b.toInt() ushr 4) and 0xF).toString(16))
 				append((b.toInt() and 0xF).toString(16))
 			}
 		}
+		synchronized(sha256Cache) {
+			sha256Cache.put(raw, hex)
+		}
+		return hex
 	}
 
 	private fun webpFormat(): Bitmap.CompressFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

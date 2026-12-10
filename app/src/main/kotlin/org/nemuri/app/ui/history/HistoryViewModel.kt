@@ -15,9 +15,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -106,16 +108,16 @@ class HistoryViewModel @Inject constructor(
 			HistoryQuickFilter.COMPLETED -> setOf(ListFilterOption.Macro.COMPLETED)
 		}
 		sortOrder to options
-	}.flatMapLatest { (sortOrder, options) ->
+	}.distinctUntilChanged().flatMapLatest { (sortOrder, options) ->
 		historyRepository.observeAllWithHistory(sortOrder, options, Int.MAX_VALUE)
 	}
 
-	val uiState: StateFlow<HistoryUiState> = combine(
-		combine(rawHistoryFlow, queryFlow, quickFilterFlow, prefStateFlow) { items, query, filter, _ ->
-			Triple(items, query, filter)
-		},
-		selectedIdsFlow,
-	) { (items, query, filter), selectedIds ->
+	private val mappedHistoryFlow = combine(
+		rawHistoryFlow,
+		queryFlow,
+		quickFilterFlow,
+		prefStateFlow,
+	) { items, query, filter, _ ->
 		val sortOrder = settings.historySortOrder
 		val groupEnabled = settings.isHistoryGroupingEnabled &&
 			(sortOrder.type == ListSortOrder.Type.LAST_READ || sortOrder.type == ListSortOrder.Type.DATE_ADDED || sortOrder.type == ListSortOrder.Type.PROGRESS)
@@ -169,18 +171,16 @@ class HistoryViewModel @Inject constructor(
 				)
 			}
 
-		val grouped = LinkedHashMap<String, List<HistoryEntryItem>>()
+		val grouped = LinkedHashMap<String, MutableList<HistoryEntryItem>>()
 		for (item in filtered) {
-			grouped[item.dateGroup] = (grouped[item.dateGroup].orEmpty() + item)
+			grouped.getOrPut(item.dateGroup) { ArrayList() }.add(item)
 		}
 
 		val visibleIds = filtered.map { it.manga.id }
-		val validSelected = selectedIds.intersect(visibleIds.toSet())
-
 		HistoryUiState(
 			groups = grouped,
 			allVisibleIds = visibleIds,
-			selectedIds = validSelected,
+			selectedIds = emptySet(),
 			totalCount = filtered.size,
 			query = query,
 			sortOrder = sortOrder,
@@ -188,8 +188,19 @@ class HistoryViewModel @Inject constructor(
 			groupByDate = groupEnabled,
 			isLoaded = true,
 		)
+	}.flowOn(Dispatchers.IO)
+
+	val uiState: StateFlow<HistoryUiState> = combine(
+		mappedHistoryFlow,
+		selectedIdsFlow,
+	) { base, selectedIds ->
+		val validSelected = if (selectedIds.isEmpty()) {
+			emptySet()
+		} else {
+			selectedIds.intersect(base.allVisibleIds.toSet())
+		}
+		base.copy(selectedIds = validSelected)
 	}
-		.flowOn(Dispatchers.IO)
 		.stateIn(
 			scope = viewModelScope,
 			started = SharingStarted.WhileSubscribed(5_000L),
@@ -234,11 +245,10 @@ class HistoryViewModel @Inject constructor(
 		viewModelScope.launch(Dispatchers.IO) {
 			selectedIdsFlow.update { it - manga.id }
 			val handle = historyRepository.delete(listOf(manga.id))
-			_undoEvents.emit(
-				HistoryUndoEvent(
-					message = "Removed ${manga.title} from history",
-					handle = handle,
-				),
+			toastManager.show(
+				message = "Removed ${manga.title} from history",
+				actionLabel = "Undo",
+				onAction = { handle.reverseAsync() },
 			)
 		}
 	}
@@ -249,11 +259,10 @@ class HistoryViewModel @Inject constructor(
 		selectedIdsFlow.value = emptySet()
 		viewModelScope.launch(Dispatchers.IO) {
 			val handle = historyRepository.delete(ids)
-			_undoEvents.emit(
-				HistoryUndoEvent(
-					message = "Removed ${ids.size} entry(ies) from history",
-					handle = handle,
-				),
+			toastManager.show(
+				message = "Removed ${ids.size} entry(ies) from history",
+				actionLabel = "Undo",
+				onAction = { handle.reverseAsync() },
 			)
 		}
 	}

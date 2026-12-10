@@ -406,9 +406,17 @@ class MangaDetailsViewModel @Inject constructor(
 		settings.detailsUiMode = mode
 	}
 
+	private var lastEnabledQuickScrollMode: QuickScrollButtonsMode =
+		settings.quickScrollButtonsMode.takeIf { it != QuickScrollButtonsMode.OFF }
+			?: QuickScrollButtonsMode.LONG_LISTS_ONLY
+
 	fun setQuickScrollButtonsEnabled(enabled: Boolean) {
+		val current = settings.quickScrollButtonsMode
+		if (current != QuickScrollButtonsMode.OFF) {
+			lastEnabledQuickScrollMode = current
+		}
 		settings.quickScrollButtonsMode = if (enabled) {
-			QuickScrollButtonsMode.LONG_LISTS_ONLY
+			lastEnabledQuickScrollMode
 		} else {
 			QuickScrollButtonsMode.OFF
 		}
@@ -737,6 +745,56 @@ class MangaDetailsViewModel @Inject constructor(
 			} else {
 				historyRepository.delete(manga)
 				toastManager.show("Marked ${affectedIds.size} chapter(s) as unread")
+			}
+		}
+	}
+
+	fun markSelectedChaptersRead(markAsRead: Boolean) {
+		val selectedIds = selectedChaptersFlow.value
+		if (selectedIds.isEmpty()) return
+		val details = rawDetailsFlow.value ?: return
+		val state = uiState.value
+		val branch = state.selectedBranch
+		val branchSource = details.chapters[branch] ?: details.allChapters
+		val canonicalAscending = canonicalAscendingBranchChapters(branchSource, branch)
+		if (canonicalAscending.isEmpty()) return
+		val selectedIndices = canonicalAscending.mapIndexedNotNull { idx, ch ->
+			if (ch.id in selectedIds) idx else null
+		}
+		if (selectedIndices.isEmpty()) return
+		val manga = details.toManga()
+		selectedChaptersFlow.value = emptySet()
+		viewModelScope.launch(Dispatchers.IO) {
+			if (markAsRead) {
+				val maxIdx = selectedIndices.max()
+				val nextChapter = canonicalAscending.getOrNull(maxIdx + 1) ?: canonicalAscending[maxIdx]
+				val percent = ((maxIdx + 1).toFloat() / canonicalAscending.size.toFloat()).coerceIn(0f, 1f)
+				historyRepository.addOrUpdate(
+					manga = manga,
+					chapterId = nextChapter.id,
+					page = 0,
+					scroll = 0,
+					percent = percent,
+					force = true,
+				)
+				toastManager.show("Marked through ${chapterDisplayName(canonicalAscending[maxIdx])} as read")
+			} else {
+				val minIdx = selectedIndices.min()
+				if (minIdx <= 0) {
+					historyRepository.delete(manga)
+				} else {
+					val targetChapter = canonicalAscending[minIdx]
+					val percent = (minIdx.toFloat() / canonicalAscending.size.toFloat()).coerceIn(0f, 1f)
+					historyRepository.addOrUpdate(
+						manga = manga,
+						chapterId = targetChapter.id,
+						page = 0,
+						scroll = 0,
+						percent = percent,
+						force = true,
+					)
+				}
+				toastManager.show("Marked from ${chapterDisplayName(canonicalAscending[minIdx])} as unread")
 			}
 		}
 	}

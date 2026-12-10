@@ -61,11 +61,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -75,6 +74,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.prefs.QuickScrollButtonsMode
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.ui.theme.NemuriTheme
 import org.nemuri.app.ui.theme.nemuriEffectsSpring
 import org.nemuri.app.ui.theme.nemuriFastSpatialSpring
@@ -300,7 +300,7 @@ fun NemuriSmartScrollPill(
 	enabled: Boolean = LocalLayoutStudioPrefs.current.isLastPositionPillEnabled,
 	visibleOverride: Boolean = true,
 ) {
-	val haptic = LocalHapticFeedback.current
+	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 	var savedReturnPosition by remember(adapter) { mutableStateOf<SavedScrollPosition?>(null) }
 	var isIdleFaded by remember(adapter) { mutableStateOf(false) }
@@ -365,7 +365,7 @@ fun NemuriSmartScrollPill(
 			modifier = Modifier
 				.clip(pillShape)
 				.clickable {
-					haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+					NemuriHaptics.tick(context)
 					when (displayedMode) {
 						SmartScrollPillMode.GO_TO_TOP -> {
 							savedReturnPosition = SavedScrollPosition(
@@ -421,7 +421,7 @@ fun BoxScope.NemuriFastScroller(
 	labelForIndex: ((Int) -> String?)? = null,
 ) {
 	val density = LocalDensity.current
-	val haptic = LocalHapticFeedback.current
+	val context = LocalContext.current
 	val latestLabelProvider by rememberUpdatedState(labelForIndex)
 
 	val isLongEnough by remember(adapter) {
@@ -479,15 +479,21 @@ fun BoxScope.NemuriFastScroller(
 			.fillMaxHeight()
 			.padding(top = topTrackPadding, bottom = bottomTrackPadding),
 	) {
-		val activeFraction = if (isDragging) dragFraction else adapter.scrollFraction
-		val usableTravelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
-		val thumbOffsetY = (activeFraction.coerceIn(0f, 1f) * usableTravelPx).roundToInt()
+		val currentCallout by remember(adapter, thumbHeightPx) {
+			derivedStateOf {
+				if (isDragging && latestLabelProvider != null) {
+					val targetIdx = adapter.targetIndexForFraction(dragFraction)
+					latestLabelProvider?.invoke(targetIdx)?.takeIf { it.isNotBlank() }
+				} else {
+					null
+				}
+			}
+		}
 
-		val currentCallout = if (isDragging && latestLabelProvider != null) {
-			val targetIdx = adapter.targetIndexForFraction(activeFraction)
-			latestLabelProvider?.invoke(targetIdx)?.takeIf { it.isNotBlank() }
-		} else {
-			null
+		fun computeThumbOffsetY(): Int {
+			val frac = if (isDragging) dragFraction else adapter.scrollFraction
+			val usableTravelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+			return (frac.coerceIn(0f, 1f) * usableTravelPx).roundToInt()
 		}
 
 		Box(modifier = Modifier.fillMaxHeight()) {
@@ -515,7 +521,7 @@ fun BoxScope.NemuriFastScroller(
 								val now = SystemClock.uptimeMillis()
 								if (forceHaptic || (nextLabel != null && nextLabel != lastCalloutLabel && now - lastHapticUptimeMs >= 36L)) {
 									lastHapticUptimeMs = now
-									haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+									NemuriHaptics.tick(context)
 								}
 								lastCalloutLabel = nextLabel
 							}
@@ -560,7 +566,7 @@ fun BoxScope.NemuriFastScroller(
 				)
 				Box(
 					modifier = Modifier
-						.offset { IntOffset(0, thumbOffsetY) }
+						.offset { IntOffset(0, computeThumbOffsetY()) }
 						.align(if (isLeftHanded) Alignment.TopStart else Alignment.TopEnd)
 						.padding(horizontal = 4.dp)
 						.width(thumbWidth)
@@ -574,7 +580,8 @@ fun BoxScope.NemuriFastScroller(
 			}
 
 			// Floating Callout Bubble beside thumb while dragging (unconstrained outside 26.dp rail)
-			if (currentCallout != null) {
+			val activeCallout = currentCallout
+			if (activeCallout != null) {
 				Box(
 					modifier = Modifier
 						.align(if (isLeftHanded) Alignment.TopStart else Alignment.TopEnd)
@@ -582,7 +589,7 @@ fun BoxScope.NemuriFastScroller(
 							start = if (isLeftHanded) 30.dp else 0.dp,
 							end = if (isLeftHanded) 0.dp else 30.dp,
 						)
-						.offset { IntOffset(0, thumbOffsetY) }
+						.offset { IntOffset(0, computeThumbOffsetY()) }
 						.height(thumbHeightDp),
 					contentAlignment = Alignment.Center,
 				) {
@@ -598,7 +605,7 @@ fun BoxScope.NemuriFastScroller(
 							modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
 						) {
 							Text(
-								text = currentCallout,
+								text = activeCallout,
 								style = MaterialTheme.typography.titleSmall,
 								fontWeight = FontWeight.ExtraBold,
 								color = NemuriTheme.colors.cyan,
@@ -627,7 +634,7 @@ fun NemuriQuickScrollButtons(
 	mode: QuickScrollButtonsMode = LocalLayoutStudioPrefs.current.quickScrollButtonsMode,
 	visibleOverride: Boolean = true,
 ) {
-	val haptic = LocalHapticFeedback.current
+	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 
 	val shouldShow by remember(adapter, mode, visibleOverride) {
@@ -679,7 +686,7 @@ fun NemuriQuickScrollButtons(
 								scope.launch { adapter.animateScrollBy(-step) }
 							},
 							onLongClick = {
-								haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+								NemuriHaptics.heavyClick(context)
 								scope.launch { adapter.scrollToItem(0, 0) }
 							},
 						),
@@ -712,7 +719,7 @@ fun NemuriQuickScrollButtons(
 							},
 							onLongClick = {
 								val lastIdx = (adapter.totalItemsCount - 1).coerceAtLeast(0)
-								haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+								NemuriHaptics.heavyClick(context)
 								scope.launch { adapter.scrollToItem(lastIdx, 0) }
 							},
 						),

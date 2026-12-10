@@ -43,6 +43,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -54,6 +55,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -75,6 +77,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -363,6 +366,14 @@ class ReaderActivity : FragmentActivity() {
 					}
 				}
 
+				LaunchedEffect(uiState.screenBrightnessOverride) {
+					val targetBrightness = uiState.screenBrightnessOverride
+						?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+					window.attributes = window.attributes.apply {
+						screenBrightness = targetBrightness
+					}
+				}
+
 				Box(modifier = Modifier.fillMaxSize()) {
 					var readerWantsSystemBars by remember { mutableStateOf(false) }
 					LaunchedEffect(readerWantsSystemBars, isAppLocked) {
@@ -493,12 +504,15 @@ private fun ReaderRootScreen(
 	var showAiPreviewSheet by remember { mutableStateOf(false) }
 	var aiPreviewPage by remember { mutableStateOf<ReaderPage?>(null) }
 	var quickActionPage by remember { mutableStateOf<ReaderPage?>(null) }
-	var compareSplitPage by remember { mutableStateOf<ReaderPage?>(null) }
 	var zoomCommandToken by remember { mutableStateOf(0) }
 	var zoomCommandDelta by remember { mutableStateOf(0) }
 	var showWhereWasIDialog by rememberSaveable { mutableStateOf(false) }
 	var tempHudHiddenInFullscreen by remember { mutableStateOf(false) }
 	var visibleCrossoverTitle by remember { mutableStateOf<String?>(null) }
+
+	BackHandler(enabled = showHud) {
+		showHud = false
+	}
 
 	BackHandler(enabled = uiState.isOcrLensActive || uiState.isFullPageTranslateVisible) {
 		viewModel.closeOcrLens()
@@ -526,8 +540,8 @@ private fun ReaderRootScreen(
 		)
 	}
 
-	LaunchedEffect(showAiPreviewSheet, compareSplitPage) {
-		onPreviewSheetVisibilityChange(showAiPreviewSheet || compareSplitPage != null)
+	LaunchedEffect(showAiPreviewSheet) {
+		onPreviewSheetVisibilityChange(showAiPreviewSheet)
 	}
 
 	val cfLauncher = rememberLauncherForActivityResult(CloudFlareActivity.Contract()) { solved ->
@@ -789,6 +803,7 @@ private fun ReaderRootScreen(
 		) {
 			val hudTopOffset by animateDpAsState(
 				targetValue = when {
+					showHud && uiState.scrubberEdge == ReaderScrubberEdge.TOP -> 116.dp
 					showHud -> 68.dp
 					uiState.isTopInfoStripEnabled -> 26.dp
 					else -> 6.dp
@@ -907,7 +922,7 @@ private fun ReaderRootScreen(
 							}
 						}
 					}
-					if (uiState.isCharacterCodexEnabled) {
+					if (uiState.isRecapCardEnabled || uiState.isCharacterCodexEnabled) {
 						IconButton(
 							onClick = {
 								showWhereWasIDialog = true
@@ -1057,6 +1072,11 @@ private fun ReaderRootScreen(
 		}
 
 		// Zero-Flash Chapter Crossover Toast Pill (respects Haptics toggle & never opens full HUD)
+		val crossoverTopPad = when {
+			showTopMicroBar && showStatusHud -> 62.dp
+			showTopMicroBar || showStatusHud -> 40.dp
+			else -> 14.dp
+		}
 		AnimatedVisibility(
 			visible = visibleCrossoverTitle != null && !showHud,
 			enter = fadeIn() + slideInVertically { -it },
@@ -1064,7 +1084,7 @@ private fun ReaderRootScreen(
 			modifier = Modifier
 				.align(Alignment.TopCenter)
 				.statusBarsPadding()
-				.padding(top = 14.dp),
+				.padding(top = crossoverTopPad),
 		) {
 			Surface(
 				color = NemuriTheme.colors.dock.copy(alpha = 0.92f),
@@ -1386,7 +1406,7 @@ private fun ReaderRootScreen(
 								Icon(
 									imageVector = Icons.Default.AutoAwesome,
 									contentDescription = "Enhance",
-									tint = if (showEnhanceSheet || isUpscaleOrWarmActive) {
+									tint = if (showEnhanceSheet || isEnhanceActive) {
 										MaterialTheme.colorScheme.primary
 									} else {
 										NemuriTheme.colors.cyan
@@ -1404,7 +1424,7 @@ private fun ReaderRootScreen(
 									},
 									maxLines = 1,
 								)
-								if (isUpscaleOrWarmActive) {
+								if (isEnhanceActive) {
 									Box(
 										modifier = Modifier
 											.size(6.dp)
@@ -1514,20 +1534,6 @@ private fun ReaderRootScreen(
 		)
 	}
 
-	val activeComparePage = compareSplitPage
-	if (activeComparePage != null) {
-		ShaderSplitPreviewDialog(
-			page = activeComparePage,
-			config = uiState.shaderConfig,
-			isNeuralActive = uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel,
-			neuralModelLabel = uiState.activeNeuralModelLabel,
-			neuralRevision = uiState.neuralRevision,
-			loadOriginalPage = viewModel::loadRawPageImage,
-			loadEnhancedPage = viewModel::loadPageImage,
-			onDismiss = { compareSplitPage = null },
-		)
-	}
-
 	if (showAiPreviewSheet) {
 		val targetPreviewPage = aiPreviewPage ?: uiState.pages.getOrNull(uiState.currentPageIndex)
 		var resolvedRawUri by remember(targetPreviewPage?.id) { mutableStateOf<Uri?>(null) }
@@ -1554,12 +1560,17 @@ private fun ReaderRootScreen(
 			activeDelegateLabel = uiState.activeNeuralDelegate,
 			hasReadyNeuralModel = uiState.hasReadyNeuralModel,
 			isWarmBedtimeActive = uiState.colorFilter.isBookBackground || uiState.colorWarmth > 0.05f,
+			isAmoledNightMode = uiState.isAmoledNightMode,
+			isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 			previewUri = resolvedRawUri,
 			enhancedPreviewUri = resolvedEnhancedUri,
 			previewModel = targetPreviewPage?.toMangaPage(),
 			onSelectShaderPreset = viewModel::setShaderPreset,
 			onSetInkLevels = viewModel::setShaderInkLevels,
 			onSetDescreen = viewModel::setShaderDescreen,
+			onSetShaderStrength = viewModel::setShaderStrength,
+			onSetAmoledNightMode = viewModel::setAmoledNightMode,
+			onSetAmbientGlowEnabled = viewModel::setAmbientGlowEnabled,
 			onSetNeuralUpscaleEnabled = viewModel::setNeuralUpscaleEnabled,
 			onSelectNeuralAccelerator = viewModel::setNeuralAccelerator,
 			onApplyBedtimeWarmPreset = viewModel::applyBedtimeWarmPreset,
@@ -1967,6 +1978,14 @@ private fun MangaReaderViewport(
 		var webtoonZoom by remember { mutableStateOf(1f) }
 		var webtoonPanX by remember { mutableStateOf(0f) }
 		var webtoonViewportWidthPx by remember { mutableStateOf(1f) }
+		val animatedWebtoonZoom by animateFloatAsState(
+			targetValue = webtoonZoom,
+			label = "webtoon_zoom",
+		)
+		val animatedWebtoonPanX by animateFloatAsState(
+			targetValue = webtoonPanX,
+			label = "webtoon_pan_x",
+		)
 
 		LaunchedEffect(zoomCommandToken) {
 			if (zoomCommandToken > 0 && zoomCommandDelta != 0) {
@@ -2012,9 +2031,9 @@ private fun MangaReaderViewport(
 
 		LaunchedEffect(listState, pages) {
 			onRegisterVolumeHandler { forward ->
-				val target = (listState.firstVisibleItemIndex + if (forward) 1 else -1)
-					.coerceIn(0, pages.lastIndex)
-				coroutineScope.launch { listState.animateScrollToItem(target) }
+				val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
+				val deltaPx = viewportPx * 0.82f * if (forward) 1f else -1f
+				coroutineScope.launch { listState.animateScrollBy(deltaPx) }
 			}
 		}
 
@@ -2026,12 +2045,12 @@ private fun MangaReaderViewport(
 			when (resolveTapZoneAction(normX, normY, currentTapZoneMode, isRtl = false, isWebtoon = true)) {
 				TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
 				TapZoneAction.PREV -> {
-					val target = (listState.firstVisibleItemIndex - 1).coerceAtLeast(0)
-					coroutineScope.launch { listState.animateScrollToItem(target) }
+					val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
+					coroutineScope.launch { listState.animateScrollBy(-viewportPx * 0.82f) }
 				}
 				TapZoneAction.NEXT -> {
-					val target = (listState.firstVisibleItemIndex + 1).coerceAtMost(pages.lastIndex)
-					coroutineScope.launch { listState.animateScrollToItem(target) }
+					val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
+					coroutineScope.launch { listState.animateScrollBy(viewportPx * 0.82f) }
 				}
 			}
 		}
@@ -2111,9 +2130,9 @@ private fun MangaReaderViewport(
 				modifier = Modifier
 					.fillMaxSize()
 					.graphicsLayer {
-						scaleX = webtoonZoom
-						scaleY = webtoonZoom
-						translationX = webtoonPanX
+						scaleX = animatedWebtoonZoom
+						scaleY = animatedWebtoonZoom
+						translationX = animatedWebtoonPanX
 					},
 			) {
 				items(
@@ -2135,6 +2154,9 @@ private fun MangaReaderViewport(
 						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						cachedPageSize = viewModel.getCachedPageSize(page.id),
 						loadPage = viewModel::loadPageImage,
+						loadRawPage = viewModel::loadRawPage,
+						peekUpscaledPage = viewModel::peekUpscaledPage,
+						upscalePage = viewModel::upscaleResolvedPage,
 						onTapNormalized = ::handleWebtoonTap,
 						onLongPress = { latestOnLongPressPage(page) },
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
@@ -2161,7 +2183,7 @@ private fun MangaReaderViewport(
 		val maxDimDp = maxOf(config.screenWidthDp, config.screenHeightDp)
 		val isFoldableUnfolded = minDimDp >= 580 && (maxDimDp.toFloat() / minDimDp.toFloat().coerceAtLeast(1f)) < 1.65f
 		val useDoublePages = (uiState.readerMode == ReaderMode.STANDARD || uiState.readerMode == ReaderMode.REVERSED) &&
-			((isLandscapeViewport && uiState.isDoubleOnLandscape) || (isFoldableUnfolded && uiState.isDoubleOnFoldable))
+			(uiState.isManualDoublePageEnabled || (isLandscapeViewport && uiState.isDoubleOnLandscape) || (isFoldableUnfolded && uiState.isDoubleOnFoldable))
 
 		val isRtl = uiState.readerMode == ReaderMode.REVERSED
 		val spreadSlots = remember(
@@ -2173,6 +2195,7 @@ private fun MangaReaderViewport(
 			uiState.manualWholePageIds,
 			uiState.boundsRevision,
 			uiState.doublePagesSensitivity,
+			uiState.isDoublePageShiftCover,
 		) {
 			ReaderSpreadAndSliverEngine.buildSlots(
 				pages = pages,
@@ -2184,6 +2207,7 @@ private fun MangaReaderViewport(
 				doublePagesSensitivity = uiState.doublePagesSensitivity,
 				sizeProvider = viewModel::getCachedPageSize,
 				isWebtoon = false,
+				shiftCoverPage = uiState.isDoublePageShiftCover,
 			)
 		}
 
@@ -2331,6 +2355,9 @@ private fun MangaReaderViewport(
 						splitHalf = slot.splitHalf,
 						cachedPageSize = cachedSize,
 						loadPage = viewModel::loadPageImage,
+						loadRawPage = viewModel::loadRawPage,
+						peekUpscaledPage = viewModel::peekUpscaledPage,
+						upscalePage = viewModel::upscaleResolvedPage,
 						onTapNormalized = ::handlePagedTap,
 						onLongPress = { latestOnLongPressPage(firstPage) },
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
@@ -2349,7 +2376,8 @@ private fun MangaReaderViewport(
 							border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
 							modifier = Modifier
 								.align(Alignment.BottomCenter)
-								.padding(bottom = 14.dp)
+								.navigationBarsPadding()
+								.padding(bottom = if (uiState.scrubberEdge == ReaderScrubberEdge.BOTTOM) 128.dp else 72.dp)
 								.clip(pillShape)
 								.clickable { viewModel.toggleWidePageSplit(firstPage.id, isSplit) },
 						) {
@@ -2398,6 +2426,9 @@ private fun MangaReaderViewport(
 						pageRetrySignal = uiState.pageRetrySignal,
 						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						loadPage = viewModel::loadPageImage,
+						loadRawPage = viewModel::loadRawPage,
+						peekUpscaledPage = viewModel::peekUpscaledPage,
+						upscalePage = viewModel::upscaleResolvedPage,
 						onTapNormalized = { nx, ny -> handlePagedTap(nx * 0.5f, ny) },
 						onLongPress = { latestOnLongPressPage(leftPage) },
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
@@ -2426,6 +2457,9 @@ private fun MangaReaderViewport(
 						pageRetrySignal = uiState.pageRetrySignal,
 						isSeamlessStitchEnabled = uiState.isSeamlessStitchEnabled,
 						loadPage = viewModel::loadPageImage,
+						loadRawPage = viewModel::loadRawPage,
+						peekUpscaledPage = viewModel::peekUpscaledPage,
+						upscalePage = viewModel::upscaleResolvedPage,
 						onTapNormalized = { nx, ny -> handlePagedTap(0.5f + nx * 0.5f, ny) },
 						onLongPress = { latestOnLongPressPage(rightPage) },
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
@@ -2522,6 +2556,9 @@ private fun SsivPageView(
 	splitHalf: SplitHalf? = null,
 	cachedPageSize: android.util.Size? = null,
 	loadPage: suspend (ReaderPage, Boolean) -> Result<Pair<Uri, Rect?>>,
+	loadRawPage: (suspend (ReaderPage, Boolean) -> Result<Pair<Uri, Rect?>>)? = null,
+	peekUpscaledPage: ((Uri, Rect?) -> Pair<Uri, Rect?>?)? = null,
+	upscalePage: (suspend (ReaderPage, Uri, Rect?) -> Result<Pair<Uri, Rect?>>)? = null,
 	onTapNormalized: (Float, Float) -> Unit,
 	onLongPress: () -> Unit = {},
 	onWebViewChallengeLaunched: () -> Unit = {},
@@ -2563,17 +2600,39 @@ private fun SsivPageView(
 		if (resolved == null) {
 			imageReady = false
 		}
-		loadPage(page, retryToken > 0)
-			.onSuccess { newPair ->
-				if (resolved?.first != newPair.first) {
-					imageReady = false
+		if (loadRawPage != null && upscalePage != null) {
+			loadRawPage(page, retryToken > 0)
+				.onSuccess { rawPair ->
+					val preUpscaled = peekUpscaledPage?.invoke(rawPair.first, rawPair.second)
+					if (preUpscaled != null) {
+						resolved = preUpscaled
+					} else {
+						resolved = rawPair
+						upscalePage(page, rawPair.first, rawPair.second)
+							.onSuccess { upscaledPair ->
+								if (upscaledPair.first != rawPair.first) {
+									resolved = upscaledPair
+								}
+							}
+					}
 				}
-				resolved = newPair
-			}
-			.onFailure { err ->
-				errorThrowable = err
-				errorText = err.getDisplayMessage(context.resources)
-			}
+				.onFailure { err ->
+					errorThrowable = err
+					errorText = err.getDisplayMessage(context.resources)
+				}
+		} else {
+			loadPage(page, retryToken > 0)
+				.onSuccess { newPair ->
+					if (resolved?.first != newPair.first) {
+						imageReady = false
+					}
+					resolved = newPair
+				}
+				.onFailure { err ->
+					errorThrowable = err
+					errorText = err.getDisplayMessage(context.resources)
+				}
+		}
 	}
 
 	// Webtoon strips use exact integer pixel heights without aspect clamping so consecutive slices join with 0px seam.
@@ -2585,6 +2644,8 @@ private fun SsivPageView(
 				val bounds = resolved?.second
 				val h = if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
 					((w.toLong() * bounds.height()) / bounds.width()).toInt().coerceAtLeast(1)
+				} else if (cachedPageSize != null && cachedPageSize.width > 0 && cachedPageSize.height > 0) {
+					((w.toLong() * cachedPageSize.height) / cachedPageSize.width).toInt().coerceAtLeast(1)
 				} else {
 					(w * 1.42f).roundToInt().coerceAtLeast(1)
 				}
@@ -2716,8 +2777,11 @@ private fun SsivPageView(
 					}
 					val tagKey = "${stitchKey}_${uri}_${bitmapConfig.name}_${splitHalf?.name}_${splitRect?.flattenToString()}"
 					if (holder.imageKey != tagKey) {
+						val isFirstLoad = holder.imageKey == null
 						holder.imageKey = tagKey
-						imageReady = false
+						if (isFirstLoad) {
+							imageReady = false
+						}
 						val isLowRam = (ssiv.context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
 							?.isLowRamDevice == true
 						ssiv.bitmapDecoderFactory = AvifCapableImageDecoder.Factory(bitmapConfig)
@@ -2827,7 +2891,7 @@ private fun SsivPageView(
 							),
 							modifier = Modifier.fillMaxWidth(),
 						) {
-							Text("🔄 Retry Page (Bypass Cache)", fontWeight = FontWeight.Bold)
+							Text("Retry Page (Bypass Cache)", fontWeight = FontWeight.Bold)
 						}
 						if (challenge != null || webViewFallbackUrl != null) {
 							OutlinedButton(
@@ -2853,7 +2917,7 @@ private fun SsivPageView(
 								border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.6f)),
 								modifier = Modifier.fillMaxWidth(),
 							) {
-								Text("🌐 Solve / Open Source in WebView", color = NemuriTheme.colors.cyan)
+								Text("Solve / Open Source in WebView", color = NemuriTheme.colors.cyan)
 							}
 						}
 						if (onFindAlternative != null) {
@@ -3237,11 +3301,12 @@ private fun ReaderNavigatorModalSheet(
 		contentColor = NemuriTheme.colors.textPrimary,
 		shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
 	) {
+		val adaptiveMaxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
 				.let { mod ->
-					if (isExpandedFullscreen) mod.fillMaxHeight(0.95f) else mod.height(510.dp)
+					if (isExpandedFullscreen) mod.fillMaxHeight(0.95f) else mod.heightIn(max = adaptiveMaxSheetHeight)
 				}
 				.animateContentSize()
 				.navigationBarsPadding()
@@ -4000,7 +4065,9 @@ private fun ReaderPageQuickSheet(
 		},
 	) {
 		Column(
-			modifier = Modifier.fillMaxWidth(),
+			modifier = Modifier
+				.fillMaxWidth()
+				.verticalScroll(rememberScrollState()),
 			verticalArrangement = Arrangement.spacedBy(10.dp),
 		) {
 			Row(
@@ -4009,7 +4076,7 @@ private fun ReaderPageQuickSheet(
 			) {
 				ReaderQuickActionTile(
 					icon = Icons.Default.Download,
-					label = "💾 Save Page",
+					label = "Save Page",
 					onClick = {
 						NemuriHaptics.click(context)
 						viewModel.savePageToGallery(page)
@@ -4019,7 +4086,7 @@ private fun ReaderPageQuickSheet(
 				)
 				ReaderQuickActionTile(
 					icon = Icons.Default.Share,
-					label = "📤 Share Page",
+					label = "Share Page",
 					onClick = {
 						NemuriHaptics.click(context)
 						viewModel.sharePage(page) { chooser ->
@@ -4036,7 +4103,7 @@ private fun ReaderPageQuickSheet(
 			) {
 				ReaderQuickActionTile(
 					icon = Icons.Default.Translate,
-					label = "🔍 Spot OCR",
+					label = "Spot OCR",
 					onClick = {
 						NemuriHaptics.click(context)
 						viewModel.setOcrLensActive(true)
@@ -4046,7 +4113,7 @@ private fun ReaderPageQuickSheet(
 				)
 				ReaderQuickActionTile(
 					icon = Icons.Default.Image,
-					label = "🖼️ Set Cover",
+					label = "Set Cover",
 					onClick = {
 						NemuriHaptics.click(context)
 						viewModel.setPageAsMangaCover(page)
@@ -4520,10 +4587,31 @@ private fun ReaderMovableCapsuleScrubber(
 	val verticalCapsuleShape = NemuriTheme.shape(20.dp)
 	val horizontalNavShape = NemuriTheme.shape(13.dp)
 	val horizontalCapsuleShape = NemuriTheme.shape(21.dp)
+	val previewPct = (progress * 100f).roundToInt().coerceIn(0, 100)
 
-	if (edge.isVertical) {
+	@Composable
+	fun ScrubberPreviewBadge() {
+		if (!isTrackScrubbing) return
+		Surface(
+			color = NemuriTheme.colors.dock.copy(alpha = 0.96f),
+			shape = NemuriTheme.shapes.pillOrSquare,
+			border = BorderStroke(1.dp, accentColor.copy(alpha = 0.72f)),
+			shadowElevation = 8.dp,
+		) {
+			Text(
+				text = "Page $shownDisplayNumber / $totalDisplayNumber • $previewPct%",
+				style = MaterialTheme.typography.labelMedium,
+				fontWeight = FontWeight.Bold,
+				color = accentColor,
+				maxLines = 1,
+				modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+			)
+		}
+	}
+
+	@Composable
+	fun VerticalScrubberColumn() {
 		Column(
-			modifier = dragSnapModifier,
 			horizontalAlignment = Alignment.CenterHorizontally,
 			verticalArrangement = Arrangement.spacedBy(8.dp),
 		) {
@@ -4664,9 +4752,12 @@ private fun ReaderMovableCapsuleScrubber(
 				}
 			}
 		}
-	} else {
+	}
+
+	@Composable
+	fun HorizontalScrubberRow() {
 		Row(
-			modifier = dragSnapModifier.fillMaxWidth(),
+			modifier = Modifier.fillMaxWidth(),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(8.dp),
 		) {
@@ -4817,6 +4908,36 @@ private fun ReaderMovableCapsuleScrubber(
 						modifier = Modifier.size(20.dp),
 					)
 				}
+			}
+		}
+	}
+
+	if (edge.isVertical) {
+		Row(
+			modifier = dragSnapModifier,
+			verticalAlignment = Alignment.CenterVertically,
+			horizontalArrangement = Arrangement.spacedBy(10.dp),
+		) {
+			if (edge == ReaderScrubberEdge.RIGHT) {
+				ScrubberPreviewBadge()
+				VerticalScrubberColumn()
+			} else {
+				VerticalScrubberColumn()
+				ScrubberPreviewBadge()
+			}
+		}
+	} else {
+		Column(
+			modifier = dragSnapModifier.fillMaxWidth(),
+			horizontalAlignment = Alignment.CenterHorizontally,
+			verticalArrangement = Arrangement.spacedBy(10.dp),
+		) {
+			if (edge == ReaderScrubberEdge.BOTTOM) {
+				ScrubberPreviewBadge()
+				HorizontalScrubberRow()
+			} else {
+				HorizontalScrubberRow()
+				ScrubberPreviewBadge()
 			}
 		}
 	}
@@ -5041,258 +5162,6 @@ private fun applyShaderToSsiv(
 			)
 		} else {
 			ssiv.setLayerType(View.LAYER_TYPE_NONE, null)
-		}
-	}
-}
-
-@Composable
-private fun ShaderSplitPreviewDialog(
-	page: ReaderPage,
-	config: ReaderShaderConfig,
-	isNeuralActive: Boolean,
-	neuralModelLabel: String,
-	neuralRevision: Int,
-	loadOriginalPage: suspend (ReaderPage) -> Result<Pair<Uri, Rect?>>,
-	loadEnhancedPage: suspend (ReaderPage, Boolean) -> Result<Pair<Uri, Rect?>>,
-	onDismiss: () -> Unit,
-) {
-	val context = LocalContext.current
-	var origBitmap by remember(page.id) { mutableStateOf<Bitmap?>(null) }
-	var enhBitmap by remember(page.id, neuralRevision) { mutableStateOf<Bitmap?>(null) }
-	var loadFailed by remember(page.id) { mutableStateOf(false) }
-	var splitFraction by remember { mutableStateOf(0.5f) }
-
-	suspend fun decodeUriBitmap(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
-		runCatching {
-			val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-			context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-			var sample = 1
-			while ((opts.outWidth / sample) > 1440 || (opts.outHeight / sample) > 2200) {
-				sample *= 2
-			}
-			val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-			context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
-		}.getOrNull()
-	}
-
-	DisposableEffect(Unit) {
-		onDispose {
-			val o = origBitmap
-			val e = enhBitmap
-			origBitmap = null
-			enhBitmap = null
-			if (e != null && e !== o && !e.isRecycled) e.recycle()
-			if (o != null && !o.isRecycled) o.recycle()
-		}
-	}
-
-	LaunchedEffect(page.id, neuralRevision, isNeuralActive) {
-		loadFailed = false
-		val prevO = origBitmap
-		val prevE = enhBitmap
-		origBitmap = null
-		enhBitmap = null
-		if (prevE != null && prevE !== prevO && !prevE.isRecycled) prevE.recycle()
-		if (prevO != null && !prevO.isRecycled) prevO.recycle()
-
-		val origUri = withContext(Dispatchers.IO) { loadOriginalPage(page).getOrNull()?.first }
-		val loadedOrig = origUri?.let { decodeUriBitmap(it) }
-		origBitmap = loadedOrig
-		if (loadedOrig == null) {
-			loadFailed = true
-			return@LaunchedEffect
-		}
-		enhBitmap = if (isNeuralActive) {
-			val enhUri = withContext(Dispatchers.IO) { loadEnhancedPage(page, false).getOrNull()?.first }
-			if (enhUri != null && enhUri != origUri) {
-				decodeUriBitmap(enhUri) ?: loadedOrig
-			} else {
-				loadedOrig
-			}
-		} else {
-			loadedOrig
-		}
-	}
-
-	val enhancedSummary = remember(config, isNeuralActive, neuralModelLabel) {
-		when {
-			isNeuralActive && config.isActive -> "Neural 2x + ${config.summaryLabel()}"
-			isNeuralActive -> "Neural 2x ($neuralModelLabel)"
-			else -> config.summaryLabel()
-		}
-	}
-
-	Dialog(
-		onDismissRequest = onDismiss,
-		properties = DialogProperties(
-			usePlatformDefaultWidth = false,
-			securePolicy = SecureFlagPolicy.SecureOff,
-		),
-	) {
-		Surface(
-			color = NemuriTheme.colors.sheet,
-			shape = RoundedCornerShape(18.dp),
-			modifier = Modifier
-				.fillMaxSize()
-				.padding(14.dp),
-		) {
-			Column(modifier = Modifier.fillMaxSize()) {
-				Row(
-					modifier = Modifier
-						.fillMaxWidth()
-						.padding(horizontal = 16.dp, vertical = 10.dp),
-					horizontalArrangement = Arrangement.SpaceBetween,
-					verticalAlignment = Alignment.CenterVertically,
-				) {
-					Column(modifier = Modifier.weight(1f)) {
-						Text("Upscaler Split Preview", style = MaterialTheme.typography.titleMedium, color = NemuriTheme.colors.textPrimary)
-						Text("Left: Original • Right: $enhancedSummary", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
-					}
-					TextButton(onClick = onDismiss) {
-						Text("Done", color = NemuriTheme.colors.cyan)
-					}
-				}
-
-				BoxWithConstraints(
-					modifier = Modifier
-						.weight(1f)
-						.fillMaxWidth()
-						.background(Color.Black)
-						.pointerInput(Unit) {
-							detectHorizontalDragGestures { change, _ ->
-								change.consume()
-								if (size.width > 0) {
-									splitFraction = (change.position.x / size.width.toFloat()).coerceIn(0.1f, 0.9f)
-								}
-							}
-						},
-					contentAlignment = Alignment.Center,
-				) {
-					val leftBmp = origBitmap
-					val rightBmp = enhBitmap
-					when {
-						loadFailed -> {
-							Text(
-								text = "Unable to decode page preview",
-								style = MaterialTheme.typography.bodyMedium,
-								color = NemuriTheme.colors.textMuted,
-							)
-						}
-
-						leftBmp == null || rightBmp == null -> {
-							CircularProgressIndicator(color = NemuriTheme.colors.cyan)
-						}
-
-						else -> {
-							val leftShape = remember(splitFraction) {
-								GenericShape { size, _ ->
-									addRect(ComposeRect(0f, 0f, size.width * splitFraction, size.height))
-								}
-							}
-							val rightShape = remember(splitFraction) {
-								GenericShape { size, _ ->
-									addRect(ComposeRect(size.width * splitFraction, 0f, size.width, size.height))
-								}
-							}
-
-							AndroidView(
-								factory = { ctx ->
-									ImageView(ctx).apply {
-										scaleType = ImageView.ScaleType.FIT_CENTER
-									}
-								},
-								update = { iv -> iv.setImageBitmap(leftBmp) },
-								onRelease = { it.setImageBitmap(null) },
-								modifier = Modifier
-									.fillMaxSize()
-									.clip(leftShape),
-							)
-
-							AndroidView(
-								factory = { ctx ->
-									ImageView(ctx).apply {
-										scaleType = ImageView.ScaleType.FIT_CENTER
-									}
-								},
-								update = { iv ->
-									iv.setImageBitmap(rightBmp)
-									val desired = AppliedShaderState(if (config.isActive) (config to 2.0f) else null)
-									if (iv.tag != desired) {
-										iv.tag = desired
-										if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && config.isActive) {
-											iv.setRenderEffect(UpscaleEffect.create(2.0f, config))
-										} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-											iv.setRenderEffect(null)
-										}
-									}
-								},
-								onRelease = {
-									it.setImageBitmap(null)
-									if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-										it.setRenderEffect(null)
-									}
-								},
-								modifier = Modifier
-									.fillMaxSize()
-									.clip(rightShape),
-							)
-
-							// Split divider line & Original / Enhanced corner labels
-							Box(
-								modifier = Modifier
-									.align(Alignment.TopStart)
-									.offset(x = maxWidth * splitFraction - 1.dp)
-									.width(2.dp)
-									.fillMaxHeight()
-									.background(NemuriTheme.colors.cyan),
-							)
-							val badgeLabelShape = NemuriTheme.shape(6.dp)
-							Surface(
-								color = Color.Black.copy(alpha = 0.65f),
-								shape = badgeLabelShape,
-								modifier = Modifier
-									.align(Alignment.TopStart)
-									.padding(10.dp),
-							) {
-								Text(
-									text = "Original",
-									style = MaterialTheme.typography.labelSmall,
-									color = Color.White,
-									modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-								)
-							}
-							Surface(
-								color = NemuriTheme.colors.dock.copy(alpha = 0.85f),
-								shape = badgeLabelShape,
-								modifier = Modifier
-									.align(Alignment.TopEnd)
-									.padding(10.dp),
-							) {
-								Text(
-									text = "Enhanced",
-									style = MaterialTheme.typography.labelSmall,
-									color = NemuriTheme.colors.cyan,
-									modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-								)
-							}
-						}
-					}
-				}
-
-				Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-					Text(
-						text = "Drag split line (${(splitFraction * 100f).roundToInt()}%)",
-						style = MaterialTheme.typography.labelSmall,
-						color = NemuriTheme.colors.textMuted,
-					)
-					Slider(
-						value = splitFraction,
-						onValueChange = { splitFraction = it },
-						valueRange = 0.1f..0.9f,
-						colors = SliderDefaults.colors(thumbColor = NemuriTheme.colors.cyan, activeTrackColor = NemuriTheme.colors.cyan),
-					)
-				}
-			}
 		}
 	}
 }

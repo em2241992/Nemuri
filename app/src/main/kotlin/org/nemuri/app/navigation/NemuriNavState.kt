@@ -23,6 +23,9 @@ class NemuriNavController(initialTab: AppTab = AppTab.LIBRARY) {
 	var currentTab by mutableStateOf(initialTab)
 		private set
 
+	var lastTransitionWasPop by mutableStateOf(false)
+		private set
+
 	val backStack = mutableStateListOf<AppDestination>(AppDestination.TabRoot(initialTab))
 
 	val currentDestination: AppDestination
@@ -32,6 +35,7 @@ class NemuriNavController(initialTab: AppTab = AppTab.LIBRARY) {
 		get() = currentDestination is AppDestination.TabRoot
 
 	fun selectTab(tab: AppTab) {
+		lastTransitionWasPop = false
 		currentTab = tab
 		backStack.clear()
 		backStack.add(AppDestination.TabRoot(tab))
@@ -43,10 +47,12 @@ class NemuriNavController(initialTab: AppTab = AppTab.LIBRARY) {
 			return
 		}
 		if (backStack.lastOrNull() == destination) return
+		lastTransitionWasPop = false
 		backStack.add(destination)
 	}
 
 	fun completeMigration(oldMangaId: Long, migratedMangaId: Long, migratedSourceName: String?) {
+		lastTransitionWasPop = false
 		if (backStack.lastOrNull() is AppDestination.MigrateManga) {
 			backStack.removeAt(backStack.lastIndex)
 		}
@@ -63,19 +69,26 @@ class NemuriNavController(initialTab: AppTab = AppTab.LIBRARY) {
 
 	fun popBackStack(): Boolean {
 		if (backStack.size > 1) {
+			lastTransitionWasPop = true
 			backStack.removeAt(backStack.lastIndex)
 			return true
 		}
 		val root = backStack.firstOrNull()
 		if (root is AppDestination.TabRoot && root.tab != AppTab.LIBRARY) {
-			selectTab(AppTab.LIBRARY)
+			lastTransitionWasPop = true
+			currentTab = AppTab.LIBRARY
+			backStack.clear()
+			backStack.add(AppDestination.TabRoot(AppTab.LIBRARY))
 			return true
 		}
 		return false
 	}
 
 	fun popToRoot(tab: AppTab = currentTab) {
-		selectTab(tab)
+		lastTransitionWasPop = true
+		currentTab = tab
+		backStack.clear()
+		backStack.add(AppDestination.TabRoot(tab))
 	}
 
 	fun consumeIntent(intent: Intent?) {

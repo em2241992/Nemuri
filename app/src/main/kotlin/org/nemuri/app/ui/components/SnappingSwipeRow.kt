@@ -30,13 +30,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.ui.theme.NemuriTheme
 import org.nemuri.app.ui.theme.nemuriSpatialSpring
 import kotlin.math.abs
@@ -70,8 +70,8 @@ fun SnappingSwipeRow(
 		return
 	}
 
+	val context = LocalContext.current
 	val density = LocalDensity.current
-	val haptic = LocalHapticFeedback.current
 	val scope = rememberCoroutineScope()
 	val thresholdPx = with(density) { 84.dp.toPx() }
 	val maxOffsetPx = with(density) { 126.dp.toPx() }
@@ -111,7 +111,7 @@ fun SnappingSwipeRow(
 					else -> 0
 				}
 				if (nextDir != 0 && nextDir != armedDirection) {
-					haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+					NemuriHaptics.heavyClick(context)
 				}
 				armedDirection = nextDir
 				scope.launch {

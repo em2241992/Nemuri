@@ -523,10 +523,6 @@ fun ReaderEnhanceSheet(
 							listOf(
 								Triple("Grayscale", cf.isGrayscale) { viewModel.setColorFilter(cf.copy(isGrayscale = !cf.isGrayscale)) },
 								Triple("Invert", cf.isInverted) { viewModel.setColorFilter(cf.copy(isInverted = !cf.isInverted)) },
-								Triple("Warm Book", isWarmActive) {
-									val nextWarmth = if (isWarmActive) 0f else 0.45f
-									viewModel.setColorWarmth(nextWarmth)
-								},
 							).forEach { (label, active, toggle) ->
 								val presetShape = NemuriTheme.shapes.chipShape
 								Surface(
@@ -602,6 +598,8 @@ fun ReaderEnhanceSheet(
 						shaderConfig = uiState.shaderConfig,
 						isNeuralUpscaleEnabled = uiState.isNeuralUpscaleEnabled,
 						isWarmBedtimeActive = isWarmActive,
+						isAmoledNightMode = uiState.isAmoledNightMode,
+						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
 						activeDelegateBadge = inlineDelegateBadge,
 						previewUri = inlineRawUri,
 						enhancedPreviewUri = inlineEnhancedUri,

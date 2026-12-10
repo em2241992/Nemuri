@@ -13,16 +13,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.nemuri.app.core.os.NemuriHaptics
 
 /**
  * 2-finger pinch gesture to step grid column counts up/down without consuming single-finger scrolls or taps.
@@ -35,7 +35,7 @@ fun Modifier.pinchToStepColumns(
 	onStepColumns: (Int) -> Unit,
 ): Modifier = composed {
 	if (!enabled) return@composed this
-	val haptic = LocalHapticFeedback.current
+	val context = LocalContext.current
 	val latestColumns by rememberUpdatedState(currentColumns)
 	val latestCallback by rememberUpdatedState(onStepColumns)
 
@@ -55,7 +55,7 @@ fun Modifier.pinchToStepColumns(
 							zoomAccumulator >= 1.25f -> {
 								val next = (latestColumns - 1).coerceIn(minColumns, maxColumns)
 								if (next != latestColumns) {
-									haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+									NemuriHaptics.tick(context)
 									latestCallback(next)
 								}
 								zoomAccumulator = 1f
@@ -65,7 +65,7 @@ fun Modifier.pinchToStepColumns(
 							zoomAccumulator <= 0.80f -> {
 								val next = (latestColumns + 1).coerceIn(minColumns, maxColumns)
 								if (next != latestColumns) {
-									haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+									NemuriHaptics.tick(context)
 									latestCallback(next)
 								}
 								zoomAccumulator = 1f
@@ -92,7 +92,7 @@ fun <T> Modifier.gridDragRangeSelect(
 	onSelectionChange: (Set<T>) -> Unit,
 ): Modifier = composed {
 	if (!enabled) return@composed this
-	val haptic = LocalHapticFeedback.current
+	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 	val edgeBandPx = with(LocalDensity.current) { 56.dp.toPx() }
 	val latestIds by rememberUpdatedState(orderedIds)
@@ -123,7 +123,7 @@ fun <T> Modifier.gridDragRangeSelect(
 				val anchorIdx = findGridIndexAt(startOffset) ?: return@detectDragGesturesAfterLongPress
 				val anchorId = latestIds[anchorIdx]
 				val targetSelect = anchorId !in latestSelected
-				haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+				NemuriHaptics.heavyClick(context)
 				latestCallback(
 					if (targetSelect) latestSelected + anchorId else latestSelected - anchorId,
 				)
@@ -137,7 +137,7 @@ fun <T> Modifier.gridDragRangeSelect(
 		)
 	}.let { baseModifier ->
 		// Track pointer coordinates synchronously via stateful closure inside a single detectDragGesturesAfterLongPress block
-		val haptic2 = LocalHapticFeedback.current
+		val context2 = LocalContext.current
 		val scope2 = rememberCoroutineScope()
 		val edgePx = with(LocalDensity.current) { 56.dp.toPx() }
 		val idsState by rememberUpdatedState(orderedIds)
@@ -202,7 +202,7 @@ fun <T> Modifier.gridDragRangeSelect(
 							val idx = findIdIndexAt(currentPointer)
 							if (idx != null && idx != lastHoveredIndex) {
 								lastHoveredIndex = idx
-								haptic2.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+								NemuriHaptics.tick(context2)
 								applyRange(idx)
 							}
 							delay(16L)
@@ -220,7 +220,7 @@ fun <T> Modifier.gridDragRangeSelect(
 					baseSelection = selState
 					val anchorId = idsState[startIdx]
 					selectMode = anchorId !in baseSelection
-					haptic2.performHapticFeedback(HapticFeedbackType.LongPress)
+					NemuriHaptics.heavyClick(context2)
 					applyRange(startIdx)
 				},
 				onDragEnd = {
@@ -242,7 +242,7 @@ fun <T> Modifier.gridDragRangeSelect(
 					val hovered = findIdIndexAt(change.position)
 					if (hovered != null && hovered != lastHoveredIndex) {
 						lastHoveredIndex = hovered
-						haptic2.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+						NemuriHaptics.tick(context2)
 						applyRange(hovered)
 					}
 					updateAutoScroll()
@@ -264,7 +264,7 @@ fun <T> Modifier.listDragRangeSelect(
 	onSelectionChange: (Set<T>) -> Unit,
 ): Modifier = composed {
 	if (!enabled) return@composed this
-	val haptic = LocalHapticFeedback.current
+	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 	val edgePx = with(LocalDensity.current) { 56.dp.toPx() }
 	val idsState by rememberUpdatedState(orderedIds)
@@ -328,7 +328,7 @@ fun <T> Modifier.listDragRangeSelect(
 						val idx = findIdIndexAt(currentPointer)
 						if (idx != null && idx != lastHoveredIndex) {
 							lastHoveredIndex = idx
-							haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+							NemuriHaptics.tick(context)
 							applyRange(idx)
 						}
 						delay(16L)
@@ -346,7 +346,7 @@ fun <T> Modifier.listDragRangeSelect(
 				baseSelection = selState
 				val anchorId = idsState[startIdx]
 				selectMode = anchorId !in baseSelection
-				haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+				NemuriHaptics.heavyClick(context)
 				applyRange(startIdx)
 			},
 			onDragEnd = {
@@ -368,7 +368,7 @@ fun <T> Modifier.listDragRangeSelect(
 				val hovered = findIdIndexAt(change.position)
 				if (hovered != null && hovered != lastHoveredIndex) {
 					lastHoveredIndex = hovered
-					haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+					NemuriHaptics.tick(context)
 					applyRange(hovered)
 				}
 				updateAutoScroll()

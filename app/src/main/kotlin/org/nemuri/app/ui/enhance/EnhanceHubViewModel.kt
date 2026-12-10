@@ -114,6 +114,7 @@ data class EnhanceHubUiState(
 	val ignoredDuplicatePairsCount: Int = 0,
 	// Shaders & Page
 	val isReaderTopInfoStripEnabled: Boolean = true,
+	val isReaderStatusHudEnabled: Boolean = true,
 	val isReaderSeamlessStitchEnabled: Boolean = true,
 	val wideSplitMode: WideSplitMode = WideSplitMode.MANUAL,
 	val readerShaderPreset: ReaderShaderPreset = ReaderShaderPreset.OFF,
@@ -513,6 +514,7 @@ class EnhanceHubViewModel @Inject constructor(
 			duplicateWinnerStrategy = settings.duplicateWinnerStrategy,
 			ignoredDuplicatePairsCount = settings.ignoredDuplicatePairs.size,
 			isReaderTopInfoStripEnabled = settings.isReaderTopInfoStripEnabled,
+			isReaderStatusHudEnabled = settings.isReaderStatusHudEnabled,
 			isReaderSeamlessStitchEnabled = settings.isReaderSeamlessStitchEnabled,
 			wideSplitMode = wideMode,
 			readerShaderPreset = shaderPreset,
@@ -627,6 +629,7 @@ class EnhanceHubViewModel @Inject constructor(
 	fun clearLastCrashReport() {
 		viewModelScope.launch(Dispatchers.IO) {
 			NemuriCrashLogger.clearLastCrashReport(appContext)
+			org.nemuri.app.crash.CrashLogStore.clearLastCrashLog(appContext)
 			lastCrashReportFlow.value = null
 			toastManager.show("Crash diagnostic cleared")
 		}
@@ -731,8 +734,26 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	// Shaders & Page
+	fun setReaderTopBarMode(mode: Int) {
+		when (mode) {
+			1 -> {
+				settings.isReaderTopInfoStripEnabled = true
+				settings.isReaderStatusHudEnabled = false
+			}
+			2 -> {
+				settings.isReaderTopInfoStripEnabled = false
+				settings.isReaderStatusHudEnabled = true
+			}
+			else -> {
+				settings.isReaderTopInfoStripEnabled = false
+				settings.isReaderStatusHudEnabled = false
+			}
+		}
+	}
+
 	fun setReaderTopInfoStripEnabled(enabled: Boolean) {
 		settings.isReaderTopInfoStripEnabled = enabled
+		if (enabled) settings.isReaderStatusHudEnabled = false
 	}
 
 	fun setReaderSeamlessStitchEnabled(enabled: Boolean) {
@@ -782,6 +803,7 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun setHapticStrength(strength: HapticStrength) {
 		settings.hapticStrength = strength
+		settings.isHapticFeedbackEnabled = strength != HapticStrength.OFF
 	}
 
 	fun applyBedtimeWarmPreset(enabled: Boolean) {

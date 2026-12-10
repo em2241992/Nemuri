@@ -51,3 +51,7 @@ add_library(jxldec SHARED jxl_jni.cpp)
 target_compile_options(jxldec PRIVATE -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -fomit-frame-pointer)
 target_link_libraries(jxldec PRIVATE jxl_dec jxl_threads jxl_cms jnigraphics)
 target_link_options(jxldec PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--strip-all)
+
+add_library(tileops SHARED tile_ops_jni.cpp)
+target_compile_options(tileops PRIVATE -O3 -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -fomit-frame-pointer)
+target_link_options(tileops PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--strip-all)

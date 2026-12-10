@@ -161,13 +161,6 @@ fun ColorPaletteSettingsScreen(
 					color = NemuriTheme.colors.textMuted,
 					modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
 				)
-				SettingsRowDivider()
-				SettingsToggleRow(
-					title = "AMOLED Pure Black",
-					subtitle = "True #000000 backdrop with persona-tinted surfaces",
-					checked = state.isAmoled,
-					onCheckedChange = viewModel::setAmoled,
-				)
 			}
 		}
 
@@ -1157,7 +1150,6 @@ fun ExtensionsSettingsScreen(
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
 	var showFilterDialog by remember { mutableStateOf(false) }
 	var showUaDialog by remember { mutableStateOf(false) }
-	var showExtDohDialog by remember { mutableStateOf(false) }
 
 	SettingsLazyPage(
 		title = SettingsSection.EXTENSIONS.title,
@@ -1191,10 +1183,16 @@ fun ExtensionsSettingsScreen(
 					onCheckedChange = viewModel::setShizukuInstaller,
 				)
 				SettingsRowDivider()
+				val canAutoUpdateSilently = state.isPrivateInstall || state.isShizukuInstaller
 				SettingsToggleRow(
 					title = "Auto-Update Extensions",
-					subtitle = "Automatically update extensions in the background via Shizuku or Sandbox",
-					checked = state.isAutoUpdateExtensions,
+					subtitle = if (canAutoUpdateSilently) {
+						"Automatically update extensions in the background via ${if (state.isPrivateInstall) "Sandbox" else "Shizuku"}"
+					} else {
+						"Enable Private Extension Sandbox or Shizuku Installer above to allow background updates"
+					},
+					checked = state.isAutoUpdateExtensions && canAutoUpdateSilently,
+					enabled = canAutoUpdateSilently,
 					onCheckedChange = viewModel::setAutoUpdateExtensions,
 				)
 				SettingsRowDivider()
@@ -1222,26 +1220,8 @@ fun ExtensionsSettingsScreen(
 					currentLabel = if (state.mihonUserAgentOverride.isNullOrBlank()) "Default" else "Custom",
 					onClick = { showUaDialog = true },
 				)
-				SettingsRowDivider()
-				SettingsChoiceRow(
-					icon = Icons.Default.Dns,
-					title = "DNS over HTTPS (DoH)",
-					subtitle = "Encrypt DNS queries to bypass ISP domain blocks on sources",
-					currentLabel = dohProviderLabel(state.dnsOverHttps),
-					onClick = { showExtDohDialog = true },
-				)
 			}
 		}
-	}
-
-	if (showExtDohDialog) {
-		SettingsOptionDialog(
-			title = "DNS over HTTPS Provider",
-			options = DoHProvider.entries.map { it to dohProviderLabel(it) },
-			selected = state.dnsOverHttps,
-			onSelect = viewModel::setDoH,
-			onDismiss = { showExtDohDialog = false },
-		)
 	}
 
 	if (showFilterDialog) {
@@ -1306,21 +1286,12 @@ fun ExtensionsSettingsScreen(
 fun ReadingSettingsScreen(
 	viewModel: SettingsViewModel,
 	onBack: () -> Unit,
+	onOpenEnhanceHub: (() -> Unit)? = null,
 ) {
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
 	var showModeDialog by remember { mutableStateOf(false) }
 	var showTapZoneDialog by remember { mutableStateOf(false) }
 	var showScrubberEdgeDialog by remember { mutableStateOf(false) }
-	var showShaderDialog by remember { mutableStateOf(false) }
-	var showAccelDialog by remember { mutableStateOf(false) }
-	var showUpscalePreviewSheet by remember { mutableStateOf(false) }
-	val importOnnxLauncher = rememberLauncherForActivityResult(
-		contract = ActivityResultContracts.OpenDocument(),
-	) { uri ->
-		if (uri != null) {
-			viewModel.importNeuralModelUri(uri)
-		}
-	}
 
 	SettingsLazyPage(
 		title = SettingsSection.READING.title,
@@ -1424,308 +1395,23 @@ fun ReadingSettingsScreen(
 			}
 		}
 
-		item {
-			SettingsGroupCard("Universal GPU Shaders") {
-				SettingsChoiceRow(
-					title = "Primary Upscale Shader",
-					subtitle = if (UpscaleEffect.isSupported) {
-						"Runs via AGSL GPU across Adreno, Mali, and Xclipse"
-					} else {
-						"Requires Android 13+ for RuntimeShader GPU effects"
-					},
-					currentLabel = state.readerShaderPreset.label,
-					onClick = { if (UpscaleEffect.isSupported) showShaderDialog = true },
-				)
-				SettingsRowDivider()
-				SettingsToggleRow(
-					title = "Screentone Descreen",
-					subtitle = "Smooths halftone dot noise while keeping line art sharp",
-					checked = state.isReaderDescreenEnabled,
-					onCheckedChange = viewModel::setReaderDescreen,
-				)
-				SettingsRowDivider()
-				SettingsToggleRow(
-					title = "Crisp Ink & Paper Levels",
-					subtitle = "Deepens faded blacks and cleans muddy scan backgrounds",
-					checked = state.isReaderInkLevelsEnabled,
-					onCheckedChange = viewModel::setReaderInkLevels,
-				)
-				SettingsRowDivider()
-				SettingsSliderRow(
-					title = "Shader Strength",
-					valueLabel = "${(state.readerShaderStrength * 100f).roundToInt()}%",
-					value = state.readerShaderStrength,
-					valueRange = 0.3f..1.0f,
-					steps = 6,
-					onValueChange = viewModel::setReaderShaderStrength,
-				)
-				if (UpscaleEffect.isSupported || state.isNeuralUpscaleSupported) {
-					SettingsRowDivider()
-					val previewCtaShape = NemuriTheme.shape(10.dp)
-					Button(
-						onClick = { showUpscalePreviewSheet = true },
-						colors = ButtonDefaults.buttonColors(
-							containerColor = NemuriTheme.colors.tealContainer,
-							contentColor = NemuriTheme.colors.cyan,
-						),
-						shape = previewCtaShape,
-						modifier = Modifier
-							.fillMaxWidth()
-							.padding(horizontal = 14.dp, vertical = 10.dp)
-							.border(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f), previewCtaShape),
-					) {
-						Icon(
-							imageVector = Icons.Default.AutoAwesome,
-							contentDescription = null,
-							tint = NemuriTheme.colors.cyan,
-							modifier = Modifier.size(16.dp),
-						)
-						Spacer(Modifier.width(6.dp))
-						Text("Interactive AI Upscaling Preview")
-					}
-				}
-			}
-		}
-
-		item {
-			SettingsGroupCard("Neural 2x Page Upscaler (NPU / GPU / ONNX)") {
-				HardwareTelemetryStrip(
-					activeDelegateOverride = state.activeNeuralDelegateLabel,
-					modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-				)
-				SettingsRowDivider()
-				SettingsToggleRow(
-					title = "Enable Neural 2x Upscaling",
-					subtitle = if (state.isNeuralUpscaleSupported) {
-						"Tiled 256/512px super-resolution; skips ultra-tall webtoon strips & Battery Saver"
-					} else {
-						"Available in GitHub builds with NPU/GPU/ONNX Runtime"
-					},
-					checked = state.isNeuralUpscaleEnabled,
-					enabled = state.isNeuralUpscaleSupported,
-					onCheckedChange = viewModel::setNeuralUpscaleEnabled,
-				)
-				if (state.isNeuralUpscaleSupported) {
-					SettingsRowDivider()
-					Column(
-						modifier = Modifier
-							.fillMaxWidth()
-							.padding(horizontal = 16.dp, vertical = 12.dp),
-						verticalArrangement = Arrangement.spacedBy(8.dp),
-					) {
-						val (_, accelSubtitle) = remember(
-							state.neuralAccelerator,
-							state.activeNeuralDelegateLabel,
-							state.isNeuralUpscaleSupported,
-						) {
-							resolveComputeDelegateCapability(
-								selected = state.neuralAccelerator,
-								activeDelegateLabel = state.activeNeuralDelegateLabel,
-								isNeuralSupported = state.isNeuralUpscaleSupported,
-							)
-						}
-						val pillShape = NemuriTheme.shape(10.dp)
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.SpaceBetween,
-							verticalAlignment = Alignment.CenterVertically,
-						) {
-							Text(
-								text = "Compute Delegate",
-								style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-								color = NemuriTheme.colors.textPrimary,
-							)
-							Text(
-								text = state.activeNeuralDelegateLabel,
-								style = MaterialTheme.typography.labelSmall,
-								color = NemuriTheme.colors.cyan,
-							)
-						}
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.spacedBy(8.dp),
-						) {
-							NeuralAccelerator.entries.forEach { accel ->
-								val selected = state.neuralAccelerator == accel
-								val label = when (accel) {
-									NeuralAccelerator.AUTO -> "Auto"
-									NeuralAccelerator.NPU -> "NPU"
-									NeuralAccelerator.GPU -> "GPU"
-									NeuralAccelerator.CPU -> "CPU"
-								}
-								Surface(
-									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-									shape = pillShape,
-									border = BorderStroke(
-										1.dp,
-										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									),
-									modifier = Modifier
-										.weight(1f)
-										.clip(pillShape)
-										.clickable { viewModel.setNeuralAccelerator(accel) },
-								) {
-									Text(
-										text = label,
-										style = MaterialTheme.typography.labelMedium,
-										fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-										textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-										modifier = Modifier.padding(vertical = 8.dp),
-									)
-								}
+		if (onOpenEnhanceHub != null) {
+			item {
+				SettingsGroupCard("Visual Enhancement & AI") {
+					val readyModel = state.neuralCatalog.firstOrNull { it.isSelected && it.isDownloaded }
+					SettingsNavRow(
+						icon = Icons.Default.AutoAwesome,
+						title = "Shaders, NPU Upscaler & Live Preview",
+						subtitle = buildString {
+							append("Shader: ${state.readerShaderPreset.label}")
+							if (state.isNeuralUpscaleEnabled && readyModel != null) {
+								append(" • 2x ${readyModel.title}")
+							} else if (state.isNeuralUpscaleSupported) {
+								append(" • ${state.neuralAccelerator.label}")
 							}
-						}
-						Text(
-							text = accelSubtitle,
-							style = MaterialTheme.typography.bodySmall,
-							color = NemuriTheme.colors.textMuted,
-						)
-					}
-					SettingsRowDivider()
-					SettingsToggleRow(
-						title = "Pre-Upscale Ahead",
-						subtitle = "Background-upscale 1–2 upcoming paged pages into disk cache",
-						checked = state.isNeuralPreloadEnabled,
-						onCheckedChange = viewModel::setNeuralPreloadEnabled,
+						},
+						onClick = onOpenEnhanceHub,
 					)
-					SettingsRowDivider()
-					Column(
-						modifier = Modifier.padding(14.dp),
-						verticalArrangement = Arrangement.spacedBy(8.dp),
-					) {
-						val dl = state.neuralDownloadState
-						var modelsExpanded by remember { mutableStateOf(dl.activeModelId != null) }
-						val activeDownloaded = state.neuralCatalog.firstOrNull { it.isSelected && it.isDownloaded }
-						val neuralCardShape = NemuriTheme.shape(12.dp)
-						Surface(
-							color = NemuriTheme.colors.surfaceElevated,
-							shape = neuralCardShape,
-							border = BorderStroke(1.dp, NemuriTheme.colors.border),
-							modifier = Modifier
-								.fillMaxWidth()
-								.clip(neuralCardShape)
-								.clickable { modelsExpanded = !modelsExpanded },
-						) {
-							Row(
-								modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-								verticalAlignment = Alignment.CenterVertically,
-								horizontalArrangement = Arrangement.SpaceBetween,
-							) {
-								Column(modifier = Modifier.weight(1f)) {
-									Text(
-										text = "Neural Model Catalog (${state.neuralCatalog.size})",
-										style = MaterialTheme.typography.labelLarge,
-										color = NemuriTheme.colors.textPrimary,
-									)
-									Text(
-										text = activeDownloaded?.let { "Active: ${it.title}" }
-											?: "Tap to download or manage ONNX / LiteRT models",
-										style = MaterialTheme.typography.labelSmall,
-										color = if (activeDownloaded != null) NemuriTheme.colors.cyan else NemuriTheme.colors.textMuted,
-									)
-								}
-								Icon(
-									imageVector = if (modelsExpanded || dl.activeModelId != null) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-									contentDescription = "Toggle models",
-									tint = NemuriTheme.colors.cyan,
-								)
-							}
-						}
-						if (modelsExpanded || dl.activeModelId != null) {
-						state.neuralCatalog.forEach { item ->
-							val isDownloadingThis = dl.activeModelId == item.id
-							Surface(
-								color = if (item.isSelected && item.isDownloaded) {
-									NemuriTheme.colors.tealContainer.copy(alpha = 0.55f)
-								} else {
-									NemuriTheme.colors.surfaceElevated
-								},
-								shape = neuralCardShape,
-								border = BorderStroke(
-									1.dp,
-									if (item.isSelected && item.isDownloaded) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								),
-								modifier = Modifier.fillMaxWidth(),
-							) {
-								Column(
-									modifier = Modifier.padding(10.dp),
-									verticalArrangement = Arrangement.spacedBy(6.dp),
-								) {
-									Row(
-										modifier = Modifier.fillMaxWidth(),
-										verticalAlignment = Alignment.CenterVertically,
-										horizontalArrangement = Arrangement.SpaceBetween,
-									) {
-										Column(modifier = Modifier.weight(1f)) {
-											Text(item.title, style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textPrimary)
-											Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textMuted)
-										}
-										if (item.isDownloaded) {
-											Row(verticalAlignment = Alignment.CenterVertically) {
-												TextButton(onClick = { viewModel.selectNeuralModel(item.id) }) {
-													Text(
-														text = if (item.isSelected) "Active" else "Use",
-														color = if (item.isSelected) NemuriTheme.colors.healthy else NemuriTheme.colors.cyan,
-													)
-												}
-												IconButton(onClick = { viewModel.deleteNeuralModel(item.id) }, modifier = Modifier.size(30.dp)) {
-													Icon(Icons.Default.Delete, contentDescription = "Delete", tint = NemuriTheme.colors.danger, modifier = Modifier.size(17.dp))
-												}
-											}
-										} else if (isDownloadingThis) {
-											IconButton(onClick = viewModel::cancelNeuralDownload, modifier = Modifier.size(30.dp)) {
-												Icon(Icons.Default.Close, contentDescription = "Cancel", tint = NemuriTheme.colors.amber, modifier = Modifier.size(17.dp))
-											}
-										} else if (item.isDownloadable) {
-											OutlinedButton(
-												onClick = { viewModel.downloadNeuralModel(item.id) },
-												enabled = dl.activeModelId == null,
-												border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.6f)),
-											) {
-												Icon(Icons.Default.Download, contentDescription = null, tint = NemuriTheme.colors.cyan, modifier = Modifier.size(16.dp))
-												Spacer(Modifier.width(4.dp))
-												Text(item.sizeLabel, color = NemuriTheme.colors.cyan)
-											}
-										} else {
-											OutlinedButton(
-												onClick = { importOnnxLauncher.launch(arrayOf("*/*")) },
-												enabled = dl.activeModelId == null,
-												border = BorderStroke(1.dp, NemuriTheme.colors.border),
-											) {
-												Icon(Icons.Default.FolderOpen, contentDescription = null, tint = NemuriTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
-												Spacer(Modifier.width(4.dp))
-												Text("Import", color = NemuriTheme.colors.textSecondary)
-											}
-										}
-									}
-									if (isDownloadingThis) {
-										val frac = if (dl.totalBytes > 0L) (dl.downloadedBytes.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-										LinearProgressIndicator(
-											progress = { frac },
-											color = NemuriTheme.colors.cyan,
-											trackColor = NemuriTheme.colors.border,
-											modifier = Modifier.fillMaxWidth(),
-										)
-									}
-								}
-							}
-						}
-						}
-						OutlinedButton(
-							onClick = viewModel::clearNeuralCache,
-							enabled = state.neuralCacheBytes > 0L,
-							border = BorderStroke(1.dp, NemuriTheme.colors.border),
-							modifier = Modifier.fillMaxWidth(),
-						) {
-							Icon(Icons.Default.CleaningServices, contentDescription = null, tint = NemuriTheme.colors.textSecondary, modifier = Modifier.size(17.dp))
-							Spacer(Modifier.width(8.dp))
-							Text(
-								text = "Clear Upscale Cache (${formatByteSize(state.neuralCacheBytes)} / 250 MB)",
-								color = if (state.neuralCacheBytes > 0L) NemuriTheme.colors.textSecondary else NemuriTheme.colors.textDim,
-							)
-						}
-					}
 				}
 			}
 		}
@@ -1809,8 +1495,8 @@ fun ReadingSettingsScreen(
 					title = "Novel Text Size",
 					valueLabel = "${state.epubFontSize}%",
 					value = state.epubFontSize.toFloat(),
-					valueRange = 70f..180f,
-					steps = 10,
+					valueRange = 70f..200f,
+					steps = 12,
 					onValueChange = { viewModel.setEpubFontSize(it.roundToInt()) },
 				)
 				SettingsRowDivider()
@@ -1818,8 +1504,8 @@ fun ReadingSettingsScreen(
 					title = "Line Height",
 					valueLabel = "${state.epubLineHeight}%",
 					value = state.epubLineHeight.toFloat(),
-					valueRange = 120f..220f,
-					steps = 9,
+					valueRange = 110f..230f,
+					steps = 11,
 					onValueChange = { viewModel.setEpubLineHeight(it.roundToInt()) },
 				)
 				SettingsRowDivider()
@@ -1827,8 +1513,8 @@ fun ReadingSettingsScreen(
 					title = "Horizontal Margins",
 					valueLabel = "${state.epubHorizontalPadding} dp",
 					value = state.epubHorizontalPadding.toFloat(),
-					valueRange = 8f..40f,
-					steps = 7,
+					valueRange = 8f..56f,
+					steps = 11,
 					onValueChange = { viewModel.setEpubHorizontalPadding(it.roundToInt()) },
 				)
 			}
@@ -1842,16 +1528,6 @@ fun ReadingSettingsScreen(
 			selected = state.defaultReaderMode,
 			onSelect = viewModel::setDefaultReaderMode,
 			onDismiss = { showModeDialog = false },
-		)
-	}
-
-	if (showShaderDialog) {
-		SettingsOptionDialog(
-			title = "Primary Upscale Shader",
-			options = ReaderShaderPreset.entries.map { it to it.label },
-			selected = state.readerShaderPreset,
-			onSelect = viewModel::setReaderShaderPreset,
-			onDismiss = { showShaderDialog = false },
 		)
 	}
 
@@ -1877,39 +1553,6 @@ fun ReadingSettingsScreen(
 			selected = state.readerScrubberEdge,
 			onSelect = viewModel::setReaderScrubberEdge,
 			onDismiss = { showScrubberEdgeDialog = false },
-		)
-	}
-
-	if (showAccelDialog) {
-		SettingsOptionDialog(
-			title = "Neural Accelerator",
-			options = NeuralAccelerator.entries.map { it to it.label },
-			selected = state.neuralAccelerator,
-			onSelect = viewModel::setNeuralAccelerator,
-			onDismiss = { showAccelDialog = false },
-		)
-	}
-
-	if (showUpscalePreviewSheet) {
-		AiUpscalePreviewSheet(
-			shaderConfig = ReaderShaderConfig(
-				preset = state.readerShaderPreset,
-				descreen = state.isReaderDescreenEnabled,
-				inkLevels = state.isReaderInkLevelsEnabled,
-				strength = state.readerShaderStrength,
-			),
-			isNeuralUpscaleEnabled = state.isNeuralUpscaleEnabled,
-			isNeuralUpscaleSupported = state.isNeuralUpscaleSupported,
-			neuralAccelerator = state.neuralAccelerator,
-			activeDelegateLabel = state.activeNeuralDelegateLabel,
-			hasReadyNeuralModel = state.neuralCatalog.any { it.isSelected && it.isDownloaded },
-			onSelectShaderPreset = viewModel::setReaderShaderPreset,
-			onSetInkLevels = viewModel::setReaderInkLevels,
-			onSetDescreen = viewModel::setReaderDescreen,
-			onSetNeuralUpscaleEnabled = viewModel::setNeuralUpscaleEnabled,
-			onSelectNeuralAccelerator = viewModel::setNeuralAccelerator,
-			onOpenUpscalingSettings = { showUpscalePreviewSheet = false },
-			onDismiss = { showUpscalePreviewSheet = false },
 		)
 	}
 }

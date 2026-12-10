@@ -466,6 +466,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_READER_DOUBLE_FOLDABLE, true)
 		set(value) = prefs.edit { putBoolean(KEY_READER_DOUBLE_FOLDABLE, value) }
 
+	var isReaderDoubleShiftCover: Boolean
+		get() = prefs.getBoolean(KEY_READER_DOUBLE_SHIFT_COVER, false)
+		set(value) = prefs.edit { putBoolean(KEY_READER_DOUBLE_SHIFT_COVER, value) }
+
 	@get:FloatRange(0.0, 1.0)
 	var readerDoublePagesSensitivity: Float
 		get() = prefs.getFloat(KEY_READER_DOUBLE_PAGES_SENSITIVITY, 0.5f)
@@ -2287,6 +2291,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_NEURAL_WEBTOON_MODEL_ID = "neural_webtoon_default_model"
 		const val KEY_READER_AMOLED_NIGHT = "reader_amoled_night"
 		const val KEY_READER_AMBIENT_GLOW = "reader_ambient_glow"
+		const val KEY_READER_DOUBLE_SHIFT_COVER = "reader_double_shift_cover"
 		const val KEY_READER_STATUS_HUD_ENABLED = "reader_status_hud_enabled"
 		const val KEY_READER_STATUS_HUD_PINNED = "reader_status_hud_pinned"
 		const val KEY_READER_TOP_INFO_STRIP = "reader_top_info_strip"

@@ -9,6 +9,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -134,7 +135,8 @@ fun rememberRootTabBottomPadding(
 ): Dp {
 	val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 	val studio = LocalLayoutStudioPrefs.current
-	val dockHeight = if (hasBottomDock) {
+	val isWideLayout = LocalConfiguration.current.screenWidthDp >= 700
+	val dockHeight = if (hasBottomDock && !isWideLayout) {
 		when {
 			studio.isClassicBottomBar -> if (studio.isNavBarCompact) 58.dp else 66.dp
 			studio.isNavBarCompact -> 48.dp + 18.dp

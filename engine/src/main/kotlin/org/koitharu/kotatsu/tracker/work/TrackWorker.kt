@@ -123,6 +123,7 @@ class TrackWorker @AssistedInject constructor(
 		var hasAlerted = false
 		var failedChecks = 0
 		var isCancelled = false
+		var lastNotifyMs = 0L
 
 		try {
 			channelFlow {
@@ -148,7 +149,12 @@ class TrackWorker @AssistedInject constructor(
 					}
 				}
 			}.onEachIndexed { index, it ->
-				if (applicationContext.checkNotificationPermission(WORKER_CHANNEL_ID)) {
+				val nowMs = System.currentTimeMillis()
+				val isLast = index + 1 >= tracks.size
+				if ((isLast || nowMs - lastNotifyMs >= 400L) &&
+					applicationContext.checkNotificationPermission(WORKER_CHANNEL_ID)
+				) {
+					lastNotifyMs = nowMs
 					notificationManager.notify(
 						WORKER_NOTIFICATION_ID,
 						createWorkerNotification(tracks.size, index + 1)

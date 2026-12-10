@@ -400,10 +400,6 @@ class SettingsViewModel @Inject constructor(
 	fun setUiScale(percent: Int) {
 		settings.uiScalePercent = percent.coerceIn(75, 125)
 	}
-	fun setTitleOverCover(enabled: Boolean) {
-		settings.isTitleOverCover = enabled
-		settings.mangaCardStyle = if (enabled) MangaCardStyle.COMPACT else MangaCardStyle.COMFORTABLE
-	}
 	fun setMangaCardStyle(style: MangaCardStyle) {
 		settings.mangaCardStyle = style
 		settings.isTitleOverCover = style != MangaCardStyle.COMFORTABLE
@@ -778,6 +774,7 @@ class SettingsViewModel @Inject constructor(
 
 	fun clearLastCrashLog() {
 		org.nemuri.app.crash.CrashLogStore.clearLastCrashLog(appContext)
+		org.nemuri.app.core.diagnostics.NemuriCrashLogger.clearLastCrashReport(appContext)
 		crashLogVersionFlow.value += 1
 		toastManager.show("Crash log cleared")
 	}

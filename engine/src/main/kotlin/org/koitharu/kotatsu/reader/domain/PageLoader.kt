@@ -89,7 +89,7 @@ class PageLoader @Inject constructor(
 	private val downloadSourceThrottler: DownloadSourceThrottler,
 ) {
 
-	val loaderScope = lifecycle.lifecycleScope + InternalErrorHandler() + Dispatchers.Default
+	val loaderScope = lifecycle.lifecycleScope + InternalErrorHandler() + Dispatchers.IO
 
 	private val tasks = LongSparseArray<ProgressDeferred<Uri, Float>>()
 	// How many page views show each page: the preloader never cancels a load one of them waits for
@@ -233,18 +233,30 @@ class PageLoader @Inject constructor(
 	}
 
 	fun loadPageAsync(page: MangaPage, force: Boolean): ProgressDeferred<Uri, Float> {
-		synchronized(tasks) {
+		val completedCandidate = synchronized(tasks) {
 			val task = tasks[page.id]
-			val reuse = when {
-				task == null || task.isCancelled -> false
-				// A retry joins a load another view of the page waits for, e.g. the other half of a split page
-				task.isActive -> !force || synchronized(shownPages) { shownPages.getOrDefault(page.id, 0) > 1 }
-				else -> !force && task.isValid()
+			when {
+				task == null || task.isCancelled -> null
+				task.isActive -> {
+					val canJoin = !force || synchronized(shownPages) { shownPages.getOrDefault(page.id, 0) > 1 }
+					if (canJoin) return task else null
+				}
+				!force -> task
+				else -> null
 			}
-			if (reuse) {
-				return checkNotNull(task)
+		}
+		if (completedCandidate != null && completedCandidate.isValid()) {
+			return completedCandidate
+		}
+		synchronized(tasks) {
+			val currentTask = tasks[page.id]
+			if (currentTask != null && currentTask !== completedCandidate) {
+				if (currentTask.isActive && (!force || synchronized(shownPages) { shownPages.getOrDefault(page.id, 0) > 1 })) {
+					return currentTask
+				}
 			}
-			task?.cancel()
+			currentTask?.cancel()
+			evictCompletedTasksIfNeededLocked(excludeId = page.id)
 			return loadPageAsyncImpl(page, skipCache = force, pace = false).also { tasks[page.id] = it }
 		}
 	}
@@ -369,19 +381,52 @@ class PageLoader @Inject constructor(
 	 * [checkDisk] also reloads a page whose file left the cache; only for nearby pages, so a chapter bigger than
 	 * the cache can't keep evicting and refetching itself.
 	 */
-	private fun preloadOnce(page: ReaderPage, pace: Boolean, checkDisk: Boolean): Deferred<Uri>? = synchronized(tasks) {
-		val task = tasks[page.id]
-		val isLoaded = when {
-			task == null || task.isCancelled -> false
-			checkDisk -> task.isValid()
-			else -> task.getCompletionResultOrNull()?.isSuccess == true
-		}
-		when {
-			task != null && task.isActive -> task
-			isLoaded -> null
-			else -> loadPageAsyncImpl(page.toMangaPage(), skipCache = false, pace = pace).also {
-				tasks[page.id] = it
+	private fun preloadOnce(page: ReaderPage, pace: Boolean, checkDisk: Boolean): Deferred<Uri>? {
+		val checkCandidate = synchronized(tasks) {
+			val task = tasks[page.id]
+			when {
+				task == null || task.isCancelled -> null
+				task.isActive -> return task
+				!checkDisk -> if (task.getCompletionResultOrNull()?.isSuccess == true) return null else null
+				else -> task
 			}
+		}
+		if (checkCandidate != null && checkCandidate.isValid()) {
+			return null
+		}
+		return synchronized(tasks) {
+			val task = tasks[page.id]
+			val isLoaded = when {
+				task == null || task.isCancelled -> false
+				task.isActive -> return task
+				checkDisk && task === checkCandidate -> false
+				!checkDisk -> task.getCompletionResultOrNull()?.isSuccess == true
+				else -> false
+			}
+			if (isLoaded) {
+				null
+			} else {
+				evictCompletedTasksIfNeededLocked(excludeId = page.id)
+				loadPageAsyncImpl(page.toMangaPage(), skipCache = false, pace = pace).also {
+					tasks[page.id] = it
+				}
+			}
+		}
+	}
+
+	private fun evictCompletedTasksIfNeededLocked(excludeId: Long) {
+		if (tasks.size() <= MAX_CACHED_TASKS) return
+		val toRemove = ArrayList<Long>()
+		for (i in 0 until tasks.size()) {
+			val id = tasks.keyAt(i)
+			val task = tasks.valueAt(i)
+			if (id != excludeId && !task.isActive && !isShown(id)) {
+				toRemove.add(id)
+				if (tasks.size() - toRemove.size <= MAX_CACHED_TASKS / 2) break
+			}
+		}
+		for (id in toRemove) {
+			tasks.remove(id)
 		}
 	}
 
@@ -497,7 +542,7 @@ class PageLoader @Inject constructor(
 
 	private fun Deferred<Uri>.isValid(): Boolean {
 		return getCompletionResultOrNull()?.map { uri ->
-			uri.exists() && uri.isTargetNotEmpty()
+			uri.existsAndNonEmpty()
 		}?.getOrDefault(false) != false
 	}
 
@@ -516,6 +561,7 @@ class PageLoader @Inject constructor(
 		private const val LIMITED_PAGES_AHEAD = 4
 		// Mihon preloads the next chapter once the reader is within a chapter's last 5 pages
 		private const val NEXT_CHAPTER_RANGE = 5
+		private const val MAX_CACHED_TASKS = 64
 
 		fun createPageRequest(
 			pageUrl: String,
@@ -536,26 +582,16 @@ class PageLoader @Inject constructor(
 
 
 		@Blocking
-		private fun Uri.exists(): Boolean = when {
-			isFileUri() -> toFile().exists()
-			isPdfUri() -> PdfPages.parseUri(this).first.exists()
+		private fun Uri.existsAndNonEmpty(): Boolean = when {
+			isFileUri() -> toFile().let { it.exists() && it.isNotEmpty() }
+			isPdfUri() -> PdfPages.parseUri(this).first.let { it.exists() && it.isNotEmpty() }
 			isZipUri() -> {
 				val file = File(requireNotNull(schemeSpecificPart))
-				file.exists() && ZipFile(file).use { it.getEntry(fragment) != null }
+				file.exists() && ZipFile(file).use { zip ->
+					val entry = zip.getEntry(fragment)
+					entry != null && entry.size != 0L
+				}
 			}
-
-			else -> false
-		}
-
-		@Blocking
-		private fun Uri.isTargetNotEmpty(): Boolean = when {
-			isFileUri() -> toFile().isNotEmpty()
-			isPdfUri() -> PdfPages.parseUri(this).first.isNotEmpty()
-			isZipUri() -> {
-				val file = File(requireNotNull(schemeSpecificPart))
-				file.exists() && ZipFile(file).use { (it.getEntry(fragment)?.size ?: 0L) != 0L }
-			}
-
 			else -> false
 		}
 	}

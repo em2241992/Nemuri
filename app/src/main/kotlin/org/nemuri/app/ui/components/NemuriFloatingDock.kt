@@ -1,5 +1,6 @@
 package org.nemuri.app.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -12,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -30,6 +33,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocalLibrary
@@ -45,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -100,6 +105,7 @@ fun NemuriFloatingDockBar(
 	modifier: Modifier = Modifier,
 ) {
 	var showContinuePeek by remember { mutableStateOf(false) }
+	BackHandler(enabled = showContinuePeek) { showContinuePeek = false }
 	val isAlwaysStacked = labelVisibility == NavLabelVisibility.ALWAYS
 	val targetCapsuleHeight = when {
 		isAlwaysStacked && isCompactHeight -> 50.dp
@@ -122,9 +128,20 @@ fun NemuriFloatingDockBar(
 	val dockSurface = NemuriTheme.colors.dock
 
 	Box(
-		modifier = modifier.fillMaxWidth(),
+		modifier = modifier
+			.let { if (showContinuePeek) it.fillMaxSize() else it.fillMaxWidth() },
 		contentAlignment = Alignment.BottomCenter,
 	) {
+		if (showContinuePeek) {
+			Box(
+				modifier = Modifier
+					.fillMaxSize()
+					.clickable(
+						indication = null,
+						interactionSource = remember { MutableInteractionSource() },
+					) { showContinuePeek = false },
+			)
+		}
 		Box(
 			modifier = Modifier
 				.fillMaxWidth()
@@ -243,14 +260,29 @@ fun NemuriClassicBottomBar(
 	modifier: Modifier = Modifier,
 ) {
 	var showContinuePeek by remember { mutableStateOf(false) }
+	BackHandler(enabled = showContinuePeek) { showContinuePeek = false }
 	val barHeight = if (isCompactHeight) 58.dp else 66.dp
 	val fabSize = if (isCompactHeight) 46.dp else 52.dp
 	val dockSurface = NemuriTheme.colors.dock
 
-	Column(
-		modifier = modifier.fillMaxWidth(),
-		horizontalAlignment = Alignment.End,
+	Box(
+		modifier = modifier.let { if (showContinuePeek) it.fillMaxSize() else it.fillMaxWidth() },
+		contentAlignment = Alignment.BottomEnd,
 	) {
+		if (showContinuePeek) {
+			Box(
+				modifier = Modifier
+					.fillMaxSize()
+					.clickable(
+						indication = null,
+						interactionSource = remember { MutableInteractionSource() },
+					) { showContinuePeek = false },
+			)
+		}
+		Column(
+			modifier = Modifier.fillMaxWidth(),
+			horizontalAlignment = Alignment.End,
+		) {
 		Column(
 			modifier = Modifier.padding(end = 14.dp, bottom = 10.dp),
 			horizontalAlignment = Alignment.End,
@@ -328,6 +360,7 @@ fun NemuriClassicBottomBar(
 					}
 				}
 			}
+		}
 		}
 	}
 }
@@ -695,10 +728,26 @@ private fun ContinuePeekCard(
 						color = NemuriTheme.colors.textPrimary,
 					)
 				}
-				Switch(
-					checked = isIncognito,
-					onCheckedChange = { onToggleIncognito() },
-				)
+				Row(
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+				) {
+					Switch(
+						checked = isIncognito,
+						onCheckedChange = { onToggleIncognito() },
+					)
+					IconButton(
+						onClick = onDismiss,
+						modifier = Modifier.size(32.dp),
+					) {
+						Icon(
+							imageVector = Icons.Default.Close,
+							contentDescription = "Close",
+							tint = NemuriTheme.colors.textMuted,
+							modifier = Modifier.size(16.dp),
+						)
+					}
+				}
 			}
 
 			HorizontalDivider(color = NemuriTheme.colors.border)
@@ -779,7 +828,11 @@ fun NemuriNavigationRail(
 	currentTab: AppTab,
 	unreadFeedCount: Int,
 	hasExtensionUpdates: Boolean,
+	isIncognito: Boolean = false,
+	recentReads: List<Manga> = emptyList(),
 	onSelectTab: (AppTab) -> Unit,
+	onContinueReading: (Manga?) -> Unit = {},
+	onToggleIncognito: () -> Unit = {},
 	modifier: Modifier = Modifier,
 ) {
 	val railSurface = NemuriTheme.colors.surface
@@ -825,5 +878,32 @@ fun NemuriNavigationRail(
 				),
 			)
 		}
+		Spacer(modifier = Modifier.weight(1f))
+		NavigationRailItem(
+			selected = isIncognito,
+			onClick = onToggleIncognito,
+			icon = {
+				Icon(
+					imageVector = Icons.Default.VisibilityOff,
+					contentDescription = "Incognito",
+				)
+			},
+			label = { Text("Incognito", maxLines = 1) },
+			colors = NavigationRailItemDefaults.colors(
+				selectedIconColor = NemuriTheme.colors.amber,
+				selectedTextColor = NemuriTheme.colors.amber,
+				indicatorColor = NemuriTheme.colors.amber.copy(alpha = 0.18f),
+				unselectedIconColor = NemuriTheme.colors.textMuted,
+				unselectedTextColor = NemuriTheme.colors.textMuted,
+			),
+		)
+		Spacer(modifier = Modifier.height(6.dp))
+		ContinueReadingFab(
+			isIncognito = isIncognito,
+			fabSize = 48.dp,
+			onClick = { onContinueReading(recentReads.firstOrNull()) },
+			onLongClick = onToggleIncognito,
+			modifier = Modifier.padding(bottom = 16.dp),
+		)
 	}
 }

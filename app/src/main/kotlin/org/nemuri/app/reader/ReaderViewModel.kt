@@ -216,7 +216,10 @@ data class ReaderUiState(
 	val isWebtoonGapsEnabled: Boolean = false,
 	val isDoubleOnLandscape: Boolean = true,
 	val isDoubleOnFoldable: Boolean = true,
+	val isManualDoublePageEnabled: Boolean = false,
+	val isDoublePageShiftCover: Boolean = false,
 	val doublePagesSensitivity: Float = 0.5f,
+	val screenBrightnessOverride: Float? = null,
 	val wideSplitMode: WideSplitMode = WideSplitMode.MANUAL,
 	val manualSplitPageIds: Set<Long> = emptySet(),
 	val manualWholePageIds: Set<Long> = emptySet(),
@@ -224,6 +227,7 @@ data class ReaderUiState(
 	val hapticStrength: HapticStrength = HapticStrength.STRONG,
 	val chapterCrossoverTitle: String? = null,
 	val chapterCrossoverToken: Int = 0,
+	val isRecapCardEnabled: Boolean = true,
 	val isCharacterCodexEnabled: Boolean = true,
 	val isOcrLensEnabled: Boolean = true,
 	val codexContext: CodexContextSlice? = null,
@@ -295,7 +299,7 @@ class ReaderViewModel @Inject constructor(
 	private val rawIntent = MangaIntent(savedStateHandle)
 	private val initialState = savedStateHandle.get<ReaderState>(ReaderIntent.EXTRA_STATE)
 	private val requestedBranch = savedStateHandle.get<String>(ReaderIntent.EXTRA_BRANCH)
-	private val extraIncognito = savedStateHandle.get<Boolean>(ReaderIntent.EXTRA_INCOGNITO) == true
+	private var extraIncognito = savedStateHandle.get<Boolean>(ReaderIntent.EXTRA_INCOGNITO) == true
 	private val isPeek = savedStateHandle.get<Boolean>(ReaderIntent.EXTRA_PEEK) == true
 
 	private val _uiState = MutableStateFlow(
@@ -336,6 +340,7 @@ class ReaderViewModel @Inject constructor(
 				isWebtoonGapsEnabled = settings.isWebtoonGapsEnabled,
 				isDoubleOnLandscape = settings.isReaderDoubleOnLandscape,
 				isDoubleOnFoldable = settings.isReaderDoubleOnFoldable,
+				isDoublePageShiftCover = settings.isReaderDoubleShiftCover,
 				doublePagesSensitivity = settings.readerDoublePagesSensitivity,
 				wideSplitMode = when {
 					!settings.isReaderWideSplit -> WideSplitMode.OFF
@@ -344,6 +349,7 @@ class ReaderViewModel @Inject constructor(
 				},
 				isHapticsEnabled = settings.isHapticFeedbackEnabled,
 				hapticStrength = settings.hapticStrength,
+				isRecapCardEnabled = settings.isAiShowRecapCard,
 				isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
 				isOcrLensEnabled = settings.isOcrLensEnabled,
 				recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
@@ -625,6 +631,20 @@ class ReaderViewModel @Inject constructor(
 		_uiState.update { it.copy(isDoubleOnFoldable = enabled) }
 	}
 
+	fun setManualDoublePageEnabled(enabled: Boolean) {
+		_uiState.update { it.copy(isManualDoublePageEnabled = enabled) }
+	}
+
+	fun setDoublePageShiftCover(enabled: Boolean) {
+		settings.isReaderDoubleShiftCover = enabled
+		_uiState.update { it.copy(isDoublePageShiftCover = enabled) }
+	}
+
+	fun setScreenBrightnessOverride(brightness: Float?) {
+		val normalized = brightness?.coerceIn(0.02f, 1.0f)
+		_uiState.update { it.copy(screenBrightnessOverride = normalized) }
+	}
+
 	fun setDoublePagesSensitivity(sensitivity: Float) {
 		val clamped = sensitivity.coerceIn(0f, 1f)
 		settings.readerDoublePagesSensitivity = clamped
@@ -712,6 +732,7 @@ class ReaderViewModel @Inject constructor(
 				},
 				isHapticsEnabled = settings.isHapticFeedbackEnabled,
 				hapticStrength = settings.hapticStrength,
+				isRecapCardEnabled = settings.isAiShowRecapCard,
 				isCharacterCodexEnabled = settings.isCharacterCodexEnabled,
 				isOcrLensEnabled = settings.isOcrLensEnabled,
 				recapDepth = RecapDepth.fromKey(settings.aiRecapDepth),
@@ -765,6 +786,7 @@ class ReaderViewModel @Inject constructor(
 
 	fun setHapticStrength(strength: HapticStrength) {
 		settings.hapticStrength = strength
+		settings.isHapticFeedbackEnabled = strength != HapticStrength.OFF
 		_uiState.update {
 			it.copy(
 				hapticStrength = strength,
@@ -1313,13 +1335,14 @@ class ReaderViewModel @Inject constructor(
 	private fun scheduleNeuralPreloadAhead(pages: List<ReaderPage>, globalIndex: Int) {
 		neuralPreloadJob?.cancel()
 		val state = _uiState.value
-		val lookaheadCount = settings.npuUpscaleLookaheadPages
+		val isWebtoon = state.readerMode == ReaderMode.WEBTOON
+		val rawLookahead = settings.npuUpscaleLookaheadPages
+		val lookaheadCount = if (isWebtoon) rawLookahead.coerceAtMost(1) else rawLookahead
 		if (!pageUpscaleEngine.isSupported ||
 			!state.isNeuralUpscaleEnabled ||
 			!settings.isNeuralPreloadEnabled ||
 			lookaheadCount <= 0 ||
-			state.readerMode == ReaderMode.WEBTOON ||
-			upscaleModelManager.resolveActiveReadyModel() == null
+			upscaleModelManager.resolveActiveReadyModel(isWebtoon = isWebtoon) == null
 		) {
 			return
 		}
@@ -1336,7 +1359,7 @@ class ReaderViewModel @Inject constructor(
 					pageUpscaleEngine.upscalePageIfEnabled(
 						sourceUri = resolvedUri,
 						cropBounds = resolvedBounds,
-						isWebtoon = false,
+						isWebtoon = isWebtoon,
 						pageIndex = targetIdx,
 						priority = UpscalePriority.LOOKAHEAD,
 					)
@@ -1375,12 +1398,11 @@ class ReaderViewModel @Inject constructor(
 
 	fun disableGlobalIncognito() {
 		settings.isIncognitoModeEnabled = false
-		effectiveIncognito = extraIncognito
-		if (!effectiveIncognito) {
-			ChapterPageManifestCache.clear()
-			MangaSeedCache.clear()
-		}
-		_uiState.update { it.copy(isIncognito = effectiveIncognito) }
+		extraIncognito = false
+		effectiveIncognito = false
+		ChapterPageManifestCache.clear()
+		MangaSeedCache.clear()
+		_uiState.update { it.copy(isIncognito = false) }
 		toastManager.show("Incognito mode disabled")
 	}
 
@@ -1751,12 +1773,47 @@ class ReaderViewModel @Inject constructor(
 
 	fun setStatusHudEnabled(enabled: Boolean) {
 		settings.isReaderStatusHudEnabled = enabled
-		_uiState.update { it.copy(isStatusHudEnabled = enabled) }
+		if (enabled && settings.isReaderTopInfoStripEnabled) {
+			settings.isReaderTopInfoStripEnabled = false
+		}
+		_uiState.update {
+			it.copy(
+				isStatusHudEnabled = enabled,
+				isTopInfoStripEnabled = if (enabled) false else it.isTopInfoStripEnabled,
+			)
+		}
 	}
 
 	fun setTopInfoStripEnabled(enabled: Boolean) {
 		settings.isReaderTopInfoStripEnabled = enabled
-		_uiState.update { it.copy(isTopInfoStripEnabled = enabled) }
+		if (enabled && settings.isReaderStatusHudEnabled) {
+			settings.isReaderStatusHudEnabled = false
+		}
+		_uiState.update {
+			it.copy(
+				isTopInfoStripEnabled = enabled,
+				isStatusHudEnabled = if (enabled) false else it.isStatusHudEnabled,
+			)
+		}
+	}
+
+	fun cycleTopStatusBarMode() {
+		val cur = _uiState.value
+		when {
+			!cur.isTopInfoStripEnabled && !cur.isStatusHudEnabled -> {
+				setTopInfoStripEnabled(true)
+				toastManager.show("Top info strip enabled")
+			}
+			cur.isTopInfoStripEnabled -> {
+				setStatusHudEnabled(true)
+				toastManager.show("Floating status pill enabled")
+			}
+			else -> {
+				setStatusHudEnabled(false)
+				setTopInfoStripEnabled(false)
+				toastManager.show("Reader status bar hidden")
+			}
+		}
 	}
 
 	fun toggleStatusHudPinned() {
@@ -1769,9 +1826,11 @@ class ReaderViewModel @Inject constructor(
 	}
 
 	fun openWhereWasIDialog() {
-		openCharacterCodex(quarantineLocked = true)
 		val state = _uiState.value
-		if (state.aiRecap == null && !state.isGeneratingRecap) {
+		if (state.isCharacterCodexEnabled) {
+			openCharacterCodex(quarantineLocked = true)
+		}
+		if (state.isRecapCardEnabled && state.aiRecap == null && !state.isGeneratingRecap) {
 			generateRecapAndSetDepth(
 				depth = state.recapDepth,
 				quarantineLocked = true,
@@ -1991,6 +2050,49 @@ class ReaderViewModel @Inject constructor(
 		}.getOrNull()
 	}
 
+	suspend fun loadRawPage(page: ReaderPage, force: Boolean = false): Result<Pair<Uri, Rect?>> =
+		withContext(Dispatchers.IO) {
+			runCatchingCancellable {
+				resolveLogicalPageUri(page, force = force)
+			}.onFailure { err ->
+				when (err) {
+					is CloudFlareProtectedException -> _uiState.update { it.copy(pendingCloudFlare = err) }
+					is InteractiveActionRequiredException -> _uiState.update { it.copy(pendingInteractive = err) }
+				}
+			}
+		}
+
+	fun peekUpscaledPage(rawUri: Uri, rawBounds: Rect?): Pair<Uri, Rect?>? {
+		if (!_uiState.value.isNeuralUpscaleEnabled || !settings.isNeuralUpscaleEnabled) return null
+		val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
+		return pageUpscaleEngine.peekCachedResult(rawUri, rawBounds, isWebtoon)
+	}
+
+	suspend fun upscaleResolvedPage(
+		page: ReaderPage,
+		rawUri: Uri,
+		rawBounds: Rect?,
+	): Result<Pair<Uri, Rect?>> = withContext(Dispatchers.IO) {
+		runCatchingCancellable {
+			if (!_uiState.value.isNeuralUpscaleEnabled || !settings.isNeuralUpscaleEnabled) {
+				return@runCatchingCancellable rawUri to rawBounds
+			}
+			val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
+			val pageIdx = _uiState.value.pages.indexOfFirst { it.id == page.id }.let {
+				if (it >= 0) it else page.index
+			}
+			val result = pageUpscaleEngine.upscalePageIfEnabled(
+				sourceUri = rawUri,
+				cropBounds = rawBounds,
+				isWebtoon = isWebtoon,
+				pageIndex = pageIdx,
+				priority = UpscalePriority.VISIBLE_NOW,
+			)
+			_uiState.update { it.copy(neuralCacheBytes = pageUpscaleEngine.cacheBytesFlow.value) }
+			result
+		}
+	}
+
 	suspend fun loadPageImage(page: ReaderPage, force: Boolean = false): Result<Pair<Uri, Rect?>> =
 		withContext(Dispatchers.IO) {
 			runCatchingCancellable {
@@ -2009,7 +2111,7 @@ class ReaderViewModel @Inject constructor(
 					pageIndex = pageIdx,
 					priority = UpscalePriority.VISIBLE_NOW,
 				)
-				_uiState.update { it.copy(neuralCacheBytes = pageUpscaleEngine.computeCacheSizeBytes()) }
+				_uiState.update { it.copy(neuralCacheBytes = pageUpscaleEngine.cacheBytesFlow.value) }
 				result
 			}.onFailure { err ->
 				when (err) {

@@ -418,7 +418,7 @@ fun ReaderToolsSheet(
 						icon = Icons.Rounded.Bookmark,
 						label = "Where Was I?",
 						subtitle = "Recap & Codex",
-						enabled = uiState.isCharacterCodexEnabled,
+						enabled = uiState.isRecapCardEnabled || uiState.isCharacterCodexEnabled,
 						onClick = {
 							NemuriHaptics.click(context, uiState.hapticStrength)
 							onOpenWhereWasI()
@@ -460,11 +460,15 @@ fun ReaderToolsSheet(
 					ReaderQuickActionTile(
 						icon = Icons.Default.Speed,
 						label = "HUD",
-						subtitle = if (uiState.isTopInfoStripEnabled) "Top strip on" else "Off",
-						highlighted = uiState.isTopInfoStripEnabled,
+						subtitle = when {
+							uiState.isTopInfoStripEnabled -> "Top strip"
+							uiState.isStatusHudEnabled -> "Floating pill"
+							else -> "Off"
+						},
+						highlighted = uiState.isTopInfoStripEnabled || uiState.isStatusHudEnabled,
 						onClick = {
 							NemuriHaptics.click(context, uiState.hapticStrength)
-							viewModel.setTopInfoStripEnabled(!uiState.isTopInfoStripEnabled)
+							viewModel.cycleTopStatusBarMode()
 						},
 						modifier = Modifier.weight(1f),
 					)
@@ -479,6 +483,54 @@ fun ReaderToolsSheet(
 				fontWeight = FontWeight.Bold,
 				color = primary,
 			)
+			Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.SpaceBetween,
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					Text("Screen Brightness", style = MaterialTheme.typography.bodyMedium, color = NemuriTheme.colors.textPrimary)
+					Row(
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
+					) {
+						val manualBrightness = uiState.screenBrightnessOverride
+						Text(
+							text = if (manualBrightness == null) "System Auto" else "${(manualBrightness * 100f).roundToInt()}%",
+							style = MaterialTheme.typography.labelLarge,
+							color = primary,
+						)
+						if (manualBrightness != null) {
+							val chipShape = NemuriTheme.shapes.chipShape
+							Surface(
+								color = NemuriTheme.colors.surfaceElevated,
+								shape = chipShape,
+								border = BorderStroke(1.dp, NemuriTheme.colors.border),
+								modifier = Modifier
+									.clip(chipShape)
+									.clickable { viewModel.setScreenBrightnessOverride(null) },
+							) {
+								Text(
+									text = "Auto",
+									style = MaterialTheme.typography.labelSmall,
+									color = NemuriTheme.colors.textSecondary,
+									modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+								)
+							}
+						}
+					}
+				}
+				Slider(
+					value = uiState.screenBrightnessOverride ?: 0.5f,
+					onValueChange = { viewModel.setScreenBrightnessOverride(it) },
+					valueRange = 0.02f..1.0f,
+					colors = SliderDefaults.colors(
+						thumbColor = primary,
+						activeTrackColor = primary,
+						inactiveTrackColor = NemuriTheme.colors.border,
+					),
+				)
+			}
 			ReaderInlineSwitchRow(
 				title = "Keep Screen On",
 				subtitle = "Prevent device sleep while reading",
@@ -491,17 +543,18 @@ fun ReaderToolsSheet(
 				checked = uiState.volumeButtonsEnabled,
 				onCheckedChange = viewModel::setVolumeButtonsEnabled,
 			)
-			ReaderInlineSwitchRow(
-				title = "Haptic Feedback",
-				subtitle = "Hardware tactile pulse on chapter transitions, scrubber ticks, and gestures",
-				checked = uiState.isHapticsEnabled,
-				onCheckedChange = { enabled ->
-					viewModel.setHapticFeedbackEnabled(enabled)
-					if (enabled) {
-						NemuriHaptics.click(context)
-					}
-				},
-			)
+			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+				Text(
+					text = "Haptic Strength",
+					style = MaterialTheme.typography.labelLarge,
+					color = NemuriTheme.colors.textPrimary,
+				)
+				Text(
+					text = "Hardware tactile pulse on chapter transitions, scrubber ticks, and gestures",
+					style = MaterialTheme.typography.bodySmall,
+					color = NemuriTheme.colors.textMuted,
+				)
+			}
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
@@ -812,6 +865,18 @@ fun ReaderToolsSheet(
 						subtitle = "Pair portrait pages automatically on unfolded inner screens",
 						checked = uiState.isDoubleOnFoldable,
 						onCheckedChange = viewModel::setDoubleOnFoldable,
+					)
+					ReaderInlineSwitchRow(
+						title = "Force Two-Page Spread",
+						subtitle = "Enable side-by-side spreads regardless of screen orientation",
+						checked = uiState.isManualDoublePageEnabled,
+						onCheckedChange = viewModel::setManualDoublePageEnabled,
+					)
+					ReaderInlineSwitchRow(
+						title = "Shift Cover Page",
+						subtitle = "Keep first chapter page solo so two-page spreads align accurately",
+						checked = uiState.isDoublePageShiftCover,
+						onCheckedChange = viewModel::setDoublePageShiftCover,
 					)
 					Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
 						Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

@@ -19,9 +19,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.db.MangaDatabase
@@ -274,36 +277,72 @@ class FeedViewModel @Inject constructor(
 		trackingRepository.observeTrackingLog(limit = 500, filterOptions = options)
 	}
 
-	private val readLogsCountFlow = trackingRepository.observeTrackingLog(limit = 500, filterOptions = emptySet())
-		.map { logs -> logs.count { !it.isNew } }
+	private val readLogsCountFlow = db.getTrackLogsDao().observeReadCount()
 		.distinctUntilChanged()
 
-	private val localHubDataFlow = secondaryFilterFlow.flatMapLatest { filter ->
+	private val favouriteIdUrlsFlow = db.getFavouritesDao().observeFavouriteIdUrls()
+		.shareIn(
+			scope = viewModelScope,
+			started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000L),
+			replay = 1,
+		)
+
+	private val continueItemsFlow = secondaryFilterFlow.flatMapLatest { filter ->
 		val historyOptions: Set<ListFilterOption> = when (filter) {
 			FeedSecondaryFilter.ALL -> emptySet()
 			FeedSecondaryFilter.UNREAD -> setOf(ListFilterOption.NOT_COMPLETED)
 			FeedSecondaryFilter.DOWNLOADED -> setOf(ListFilterOption.Downloaded)
 			FeedSecondaryFilter.NOT_IN_LIBRARY -> setOf(ListFilterOption.NOT_FAVORITE)
 		}
+		historyRepository.observeAllWithHistory(ListSortOrder.LAST_READ, historyOptions, 16)
+			.distinctUntilChanged()
+			.mapLatest { historyList ->
+				val chaptersDao = db.getChaptersDao()
+				historyList
+					.distinctBy { it.manga.id }
+					.map { item ->
+						val (label, barFraction) = resolveMeaningfulReadProgress(
+							mangaId = item.manga.id,
+							history = item.history,
+							chaptersDao = chaptersDao,
+						)
+						ContinueReadingItem(
+							manga = item.manga,
+							history = item.history,
+							progressPercentLabel = label,
+							progressBarFraction = barFraction,
+							sourceTitle = item.manga.source.getTitle(context),
+						)
+					}
+			}
+	}
+
+	private val recentFavsFlow = secondaryFilterFlow.flatMapLatest { filter ->
 		val favOptions: Set<ListFilterOption> = when (filter) {
 			FeedSecondaryFilter.DOWNLOADED -> setOf(ListFilterOption.Downloaded)
 			else -> emptySet()
 		}
-		combine(
-			historyRepository.observeAllWithHistory(ListSortOrder.LAST_READ, historyOptions, 16),
-			favouritesRepository.observeAll(ListSortOrder.NEWEST, favOptions, 16),
-			favouritesRepository.observeAll(ListSortOrder.NEWEST, emptySet(), 2000),
-			trackingRepository.observeUnreadUpdatesCount(),
-			readLogsCountFlow,
-		) { historyList, recentFavs, allFavs, unreadCount, readCount ->
-			LocalHubSnapshot(
-				historyList = historyList,
-				recentFavs = if (filter == FeedSecondaryFilter.NOT_IN_LIBRARY) emptyList() else recentFavs,
-				allFavs = allFavs,
-				unreadCount = unreadCount,
-				readFeedCount = readCount,
-			)
+		if (filter == FeedSecondaryFilter.NOT_IN_LIBRARY) {
+			kotlinx.coroutines.flow.flowOf(emptyList())
+		} else {
+			favouritesRepository.observeAll(ListSortOrder.NEWEST, favOptions, 16)
 		}
+	}
+
+	private val localHubDataFlow = combine(
+		continueItemsFlow,
+		recentFavsFlow,
+		favouriteIdUrlsFlow,
+		trackingRepository.observeUnreadUpdatesCount(),
+		readLogsCountFlow,
+	) { continueItems, recentFavs, allFavIdUrls, unreadCount, readCount ->
+		LocalHubSnapshot(
+			continueItems = continueItems,
+			recentFavs = recentFavs,
+			allFavIdUrls = allFavIdUrls,
+			unreadCount = unreadCount,
+			readFeedCount = readCount,
+		)
 	}
 
 	init {
@@ -311,13 +350,14 @@ class FeedViewModel @Inject constructor(
 			appUpdateRepository.fetchUpdate(force = false)
 		}
 
-		// Automatically resolve & load Pinned Home Source (Popular & Latest Updates) for Hub
+		// Load Pinned Home Source (Popular & Latest Updates) only when Hub mode is active
 		viewModelScope.launch(Dispatchers.IO) {
 			combine(enabledSourceOptionsFlow, prefsFlow) { sources, prefs ->
-				resolveHomeSourceOption(sources, prefs.preferredHomeSourceName)
+				prefs.mode to resolveHomeSourceOption(sources, prefs.preferredHomeSourceName)
 			}
-				.distinctUntilChanged { a, b -> a?.sourceName == b?.sourceName }
-				.collect { resolved ->
+				.distinctUntilChanged { a, b -> a.first == b.first && a.second?.sourceName == b.second?.sourceName }
+				.collect { (mode, resolved) ->
+					if (mode != FeedScreenMode.HUB) return@collect
 					if (resolved == null) {
 						loadedHomeSourceName = null
 						homeSourceJob?.cancel()
@@ -328,14 +368,23 @@ class FeedViewModel @Inject constructor(
 				}
 		}
 
-		// Load For You discovery recommendations when sources become available
+		// Load For You discovery recommendations only when Hub or For You mode is active
 		viewModelScope.launch(Dispatchers.IO) {
-			enabledSourceOptionsFlow
-				.map { it.size }
-				.distinctUntilChanged()
-				.collect { count ->
+			combine(
+				enabledSourceOptionsFlow.map { it.size }.distinctUntilChanged(),
+				prefsFlow.map { it.mode }.distinctUntilChanged(),
+			) { count, mode -> count to mode }
+				.collect { (count, mode) ->
+					if (mode != FeedScreenMode.HUB && mode != FeedScreenMode.FOR_YOU) {
+						if (discoveryRawFlow.value.isLoading && discoveryJob?.isActive != true) {
+							discoveryRawFlow.value = discoveryRawFlow.value.copy(isLoading = false)
+						}
+						return@collect
+					}
 					if (count > 0) {
-						refreshDiscovery(force = discoveryRawFlow.value.result.sections.isEmpty())
+						if (discoveryRawFlow.value.result.sections.isEmpty()) {
+							refreshDiscovery(force = true)
+						}
 					} else {
 						discoveryRawFlow.value = DiscoveryRawState(isLoading = false)
 					}
@@ -422,27 +471,9 @@ class FeedViewModel @Inject constructor(
 			.toList()
 			.distinctBy { it.logId }
 
-		// Resolve real chapter progress so Continue Reading NEVER displays "▶ 0%"
-		val chaptersDao = db.getChaptersDao()
-		val continueItems = base.localData.historyList
-			.filter { item ->
-				trimmed.isEmpty() || item.manga.title.contains(trimmed, ignoreCase = true)
-			}
-			.distinctBy { it.manga.id }
-			.map { item ->
-				val (label, barFraction) = resolveMeaningfulReadProgress(
-					mangaId = item.manga.id,
-					history = item.history,
-					chaptersDao = chaptersDao,
-				)
-				ContinueReadingItem(
-					manga = item.manga,
-					history = item.history,
-					progressPercentLabel = label,
-					progressBarFraction = barFraction,
-					sourceTitle = item.manga.source.getTitle(context),
-				)
-			}
+		val continueItems = base.localData.continueItems.filter { item ->
+			trimmed.isEmpty() || item.manga.title.contains(trimmed, ignoreCase = true)
+		}
 
 		val recentAddedItems = base.localData.recentFavs.filter { manga ->
 			trimmed.isEmpty() || manga.title.contains(trimmed, ignoreCase = true)
@@ -454,8 +485,8 @@ class FeedViewModel @Inject constructor(
 			filteredEntries.take(6)
 		}
 
-		val libIds = base.localData.allFavs.mapTo(HashSet(base.localData.allFavs.size)) { it.id }
-		val libUrls = base.localData.allFavs.mapTo(HashSet(base.localData.allFavs.size)) { it.url }
+		val libIds = base.localData.allFavIdUrls.mapTo(HashSet(base.localData.allFavIdUrls.size)) { it.mangaId }
+		val libUrls = base.localData.allFavIdUrls.mapTo(HashSet(base.localData.allFavIdUrls.size)) { it.url }
 
 		val resolvedHome = resolveHomeSourceOption(
 			sources = remote.sources,
@@ -697,13 +728,22 @@ class FeedViewModel @Inject constructor(
 		queryFlow.value = query
 	}
 
-	fun setHomeSource(sourceName: String) {
-		settings.exploreHomeSource = sourceName
+	fun setHomeSource(sourceName: String?) {
+		val normalized = sourceName?.takeIf { it.isNotBlank() }
+		settings.exploreHomeSource = normalized
 		loadedHomeSourceName = null
-		val target = uiState.value.enabledSources.firstOrNull { it.sourceName == sourceName }
+		val target = resolveHomeSourceOption(uiState.value.enabledSources, normalized)
 		if (target != null) {
 			triggerHomeSourceLoad(target)
-			toastManager.show("Pinned ${target.title} to Feed Hub")
+			toastManager.show(
+				if (normalized == null) {
+					"Feed Hub source set to Automatic (${target.title})"
+				} else {
+					"Pinned ${target.title} to Feed Hub"
+				},
+			)
+		} else if (normalized == null) {
+			toastManager.show("Feed Hub source set to Automatic")
 		}
 	}
 
@@ -934,9 +974,9 @@ class FeedViewModel @Inject constructor(
 	}
 
 	private data class LocalHubSnapshot(
-		val historyList: List<org.koitharu.kotatsu.history.domain.model.MangaWithHistory>,
+		val continueItems: List<ContinueReadingItem>,
 		val recentFavs: List<Manga>,
-		val allFavs: List<Manga>,
+		val allFavIdUrls: List<org.koitharu.kotatsu.favourites.data.FavouritesDao.MangaIdUrlTuple>,
 		val unreadCount: Int,
 		val readFeedCount: Int,
 	)

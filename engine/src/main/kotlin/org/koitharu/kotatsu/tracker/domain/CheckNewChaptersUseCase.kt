@@ -100,9 +100,23 @@ class CheckNewChaptersUseCase @Inject constructor(
 
 	private suspend fun invokeImpl(track: MangaTracking): MangaUpdates = runCatchingCancellable {
 		val merge = mangaDataRepository.getScanlatorMerge(track.manga.id)
-		val details = getFullManga(track.manga).withMergedBranches(merge)
+		val details = getFullManga(track.manga, storeOnFetch = false).withMergedBranches(merge)
 		val branch = if (merge == ScanlatorMerge.All) null else getBranch(details, track.lastChapterId)
 		val result = compare(track, details, branch)
+		val shouldStoreDetails = result !is MangaUpdates.Success ||
+			result.isNotEmpty() ||
+			details.title != track.manga.title ||
+			details.coverUrl != track.manga.coverUrl ||
+			details.state != track.manga.state ||
+			details.tags.size != track.manga.tags.size
+		if (shouldStoreDetails && !details.isLocal) {
+			mangaDataRepository.storeManga(
+				details,
+				replaceExisting = true,
+				stripAppliedOverride = false,
+				detailsFetched = true,
+			)
+		}
 		if (result is MangaUpdates.Success && result.isValid && result.isNotEmpty() && settings.isHiatusMonitorEnabled) {
 			val dormantDays = hiatusMonitor.evaluateReturnFromHiatus(
 				previousState = track.manga.state,
@@ -150,18 +164,19 @@ class CheckNewChaptersUseCase @Inject constructor(
 		return manga.getPreferredBranch(null)
 	}
 
-	private suspend fun getFullManga(manga: Manga): Manga = when {
+	private suspend fun getFullManga(manga: Manga, storeOnFetch: Boolean = true): Manga = when {
 		manga.isLocal -> fetchDetails(
-			requireNotNull(localMangaRepository.getRemoteManga(manga)) {
+			manga = requireNotNull(localMangaRepository.getRemoteManga(manga)) {
 				"Local manga is not supported"
 			},
+			storeOnFetch = storeOnFetch,
 		)
 
-		manga.chapters.isNullOrEmpty() -> fetchDetails(manga)
+		manga.chapters.isNullOrEmpty() -> fetchDetails(manga, storeOnFetch = storeOnFetch)
 		else -> manga
 	}
 
-	private suspend fun fetchDetails(manga: Manga): Manga {
+	private suspend fun fetchDetails(manga: Manga, storeOnFetch: Boolean = true): Manga {
 		val repo = mangaRepositoryFactory.create(manga.source)
 		val fetched = if (repo is FreshMangaDetailsRepository) {
 			repo.getFreshDetails(manga)
@@ -177,8 +192,10 @@ class CheckNewChaptersUseCase @Inject constructor(
 		} else {
 			fetched.copy(coverUrl = manga.coverUrl, largeCoverUrl = manga.largeCoverUrl)
 		}
-		// Persist so opening the manga later shows cached details instead of a cold load
-		mangaDataRepository.storeManga(details, replaceExisting = true, stripAppliedOverride = false, detailsFetched = true)
+		if (storeOnFetch) {
+			// Persist so opening the manga later shows cached details instead of a cold load
+			mangaDataRepository.storeManga(details, replaceExisting = true, stripAppliedOverride = false, detailsFetched = true)
+		}
 		return details
 	}
 

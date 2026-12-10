@@ -90,7 +90,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.filter
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.favicon.faviconUri
@@ -221,6 +223,10 @@ fun ExploreScreen(
 			GridCells.Adaptive(minSize = 280.dp)
 		}
 
+		val (pinned, unpinned) = remember(uiState.sources) {
+			uiState.sources.partition { it.isPinned }
+		}
+
 		LazyVerticalGrid(
 			state = gridState,
 			columns = columnsSpec,
@@ -303,19 +309,18 @@ fun ExploreScreen(
 						actionLabel = when {
 							hasHiddenLanguages && (uiState.sourceQuery.isBlank() || isHiddenOnlyByLang) -> "Show All Languages"
 							uiState.allEnabledCount == 0 || isKindEmpty -> "Manage Extensions"
+							uiState.sourceQuery.isNotBlank() -> "Clear Search"
 							else -> null
 						},
 						onAction = when {
 							hasHiddenLanguages && (uiState.sourceQuery.isBlank() || isHiddenOnlyByLang) -> viewModel::resetLanguageFilters
 							uiState.allEnabledCount == 0 || isKindEmpty -> onOpenExtensions
+							uiState.sourceQuery.isNotBlank() -> { { viewModel.setSourceQuery("") } }
 							else -> null
 						},
 					)
 				}
 			} else {
-				val pinned = uiState.sources.filter { it.isPinned }
-				val unpinned = uiState.sources.filterNot { it.isPinned }
-
 				if (pinned.isNotEmpty()) {
 					item(key = "hdr_pinned", span = { GridItemSpan(maxLineSpan) }) {
 						SectionHeading("PINNED (${pinned.size})")
@@ -600,7 +605,14 @@ fun ExploreScreen(
 
 	val sheetTile = actionTargetTile
 	if (sheetTile != null) {
-		val languageVariants = remember(sheetTile.sourceName) { viewModel.getLanguageVariants(sheetTile) }
+		var languageVariants by remember(sheetTile.sourceName) {
+			mutableStateOf<List<org.koitharu.kotatsu.explore.data.SourceLanguageVariant>>(emptyList())
+		}
+		LaunchedEffect(sheetTile.sourceName) {
+			languageVariants = withContext(Dispatchers.IO) {
+				viewModel.getLanguageVariants(sheetTile)
+			}
+		}
 		NemuriModalSheet(
 			title = sheetTile.title,
 			subtitle = sheetTile.summary,
@@ -683,7 +695,14 @@ fun ExploreScreen(
 
 	val pickerTile = languagePickerTile
 	if (pickerTile != null) {
-		val variants = remember(pickerTile.sourceName) { viewModel.getLanguageVariants(pickerTile) }
+		var variants by remember(pickerTile.sourceName) {
+			mutableStateOf<List<org.koitharu.kotatsu.explore.data.SourceLanguageVariant>>(emptyList())
+		}
+		LaunchedEffect(pickerTile.sourceName) {
+			variants = withContext(Dispatchers.IO) {
+				viewModel.getLanguageVariants(pickerTile)
+			}
+		}
 		NemuriModalSheet(
 			title = "Source Language",
 			subtitle = "${pickerTile.title} • ${variants.size} languages available",
@@ -992,25 +1011,28 @@ private fun ExploreSourceSquircleGridCell(
 						shape = squircleShape,
 					),
 			) {
-				SubcomposeAsyncImage(
-					model = tile.sourceInfo.mangaSource.faviconUri(),
-					contentDescription = tile.title,
-					contentScale = ContentScale.Crop,
-					error = {
-						Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-							Icon(
-								imageVector = if (tile.isNovel) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Explore,
-								contentDescription = null,
-								tint = NemuriTheme.colors.cyan,
-								modifier = Modifier.size(22.dp),
-							)
-						}
-					},
-					modifier = Modifier
-						.fillMaxSize()
-						.padding(4.dp)
-						.clip(NemuriTheme.shape(14.dp)),
-				)
+				var showFallback by remember(tile.sourceName) { mutableStateOf(true) }
+				Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+					if (showFallback) {
+						Icon(
+							imageVector = if (tile.isNovel) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Explore,
+							contentDescription = null,
+							tint = NemuriTheme.colors.cyan,
+							modifier = Modifier.size(22.dp),
+						)
+					}
+					AsyncImage(
+						model = tile.sourceInfo.mangaSource.faviconUri(),
+						contentDescription = tile.title,
+						contentScale = ContentScale.Crop,
+						onSuccess = { showFallback = false },
+						onError = { showFallback = true },
+						modifier = Modifier
+							.fillMaxSize()
+							.padding(4.dp)
+							.clip(NemuriTheme.shape(14.dp)),
+					)
+				}
 			}
 
 			// Top-right corner indicator for Home Source or Pin
@@ -1114,24 +1136,27 @@ private fun ExploreSourceListCard(
 					.size(42.dp)
 					.border(1.dp, NemuriTheme.colors.border, iconShape),
 			) {
-				SubcomposeAsyncImage(
-					model = tile.sourceInfo.mangaSource.faviconUri(),
-					contentDescription = tile.title,
-					contentScale = ContentScale.Crop,
-					error = {
-						Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-							Icon(
-								imageVector = if (tile.isNovel) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Explore,
-								contentDescription = null,
-								tint = NemuriTheme.colors.cyan,
-								modifier = Modifier.size(18.dp),
-							)
-						}
-					},
-					modifier = Modifier
-						.fillMaxSize()
-						.clip(NemuriTheme.shapes.tileShape),
-				)
+				var showFallback by remember(tile.sourceName) { mutableStateOf(true) }
+				Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+					if (showFallback) {
+						Icon(
+							imageVector = if (tile.isNovel) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Explore,
+							contentDescription = null,
+							tint = NemuriTheme.colors.cyan,
+							modifier = Modifier.size(18.dp),
+						)
+					}
+					AsyncImage(
+						model = tile.sourceInfo.mangaSource.faviconUri(),
+						contentDescription = tile.title,
+						contentScale = ContentScale.Crop,
+						onSuccess = { showFallback = false },
+						onError = { showFallback = true },
+						modifier = Modifier
+							.fillMaxSize()
+							.clip(NemuriTheme.shapes.tileShape),
+					)
+				}
 			}
 			Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
 				Row(

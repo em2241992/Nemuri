@@ -46,7 +46,14 @@ object BitmapDecoderCompat {
 	}
 
 	@Blocking
-	fun decode(stream: InputStream, type: MimeType?, isMutable: Boolean = false): Bitmap {
+	fun decode(
+		stream: InputStream,
+		type: MimeType?,
+		isMutable: Boolean = false,
+		softwareOnly: Boolean = false,
+		targetWidth: Int = 0,
+		targetHeight: Int = 0,
+	): Bitmap {
 		val (buffered, detectedType) = if (type != null) null to type else sniffStream(stream)
 		val sourceStream = buffered ?: stream
 		val format = detectedType?.subtype
@@ -65,7 +72,10 @@ object BitmapDecoderCompat {
 		return if (AvifDecoder.isAvifImage(byteBuffer)) {
 			decodeAvif(byteBuffer)
 		} else {
-			ImageDecoder.decodeBitmap(ImageDecoder.createSource(byteBuffer), DecoderConfigListener(isMutable))
+			ImageDecoder.decodeBitmap(
+				ImageDecoder.createSource(byteBuffer),
+				DecoderConfigListener(isMutable, softwareOnly, targetWidth, targetHeight),
+			)
 		}
 	}
 
@@ -193,6 +203,9 @@ object BitmapDecoderCompat {
 	@RequiresApi(Build.VERSION_CODES.P)
 	private class DecoderConfigListener(
 		private val isMutable: Boolean,
+		private val softwareOnly: Boolean = false,
+		private val targetWidth: Int = 0,
+		private val targetHeight: Int = 0,
 	) : ImageDecoder.OnHeaderDecodedListener {
 
 		override fun onHeaderDecoded(
@@ -201,6 +214,12 @@ object BitmapDecoderCompat {
 			source: ImageDecoder.Source
 		) {
 			decoder.isMutableRequired = isMutable
+			if (softwareOnly) {
+				decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+			}
+			if (targetWidth > 0 && targetHeight > 0) {
+				decoder.setTargetSize(targetWidth, targetHeight)
+			}
 		}
 	}
 }

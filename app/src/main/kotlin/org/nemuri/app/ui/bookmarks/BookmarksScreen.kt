@@ -1,4 +1,4 @@
-package org.nemuri.app.ui.bookmarks
+﻿package org.nemuri.app.ui.bookmarks
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +35,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +51,7 @@ import org.koitharu.kotatsu.bookmarks.domain.Bookmark
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.MangaCoverImage
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.components.rememberPushScreenBottomPadding
@@ -61,6 +67,37 @@ fun BookmarksScreen(
 ) {
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val bottomPadding = rememberPushScreenBottomPadding(24.dp)
+	var pendingClearGroup by remember { mutableStateOf<BookmarkMangaGroup?>(null) }
+
+	pendingClearGroup?.let { group ->
+		NemuriCenteredDialog(
+			title = "Clear Series Bookmarks?",
+			subtitle = "Remove all ${group.items.size} bookmark(s) for \"${group.manga.title}\"?",
+			onDismiss = { pendingClearGroup = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { pendingClearGroup = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							pendingClearGroup = null
+							viewModel.removeGroupBookmarks(group)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Clear All", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {}
+	}
 
 	Column(
 		modifier = Modifier
@@ -100,7 +137,7 @@ fun BookmarksScreen(
 		OutlinedTextField(
 			value = queryField.fieldValue,
 			onValueChange = queryField::onValueChange,
-			placeholder = { Text("Search bookmarks or highlights…") },
+			placeholder = { Text("Search bookmarks or highlightsâ€¦") },
 			leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
 			trailingIcon = {
 				if (queryField.fieldValue.text.isNotEmpty()) {
@@ -110,7 +147,7 @@ fun BookmarksScreen(
 				}
 			},
 			singleLine = true,
-			shape = RoundedCornerShape(14.dp),
+			shape = NemuriTheme.shape(14.dp),
 			colors = OutlinedTextFieldDefaults.colors(
 				focusedBorderColor = NemuriTheme.colors.cyan,
 				unfocusedBorderColor = NemuriTheme.colors.border,
@@ -126,7 +163,7 @@ fun BookmarksScreen(
 
 		when {
 			!uiState.isLoaded -> {
-				NemuriLoadingState(message = "Loading bookmarks…")
+				NemuriLoadingState(message = "Loading bookmarksâ€¦")
 			}
 
 			uiState.groups.isEmpty() -> {
@@ -138,6 +175,8 @@ fun BookmarksScreen(
 					} else {
 						"Try a different title or highlight keyword."
 					},
+					actionLabel = if (uiState.query.isNotBlank()) "Clear Search" else null,
+					onAction = if (uiState.query.isNotBlank()) { { viewModel.setQuery("") } } else null,
 				)
 			}
 
@@ -172,12 +211,12 @@ fun BookmarksScreen(
 										overflow = TextOverflow.Ellipsis,
 									)
 									Text(
-										text = "${group.sourceTitle} • ${group.items.size} bookmark(s)",
+										text = "${group.sourceTitle} â€¢ ${group.items.size} bookmark(s)",
 										style = MaterialTheme.typography.labelSmall,
 										color = NemuriTheme.colors.textMuted,
 									)
 								}
-								TextButton(onClick = { viewModel.removeGroupBookmarks(group) }) {
+								TextButton(onClick = { pendingClearGroup = group }) {
 									Text(
 										text = "Clear",
 										style = MaterialTheme.typography.labelMedium,
@@ -212,11 +251,11 @@ private fun BookmarkItemCard(
 ) {
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(14.dp),
+		shape = NemuriTheme.shape(14.dp),
 		modifier = Modifier
 			.fillMaxWidth()
-			.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp))
-			.clip(RoundedCornerShape(14.dp))
+			.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(14.dp))
+			.clip(NemuriTheme.shape(14.dp))
 			.clickable(onClick = onOpen),
 	) {
 		Row(
@@ -229,7 +268,7 @@ private fun BookmarkItemCard(
 				coverUrl = item.thumbnailUrl,
 				modifier = Modifier
 					.size(width = 48.dp, height = 68.dp)
-					.clip(RoundedCornerShape(9.dp)),
+					.clip(NemuriTheme.shape(9.dp)),
 			)
 			Column(
 				modifier = Modifier.weight(1f),
@@ -244,7 +283,7 @@ private fun BookmarkItemCard(
 				)
 				if (!item.excerpt.isNullOrBlank()) {
 					Text(
-						text = "“${item.excerpt}”",
+						text = "â€œ${item.excerpt}â€",
 						style = MaterialTheme.typography.bodySmall,
 						fontStyle = FontStyle.Italic,
 						color = NemuriTheme.colors.textSecondary,

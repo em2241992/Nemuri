@@ -1,5 +1,6 @@
-package org.nemuri.app.ui.explore
+﻿package org.nemuri.app.ui.explore
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
@@ -84,7 +85,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -125,6 +128,8 @@ fun SourceBrowseScreen(
 	viewModel: SourceBrowseViewModel = viewModel(key = "browse:$sourceName:${initialQuery.orEmpty()}"),
 ) {
 	val context = LocalContext.current
+	val keyboardController = LocalSoftwareKeyboardController.current
+	val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val layoutPrefs = LocalLayoutStudioPrefs.current
 
@@ -173,6 +178,10 @@ fun SourceBrowseScreen(
 	BackHandler(enabled = selectedManga.isNotEmpty()) {
 		selectedManga.clear()
 	}
+	BackHandler(enabled = selectedManga.isEmpty() && isSearchExpanded) {
+		isSearchExpanded = false
+		viewModel.clearSearch()
+	}
 
 	val hasFilterControls = true
 
@@ -201,11 +210,11 @@ fun SourceBrowseScreen(
 			if (isSearchExpanded && uiState.isSearchSupported) {
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(14.dp),
+					shape = NemuriTheme.shape(14.dp),
 					modifier = Modifier
 						.weight(1f)
 						.height(40.dp)
-						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp)),
+						.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(14.dp)),
 				) {
 					val queryField = rememberSyncedTextField(uiState.query, viewModel::setQuery)
 					Row(
@@ -215,7 +224,7 @@ fun SourceBrowseScreen(
 						Box(modifier = Modifier.weight(1f)) {
 							if (queryField.fieldValue.text.isEmpty()) {
 								Text(
-									text = "Search ${uiState.sourceTitle}…",
+									text = "Search ${uiState.sourceTitle}â€¦",
 									style = MaterialTheme.typography.bodySmall,
 									color = NemuriTheme.colors.textDim,
 									maxLines = 1,
@@ -228,7 +237,12 @@ fun SourceBrowseScreen(
 								textStyle = MaterialTheme.typography.bodySmall.copy(color = NemuriTheme.colors.textPrimary),
 								cursorBrush = SolidColor(NemuriTheme.colors.cyan),
 								keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-								keyboardActions = KeyboardActions(onSearch = { viewModel.submitSearch() }),
+								keyboardActions = KeyboardActions(
+									onSearch = {
+										keyboardController?.hide()
+										viewModel.submitSearch()
+									},
+								),
 								modifier = Modifier.fillMaxWidth(),
 							)
 						}
@@ -252,7 +266,12 @@ fun SourceBrowseScreen(
 						}
 					}
 				}
-				IconButton(onClick = viewModel::submitSearch) {
+				IconButton(
+					onClick = {
+						keyboardController?.hide()
+						viewModel.submitSearch()
+					},
+				) {
 					Icon(
 						imageVector = Icons.Default.Search,
 						contentDescription = "Run search",
@@ -286,11 +305,11 @@ fun SourceBrowseScreen(
 						if (uiState.languageVariants.size > 1) {
 							Surface(
 								color = NemuriTheme.colors.tealContainer,
-								shape = RoundedCornerShape(999.dp),
+								shape = NemuriTheme.pillShape(),
 								modifier = Modifier
 									.padding(top = 2.dp)
-									.border(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-									.clip(RoundedCornerShape(999.dp))
+									.border(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f), NemuriTheme.pillShape())
+									.clip(NemuriTheme.pillShape())
 									.clickable { showLanguageVariantSheet = true },
 							) {
 								Row(
@@ -384,69 +403,67 @@ fun SourceBrowseScreen(
 			}
 		}
 
-		// Sort Order Chips + Grid/List View Toggle Pill
-		if (uiState.availableSortOrders.isNotEmpty()) {
+		// Sort Order Chips + Grid/List View Toggle Pill (always expose Grid/List toggle)
+		Row(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(horizontal = 12.dp, vertical = 4.dp),
+			verticalAlignment = Alignment.CenterVertically,
+			horizontalArrangement = Arrangement.spacedBy(8.dp),
+		) {
 			Row(
 				modifier = Modifier
-					.fillMaxWidth()
-					.padding(horizontal = 12.dp, vertical = 4.dp),
-				verticalAlignment = Alignment.CenterVertically,
+					.weight(1f)
+					.horizontalScroll(rememberScrollState()),
 				horizontalArrangement = Arrangement.spacedBy(8.dp),
 			) {
-				Row(
-					modifier = Modifier
-						.weight(1f)
-						.horizontalScroll(rememberScrollState()),
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					uiState.availableSortOrders.forEach { order ->
-						val selected = uiState.selectedSortOrder == order
-						Surface(
-							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(999.dp),
-							modifier = Modifier
-								.border(
-									1.dp,
-									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									RoundedCornerShape(999.dp),
-								)
-								.clip(RoundedCornerShape(999.dp))
-								.clickable { viewModel.selectSortOrder(order) },
-						) {
-							Text(
-								text = order.displayLabel(),
-								style = MaterialTheme.typography.labelMedium,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-								modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+				uiState.availableSortOrders.forEach { order ->
+					val selected = uiState.selectedSortOrder == order
+					Surface(
+						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+						shape = NemuriTheme.pillShape(),
+						modifier = Modifier
+							.border(
+								1.dp,
+								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+								NemuriTheme.pillShape(),
 							)
-						}
+							.clip(NemuriTheme.pillShape())
+							.clickable { viewModel.selectSortOrder(order) },
+					) {
+						Text(
+							text = order.displayLabel(),
+							style = MaterialTheme.typography.labelMedium,
+							color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+							modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+						)
 					}
 				}
-				Surface(
-					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(999.dp),
-					modifier = Modifier
-						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(999.dp))
-						.clip(RoundedCornerShape(999.dp))
-						.clickable(onClick = viewModel::toggleGridMode),
+			}
+			Surface(
+				color = NemuriTheme.colors.surfaceElevated,
+				shape = NemuriTheme.pillShape(),
+				modifier = Modifier
+					.border(1.dp, NemuriTheme.colors.border, NemuriTheme.pillShape())
+					.clip(NemuriTheme.pillShape())
+					.clickable(onClick = viewModel::toggleGridMode),
+			) {
+				Row(
+					modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(4.dp),
 				) {
-					Row(
-						modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.spacedBy(4.dp),
-					) {
-						Icon(
-							imageVector = if (uiState.isGridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-							contentDescription = if (uiState.isGridMode) "Switch to list view" else "Switch to grid view",
-							tint = NemuriTheme.colors.cyan,
-							modifier = Modifier.size(15.dp),
-						)
-						Text(
-							text = if (uiState.isGridMode) "Grid" else "List",
-							style = MaterialTheme.typography.labelSmall,
-							color = NemuriTheme.colors.textSecondary,
-						)
-					}
+					Icon(
+						imageVector = if (uiState.isGridMode) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+						contentDescription = if (uiState.isGridMode) "Switch to list view" else "Switch to grid view",
+						tint = NemuriTheme.colors.cyan,
+						modifier = Modifier.size(15.dp),
+					)
+					Text(
+						text = if (uiState.isGridMode) "Grid" else "List",
+						style = MaterialTheme.typography.labelSmall,
+						color = NemuriTheme.colors.textSecondary,
+					)
 				}
 			}
 		}
@@ -466,7 +483,7 @@ fun SourceBrowseScreen(
 
 		when {
 			uiState.isInitialLoading -> {
-				NemuriLoadingState(message = "Loading ${uiState.sourceTitle.ifBlank { "catalog" }}…")
+				NemuriLoadingState(message = "Loading ${uiState.sourceTitle.ifBlank { "catalog" }}â€¦")
 			}
 
 			uiState.items.isEmpty() && uiState.pendingCloudFlare != null -> {
@@ -534,12 +551,13 @@ fun SourceBrowseScreen(
 
 			uiState.isGridMode -> {
 				val useComfortable = layoutPrefs.cardStyle == MangaCardStyle.COMFORTABLE
+				val gridColumns = layoutPrefs.columnsForOrientation(isLandscape)
 				LazyVerticalGrid(
-					columns = GridCells.Adaptive(minSize = 108.dp),
+					columns = GridCells.Fixed(gridColumns),
 					modifier = Modifier.fillMaxSize(),
-					contentPadding = PaddingValues(12.dp),
-					horizontalArrangement = Arrangement.spacedBy(10.dp),
-					verticalArrangement = Arrangement.spacedBy(10.dp),
+					contentPadding = PaddingValues(layoutPrefs.gutterDensity.outerPaddingDp.dp),
+					horizontalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
+					verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 				) {
 					itemsIndexed(uiState.items, key = { _, manga -> manga.id }) { index, manga ->
 						if (index >= uiState.items.lastIndex - 6 && uiState.hasMorePages && !uiState.isLoadingMore) {
@@ -602,8 +620,8 @@ fun SourceBrowseScreen(
 			else -> {
 				LazyColumn(
 					modifier = Modifier.fillMaxSize(),
-					contentPadding = PaddingValues(12.dp),
-					verticalArrangement = Arrangement.spacedBy(8.dp),
+					contentPadding = PaddingValues(layoutPrefs.gutterDensity.outerPaddingDp.dp),
+					verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 				) {
 					lazyColumnItemsIndexed(uiState.items, key = { _, manga -> manga.id }) { index, manga ->
 						if (index >= uiState.items.lastIndex - 6 && uiState.hasMorePages && !uiState.isLoadingMore) {
@@ -616,12 +634,12 @@ fun SourceBrowseScreen(
 						val subtitle = buildString {
 							if (inLib) append("In Library")
 							if (authorsText.isNotBlank()) {
-								if (isNotEmpty()) append(" • ")
+								if (isNotEmpty()) append(" â€¢ ")
 								append(authorsText)
 							}
 							if (isEmpty()) append(uiState.sourceTitle)
 						}
-						val tagsText = manga.tags.take(4).joinToString(" • ") { it.title }.ifBlank { null }
+						val tagsText = manga.tags.take(4).joinToString(" â€¢ ") { it.title }.ifBlank { null }
 						val isSelected = selectedManga.containsKey(manga.id)
 						MangaListRow(
 							manga = manga,
@@ -698,7 +716,7 @@ fun SourceBrowseScreen(
 	if (showLanguageVariantSheet && uiState.languageVariants.size > 1) {
 		NemuriModalSheet(
 			title = "Source Language",
-			subtitle = "${uiState.sourceTitle} • ${uiState.languageVariants.size} languages available",
+			subtitle = "${uiState.sourceTitle} â€¢ ${uiState.languageVariants.size} languages available",
 			onDismiss = { showLanguageVariantSheet = false },
 		) {
 			LazyColumn(
@@ -711,15 +729,15 @@ fun SourceBrowseScreen(
 				items(uiState.languageVariants, key = { it.languageCode }) { variant ->
 					Surface(
 						color = if (variant.isActive) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
+						shape = NemuriTheme.shape(12.dp),
 						modifier = Modifier
 							.fillMaxWidth()
 							.border(
 								1.dp,
 								if (variant.isActive) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								RoundedCornerShape(12.dp),
+								NemuriTheme.shape(12.dp),
 							)
-							.clip(RoundedCornerShape(12.dp))
+							.clip(NemuriTheme.shape(12.dp))
 							.clickable {
 								viewModel.selectSourceLanguage(variant.languageCode)
 								showLanguageVariantSheet = false
@@ -860,14 +878,14 @@ private fun SourceFilterSheetContent(
 							val selected = genre in uiState.selectedCustomGenres
 							Surface(
 								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(999.dp),
+								shape = NemuriTheme.pillShape(),
 								modifier = Modifier
 									.border(
 										1.dp,
 										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-										RoundedCornerShape(999.dp),
+										NemuriTheme.pillShape(),
 									)
-									.clip(RoundedCornerShape(999.dp))
+									.clip(NemuriTheme.pillShape())
 									.clickable { viewModel.toggleCustomGenre(genre) },
 							) {
 								Row(
@@ -965,7 +983,7 @@ private fun SourceFilterSheetContent(
 								value = genreQuery,
 								onValueChange = { genreQuery = it },
 								singleLine = true,
-								placeholder = { Text("Filter genres…") },
+								placeholder = { Text("Filter genresâ€¦") },
 								modifier = Modifier
 									.fillMaxWidth()
 									.padding(bottom = 6.dp),
@@ -983,7 +1001,7 @@ private fun SourceFilterSheetContent(
 								val isIncluded = tag in sf.selectedTags
 								val isExcluded = tag in sf.excludedTags
 								StaticFilterChip(
-									label = if (isExcluded) "− ${tag.title}" else tag.title,
+									label = if (isExcluded) "âˆ’ ${tag.title}" else tag.title,
 									selected = isIncluded || isExcluded,
 									isExcluded = isExcluded,
 									onClick = { viewModel.toggleStaticTag(tag) },
@@ -1003,7 +1021,7 @@ private fun SourceFilterSheetContent(
 		) {
 			OutlinedButton(
 				onClick = onReset,
-				shape = RoundedCornerShape(12.dp),
+				shape = NemuriTheme.shape(12.dp),
 				modifier = Modifier.weight(1f),
 			) {
 				Text("Reset")
@@ -1014,7 +1032,7 @@ private fun SourceFilterSheetContent(
 					containerColor = NemuriTheme.colors.cyan,
 					contentColor = NemuriTheme.colors.onCyan,
 				),
-				shape = RoundedCornerShape(12.dp),
+				shape = NemuriTheme.shape(12.dp),
 				modifier = Modifier.weight(1f),
 			) {
 				Text("Apply Filters", fontWeight = FontWeight.Bold)
@@ -1047,7 +1065,7 @@ private fun DynamicFilterItem(
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
-					.clip(RoundedCornerShape(10.dp))
+					.clip(NemuriTheme.shape(10.dp))
 					.clickable { viewModel.updateDynamicCheckBox(node.path, !node.checked) }
 					.padding(vertical = 4.dp),
 				verticalAlignment = Alignment.CenterVertically,
@@ -1074,7 +1092,7 @@ private fun DynamicFilterItem(
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
-					.clip(RoundedCornerShape(10.dp))
+					.clip(NemuriTheme.shape(10.dp))
 					.clickable { viewModel.cycleDynamicTriState(node.path) }
 					.padding(vertical = 4.dp),
 				verticalAlignment = Alignment.CenterVertically,
@@ -1101,11 +1119,11 @@ private fun DynamicFilterItem(
 			Box(modifier = Modifier.fillMaxWidth()) {
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 					modifier = Modifier
 						.fillMaxWidth()
-						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(12.dp))
-						.clip(RoundedCornerShape(12.dp))
+						.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(12.dp))
+						.clip(NemuriTheme.shape(12.dp))
 						.clickable { expanded = true },
 				) {
 					Row(
@@ -1170,7 +1188,7 @@ private fun DynamicFilterItem(
 					Row(
 						modifier = Modifier
 							.fillMaxWidth()
-							.clip(RoundedCornerShape(10.dp))
+							.clip(NemuriTheme.shape(10.dp))
 							.clickable { viewModel.updateDynamicSort(node.path, idx) }
 							.padding(horizontal = 8.dp, vertical = 8.dp),
 						verticalAlignment = Alignment.CenterVertically,
@@ -1209,10 +1227,10 @@ private fun DynamicFilterItem(
 			val expanded = expandedGroups[node.path] ?: false
 			Surface(
 				color = NemuriTheme.colors.surfaceElevated,
-				shape = RoundedCornerShape(12.dp),
+				shape = NemuriTheme.shape(12.dp),
 				modifier = Modifier
 					.fillMaxWidth()
-					.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(12.dp)),
+					.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(12.dp)),
 			) {
 				Column(modifier = Modifier.fillMaxWidth()) {
 					Row(
@@ -1288,10 +1306,10 @@ private fun StaticFilterChip(
 	}
 	Surface(
 		color = bg,
-		shape = RoundedCornerShape(999.dp),
+		shape = NemuriTheme.pillShape(),
 		modifier = Modifier
-			.border(1.dp, stroke, RoundedCornerShape(999.dp))
-			.clip(RoundedCornerShape(999.dp))
+			.border(1.dp, stroke, NemuriTheme.pillShape())
+			.clip(NemuriTheme.pillShape())
 			.clickable(onClick = onClick),
 	) {
 		Text(
@@ -1349,19 +1367,19 @@ private fun ChallengeActionView(
 						containerColor = NemuriTheme.colors.cyan,
 						contentColor = NemuriTheme.colors.onCyan,
 					),
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 				) {
 					Text(buttonLabel)
 				}
 				OutlinedButton(
 					onClick = onRetry,
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 				) {
 					Text("Retry")
 				}
 				OutlinedButton(
 					onClick = onFindAlternative,
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 				) {
 					Text("Find Alternative")
 				}
@@ -1372,17 +1390,17 @@ private fun ChallengeActionView(
 
 private fun SortOrder.displayLabel(): String = when (this) {
 	SortOrder.POPULARITY -> "Popular"
-	SortOrder.POPULARITY_ASC -> "Popularity ↑"
+	SortOrder.POPULARITY_ASC -> "Popularity â†‘"
 	SortOrder.UPDATED -> "Latest"
 	SortOrder.UPDATED_ASC -> "Oldest Update"
 	SortOrder.NEWEST -> "Newest"
 	SortOrder.NEWEST_ASC -> "Oldest Added"
 	SortOrder.RATING -> "Top Rated"
 	SortOrder.RATING_ASC -> "Lowest Rated"
-	SortOrder.ALPHABETICAL -> "A–Z"
-	SortOrder.ALPHABETICAL_DESC -> "Z–A"
+	SortOrder.ALPHABETICAL -> "Aâ€“Z"
+	SortOrder.ALPHABETICAL_DESC -> "Zâ€“A"
 	SortOrder.ADDED -> "Recently Added"
-	SortOrder.ADDED_ASC -> "Added ↑"
+	SortOrder.ADDED_ASC -> "Added â†‘"
 	SortOrder.RELEVANCE -> "Relevance"
 	SortOrder.POPULARITY_HOUR -> "Popular (Hour)"
 	SortOrder.POPULARITY_TODAY -> "Popular (Today)"

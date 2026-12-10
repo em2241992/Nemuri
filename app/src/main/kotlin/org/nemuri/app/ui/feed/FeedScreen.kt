@@ -373,6 +373,10 @@ fun FeedScreen(
 						onClearReadEntries = viewModel::clearReadFeedEntries,
 						onOpenClearAllDialog = { showClearDialog = true },
 						onDownload = viewModel::downloadUpdates,
+						onResetFilters = {
+							viewModel.setQuery("")
+							viewModel.setSecondaryFilter(FeedSecondaryFilter.ALL)
+						},
 						onMarkOrDismiss = { entry ->
 							if (entry.logItem.isNew) {
 								viewModel.markMangaRead(entry.logItem.manga.id)
@@ -613,6 +617,14 @@ fun FeedScreen(
 				}
 
 				val quickButtonsEnabled = layoutPrefs.quickScrollButtonsMode != QuickScrollButtonsMode.OFF
+				var lastEnabledQuickMode by remember {
+					mutableStateOf(
+						if (quickButtonsEnabled) layoutPrefs.quickScrollButtonsMode else QuickScrollButtonsMode.LONG_LISTS_ONLY,
+					)
+				}
+				if (quickButtonsEnabled) {
+					lastEnabledQuickMode = layoutPrefs.quickScrollButtonsMode
+				}
 				HorizontalDivider(color = NemuriTheme.colors.border)
 				Row(
 					modifier = Modifier
@@ -622,7 +634,7 @@ fun FeedScreen(
 							appSettings.quickScrollButtonsMode = if (quickButtonsEnabled) {
 								QuickScrollButtonsMode.OFF
 							} else {
-								QuickScrollButtonsMode.LONG_LISTS_ONLY
+								lastEnabledQuickMode
 							}
 						}
 						.padding(vertical = 2.dp),
@@ -646,7 +658,7 @@ fun FeedScreen(
 						checked = quickButtonsEnabled,
 						onCheckedChange = { enabled ->
 							appSettings.quickScrollButtonsMode = if (enabled) {
-								QuickScrollButtonsMode.LONG_LISTS_ONLY
+								lastEnabledQuickMode
 							} else {
 								QuickScrollButtonsMode.OFF
 							}
@@ -748,8 +760,61 @@ fun FeedScreen(
 						.height(320.dp),
 					verticalArrangement = Arrangement.spacedBy(6.dp),
 				) {
+					if (pickerQuery.isBlank()) {
+						item(key = "hub_pick_auto") {
+							val autoSelected = !uiState.isHomeSourceExplicitlyPinned
+							val pickShape = NemuriTheme.shapes.tileShape
+							Surface(
+								color = if (autoSelected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+								shape = pickShape,
+								modifier = Modifier
+									.fillMaxWidth()
+									.border(
+										1.dp,
+										if (autoSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+										pickShape,
+									)
+									.clip(pickShape)
+									.clickable {
+										viewModel.setHomeSource(null)
+										showHomeSourcePicker = false
+									},
+							) {
+								Row(
+									modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.SpaceBetween,
+								) {
+									Column(modifier = Modifier.weight(1f)) {
+										Text(
+											text = "Automatic (Best Available)",
+											style = MaterialTheme.typography.titleSmall,
+											color = if (autoSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.textPrimary,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis,
+										)
+										Text(
+											text = "Follows your top enabled source automatically",
+											style = MaterialTheme.typography.labelSmall,
+											color = NemuriTheme.colors.textMuted,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis,
+										)
+									}
+									if (autoSelected) {
+										Icon(
+											imageVector = Icons.Default.Check,
+											contentDescription = null,
+											tint = NemuriTheme.colors.cyan,
+											modifier = Modifier.size(18.dp),
+										)
+									}
+								}
+							}
+						}
+					}
 					items(filteredSources, key = { "hub_pick:${it.sourceName}" }) { opt ->
-						val isSelected = opt.sourceName == uiState.homeSource?.sourceName
+						val isSelected = uiState.isHomeSourceExplicitlyPinned && opt.sourceName == uiState.homeSource?.sourceName
 						val pickShape = NemuriTheme.shapes.tileShape
 						Surface(
 							color = if (isSelected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
@@ -1496,6 +1561,7 @@ private fun FeedUpdatesListView(
 	onOpenClearAllDialog: () -> Unit,
 	onDownload: (FeedEntryItem) -> Unit,
 	onMarkOrDismiss: (FeedEntryItem) -> Unit,
+	onResetFilters: () -> Unit = {},
 	listState: LazyListState = rememberLazyListState(),
 ) {
 	val scrollAdapter = rememberNemuriScrollAdapter(listState)
@@ -1517,6 +1583,7 @@ private fun FeedUpdatesListView(
 				uiState.secondaryFilter != FeedSecondaryFilter.ALL -> "No feed entries match the ${uiState.secondaryFilter.label} filter."
 				else -> "New chapters detected for tracked library titles appear here."
 			}
+			val isFeedFiltered = uiState.query.isNotBlank() || uiState.secondaryFilter != FeedSecondaryFilter.ALL
 			Box(
 				modifier = Modifier
 					.fillMaxSize()
@@ -1528,15 +1595,15 @@ private fun FeedUpdatesListView(
 					icon = Icons.Default.DynamicFeed,
 					title = "No updates found",
 					subtitle = msg,
-					actionLabel = if (!uiState.isTrackerRunning && uiState.query.isBlank() && uiState.secondaryFilter == FeedSecondaryFilter.ALL) {
-						"Check Now"
-					} else {
-						null
+					actionLabel = when {
+						isFeedFiltered -> "Reset Filter"
+						!uiState.isTrackerRunning -> "Check Now"
+						else -> null
 					},
-					onAction = if (!uiState.isTrackerRunning && uiState.query.isBlank() && uiState.secondaryFilter == FeedSecondaryFilter.ALL) {
-						onCheckNow
-					} else {
-						null
+					onAction = when {
+						isFeedFiltered -> onResetFilters
+						!uiState.isTrackerRunning -> onCheckNow
+						else -> null
 					},
 				)
 			}

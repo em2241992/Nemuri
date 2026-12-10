@@ -248,12 +248,64 @@ internal fun LazyListScope.shadersAndPageTabContent(
 
 	item {
 		SettingsGroupCard("Page Stitching & Wide Spreads") {
-			SettingsToggleRow(
-				title = "Top Info Strip",
-				subtitle = "Chapter, page %, battery & time while HUD is hidden",
-				checked = uiState.isReaderTopInfoStripEnabled,
-				onCheckedChange = viewModel::setReaderTopInfoStripEnabled,
-			)
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(horizontal = 14.dp, vertical = 12.dp),
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				Text(
+					text = "Reader Top Status Bar",
+					style = MaterialTheme.typography.titleSmall,
+					color = NemuriTheme.colors.textPrimary,
+				)
+				Text(
+					text = "Chapter, page %, battery & clock display while reading",
+					style = MaterialTheme.typography.bodySmall,
+					color = NemuriTheme.colors.textMuted,
+				)
+				val barModeShape = NemuriTheme.shape(10.dp)
+				val activeBarMode = when {
+					uiState.isReaderTopInfoStripEnabled -> 1
+					uiState.isReaderStatusHudEnabled -> 2
+					else -> 0
+				}
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+				) {
+					listOf(
+						0 to "Off",
+						1 to "Top Strip",
+						2 to "Floating Pill",
+					).forEach { (mode, label) ->
+						val selected = activeBarMode == mode
+						Surface(
+							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+							shape = barModeShape,
+							border = BorderStroke(
+								1.dp,
+								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+							),
+							modifier = Modifier
+								.weight(1f)
+								.clip(barModeShape)
+								.clickable { viewModel.setReaderTopBarMode(mode) },
+						) {
+							Text(
+								text = label,
+								style = MaterialTheme.typography.labelMedium,
+								fontSize = 11.5.sp,
+								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
+								textAlign = TextAlign.Center,
+								modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+							)
+						}
+					}
+				}
+			}
 			SettingsRowDivider()
 			SettingsToggleRow(
 				title = "Smart Swap",

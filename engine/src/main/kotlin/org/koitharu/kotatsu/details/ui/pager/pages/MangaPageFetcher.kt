@@ -54,7 +54,6 @@ class MangaPageFetcher(
 			}
 		}
 		val pageUrl = repo.getPageUrl(page)
-		val imageHeaders = repo.getImageRequestHeaders(pageUrl, page)
 		if (options.diskCachePolicy.readEnabled) {
 			pagesCache[pageUrl]?.let { file ->
 				return SourceFetchResult(
@@ -64,6 +63,7 @@ class MangaPageFetcher(
 				)
 			}
 		}
+		val imageHeaders = repo.getImageRequestHeaders(pageUrl, page)
 		return loadPage(pageUrl, imageHeaders, repo)
 	}
 

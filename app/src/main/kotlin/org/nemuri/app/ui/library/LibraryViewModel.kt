@@ -201,15 +201,9 @@ class LibraryViewModel @Inject constructor(
 			)
 		}
 
-	private val categoryCountsFlow = db.invalidationTracker
-		.createFlow(TABLE_FAVOURITES, TABLE_FAVOURITE_CATEGORIES, emitInitialState = true)
-		.mapLatest {
-			db.getFavouritesDao().findAllForSync()
-				.asSequence()
-				.filter { it.deletedAt == 0L }
-				.groupBy({ it.categoryId }, { it.mangaId })
-				.mapValues { (_, mangaIds) -> mangaIds.toHashSet().size }
-		}
+	private val categoryCountsFlow = db.getFavouritesDao()
+		.observeCategoryCounts()
+		.map { rows -> rows.associate { it.categoryId to it.mangaCount } }
 
 	private val supplementaryFlow = combine(
 		combine(
@@ -217,17 +211,17 @@ class LibraryViewModel @Inject constructor(
 			favouritesRepository.observeMangaCount(),
 			categoryCountsFlow,
 		) { categories, totalCount, catCounts -> Triple(categories, totalCount, catCounts) },
-		historyRepository.observeAllWithHistory(ListSortOrder.LAST_READ, emptySet(), Int.MAX_VALUE)
-			.map { list ->
-				list.associate { entry ->
-					val pct = if (ReadingProgress.isValid(entry.history.percent)) entry.history.percent else 0f
-					entry.manga.id to pct
+		db.getHistoryDao().observeAllProgress()
+			.map { rows ->
+				rows.associate { row ->
+					val pct = if (ReadingProgress.isValid(row.percent)) row.percent else 0f
+					row.mangaId to pct
 				}
 			},
-		trackingRepository.observeUpdatedManga(Int.MAX_VALUE, emptySet())
-			.map { list -> list.associate { it.manga.id to it.newChapters } },
-		favouritesRepository.observeAll(ListSortOrder.ALPHABETIC, setOf(ListFilterOption.Downloaded), Int.MAX_VALUE)
-			.map { list -> list.mapTo(HashSet()) { it.id } },
+		db.getTracksDao().observeNewChaptersCounts()
+			.map { rows -> rows.associate { it.mangaId to it.chaptersNew } },
+		db.getLocalMangaIndexDao().observeAllMangaIds()
+			.map { ids -> ids.toHashSet() },
 		trackScheduler.observeIsRunning(),
 	) { (categories, totalCount, catCounts), progress, newChapters, downloaded, running ->
 		LibrarySupplementary(
@@ -258,15 +252,13 @@ class LibraryViewModel @Inject constructor(
 		}
 	}
 
-	val uiState: StateFlow<LibraryUiState> = combine(
+	private val mappedStateFlow = combine(
 		combine(mangaListFlow, supplementaryFlow, prefsFlow) { list, supp, prefs ->
 			Triple(list, supp, prefs)
 		},
 		controls,
-		selectedIdsFlow,
-		updateFlow,
 		resonanceHitsFlow,
-	) { (list, supp, prefs), ctrl, selected, upd, resonanceHits ->
+	) { (list, supp, prefs), ctrl, resonanceHits ->
 		val effectiveCatId = resolveCategoryId(ctrl.categoryId, supp.categories, prefs.showAllTab)
 		val effectiveSort = supp.categories.firstOrNull { it.id == effectiveCatId }?.order ?: prefs.allSortOrder
 		val q = ctrl.query.trim()
@@ -316,17 +308,24 @@ class LibraryViewModel @Inject constructor(
 			listMode = prefs.listMode,
 			gridColumns = prefs.gridColumns,
 			sortOrder = effectiveSort,
-			selectedIds = selected,
 			isTrackerRunning = supp.isTrackerRunning,
 			showAllCategoryTab = prefs.showAllTab,
 			isLoaded = true,
+		)
+	}.flowOn(Dispatchers.IO)
+
+	val uiState: StateFlow<LibraryUiState> = combine(
+		mappedStateFlow,
+		selectedIdsFlow,
+		updateFlow,
+	) { base, selected, upd ->
+		base.copy(
+			selectedIds = selected,
 			availableUpdate = upd.availableUpdate,
 			isDownloadingUpdate = upd.isDownloading,
 			updateDownloadProgress = upd.progress,
 		)
-	}
-		.flowOn(Dispatchers.IO)
-		.stateIn(
+	}.stateIn(
 			scope = viewModelScope,
 			started = SharingStarted.WhileSubscribed(5_000L),
 			initialValue = LibraryUiState(
@@ -478,6 +477,17 @@ class LibraryViewModel @Inject constructor(
 		}
 	}
 
+	fun addSelectedToCategories(categoryIds: Set<Long>) {
+		val ids = selectedIdsFlow.value
+		val mangas = uiState.value.items.filter { it.manga.id in ids }.map { it.manga }
+		if (mangas.isEmpty()) return
+		selectedIdsFlow.value = emptySet()
+		viewModelScope.launch(Dispatchers.IO) {
+			favouritesRepository.batchAddToCategories(mangas, categoryIds)
+			toastManager.show("Added ${mangas.size} title(s) to ${categoryIds.size.coerceAtLeast(1)} category(ies)")
+		}
+	}
+
 	fun downloadSelected() {
 		val ids = selectedIdsFlow.value
 		val mangas = uiState.value.items.filter { it.manga.id in ids }.map { it.manga }
@@ -516,8 +526,12 @@ class LibraryViewModel @Inject constructor(
 		if (ids.isEmpty()) return
 		selectedIdsFlow.value = emptySet()
 		viewModelScope.launch(Dispatchers.IO) {
-			historyRepository.delete(ids)
-			toastManager.show("Reset reading progress for ${ids.size} title(s)")
+			val undoHandle = historyRepository.delete(ids)
+			toastManager.show(
+				message = "Reset reading progress for ${ids.size} title(s)",
+				actionLabel = "Undo",
+				onAction = { undoHandle.reverseAsync() },
+			)
 		}
 	}
 

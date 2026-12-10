@@ -33,9 +33,14 @@ object ReaderSpreadAndSliverEngine {
 		DetectReaderModeUseCase.isHorizontalSliceSliver(size.width, size.height)
 
 	fun isWideLandscape(size: Size?, sensitivity: Float): Boolean {
-		if (size == null || size.width <= 0 || size.height <= 0) return false
+		if (size == null) return false
+		return isWideLandscapeDimensions(size.width, size.height, sensitivity)
+	}
+
+	internal fun isWideLandscapeDimensions(width: Int, height: Int, sensitivity: Float): Boolean {
+		if (width <= 0 || height <= 0) return false
 		val wideThreshold = 1.35f - (sensitivity.coerceIn(0f, 1f) * 0.35f)
-		return (size.width.toFloat() / size.height.toFloat()) > wideThreshold
+		return (width.toFloat() / height.toFloat()) > wideThreshold
 	}
 
 	fun computeSplitRegion(width: Int, height: Int, half: SplitHalf): Rect {
@@ -56,19 +61,54 @@ object ReaderSpreadAndSliverEngine {
 		doublePagesSensitivity: Float,
 		sizeProvider: (Long) -> Size?,
 		isWebtoon: Boolean = false,
+		shiftCoverPage: Boolean = false,
+	): List<PagerSpreadSlot> = buildSlotsWithDimensions(
+		pages = pages,
+		useDoublePages = useDoublePages,
+		isRtl = isRtl,
+		wideSplitMode = wideSplitMode,
+		manualSplitPageIds = manualSplitPageIds,
+		manualWholePageIds = manualWholePageIds,
+		doublePagesSensitivity = doublePagesSensitivity,
+		dimensionsProvider = { pageId -> sizeProvider(pageId)?.let { it.width to it.height } },
+		isWebtoon = isWebtoon,
+		shiftCoverPage = shiftCoverPage,
+	)
+
+	internal fun buildSlotsWithDimensions(
+		pages: List<ReaderPage>,
+		useDoublePages: Boolean,
+		isRtl: Boolean,
+		wideSplitMode: WideSplitMode,
+		manualSplitPageIds: Set<Long>,
+		manualWholePageIds: Set<Long>,
+		doublePagesSensitivity: Float,
+		dimensionsProvider: (Long) -> Pair<Int, Int>?,
+		isWebtoon: Boolean = false,
+		shiftCoverPage: Boolean = false,
 	): List<PagerSpreadSlot> {
 		if (pages.isEmpty()) return emptyList()
 		if (isWebtoon) {
 			return pages.indices.map { PagerSpreadSlot(primaryIndex = it) }
+		}
+		fun isWideAt(pageId: Long): Boolean {
+			val dims = dimensionsProvider(pageId) ?: return false
+			return isWideLandscapeDimensions(dims.first, dims.second, doublePagesSensitivity)
 		}
 		if (useDoublePages) {
 			val built = ArrayList<PagerSpreadSlot>(pages.size)
 			var i = 0
 			while (i < pages.size) {
 				val cur = pages[i]
+				val curWide = isWideAt(cur.id)
+				val isChapterFirst = i == 0 || pages[i - 1].chapterId != cur.chapterId
+				if (shiftCoverPage && isChapterFirst) {
+					built += PagerSpreadSlot(primaryIndex = i, isWidePage = curWide)
+					i += 1
+					continue
+				}
 				val next = pages.getOrNull(i + 1)
-				val curWide = isWideLandscape(sizeProvider(cur.id), doublePagesSensitivity)
-				val nextWide = next != null && isWideLandscape(sizeProvider(next.id), doublePagesSensitivity)
+				val nextWide = next != null && isWideAt(next.id)
 				if (next != null && cur.chapterId == next.chapterId && !curWide && !nextWide) {
 					built += PagerSpreadSlot(primaryIndex = i, secondaryIndex = i + 1)
 					i += 2
@@ -83,8 +123,7 @@ object ReaderSpreadAndSliverEngine {
 		val built = ArrayList<PagerSpreadSlot>(pages.size)
 		for (i in pages.indices) {
 			val page = pages[i]
-			val size = sizeProvider(page.id)
-			val isWide = isWideLandscape(size, doublePagesSensitivity)
+			val isWide = isWideAt(page.id)
 			if (!isWide) {
 				built += PagerSpreadSlot(primaryIndex = i)
 				continue

@@ -1,4 +1,4 @@
-package org.nemuri.app.ui.explore
+﻿package org.nemuri.app.ui.explore
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,9 +63,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,10 +103,15 @@ fun GlobalSearchScreen(
 	viewModel: GlobalSearchViewModel = viewModel(key = "global_search:$initialQuery"),
 ) {
 	val context = LocalContext.current
+	val keyboardController = LocalSoftwareKeyboardController.current
+	val searchFocusRequester = remember { FocusRequester() }
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
 	LaunchedEffect(initialQuery) {
 		viewModel.bind(initialQuery)
+		if (initialQuery.isBlank()) {
+			searchFocusRequester.requestFocus()
+		}
 	}
 
 	var showErrors by remember { mutableStateOf(false) }
@@ -154,11 +162,11 @@ fun GlobalSearchScreen(
 			}
 			Surface(
 				color = NemuriTheme.colors.surfaceElevated,
-				shape = RoundedCornerShape(16.dp),
+				shape = NemuriTheme.shape(16.dp),
 				modifier = Modifier
 					.weight(1f)
 					.height(44.dp)
-					.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(16.dp)),
+					.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(16.dp)),
 			) {
 				val queryField = rememberSyncedTextField(uiState.query, viewModel::setQuery)
 				Row(
@@ -175,7 +183,7 @@ fun GlobalSearchScreen(
 					Box(modifier = Modifier.weight(1f)) {
 						if (queryField.fieldValue.text.isEmpty()) {
 							Text(
-								text = "Search titles, tags, or ask by Resonance…",
+								text = "Search titles, tags, or ask by Resonanceâ€¦",
 								style = MaterialTheme.typography.bodyMedium,
 								color = NemuriTheme.colors.textDim,
 								maxLines = 1,
@@ -188,8 +196,15 @@ fun GlobalSearchScreen(
 							textStyle = MaterialTheme.typography.bodyMedium.copy(color = NemuriTheme.colors.textPrimary),
 							cursorBrush = SolidColor(NemuriTheme.colors.cyan),
 							keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-							keyboardActions = KeyboardActions(onSearch = { viewModel.submitSearch() }),
-							modifier = Modifier.fillMaxWidth(),
+							keyboardActions = KeyboardActions(
+								onSearch = {
+									keyboardController?.hide()
+									viewModel.submitSearch()
+								},
+							),
+							modifier = Modifier
+								.fillMaxWidth()
+								.focusRequester(searchFocusRequester),
 						)
 					}
 					if (queryField.fieldValue.text.isNotEmpty()) {
@@ -209,11 +224,14 @@ fun GlobalSearchScreen(
 			}
 			Surface(
 				color = NemuriTheme.colors.cyan,
-				shape = RoundedCornerShape(12.dp),
+				shape = NemuriTheme.shape(12.dp),
 				modifier = Modifier
 					.height(44.dp)
-					.clip(RoundedCornerShape(12.dp))
-					.clickable { viewModel.submitSearch() },
+					.clip(NemuriTheme.shape(12.dp))
+					.clickable {
+						keyboardController?.hide()
+						viewModel.submitSearch()
+					},
 			) {
 				Box(
 					modifier = Modifier.padding(horizontal = 14.dp),
@@ -349,10 +367,10 @@ fun GlobalSearchScreen(
 							uiState.recentQueries.forEach { past ->
 								Surface(
 									color = NemuriTheme.colors.surfaceElevated,
-									shape = RoundedCornerShape(999.dp),
+									shape = NemuriTheme.pillShape(),
 									modifier = Modifier
-										.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(999.dp))
-										.clip(RoundedCornerShape(999.dp))
+										.border(1.dp, NemuriTheme.colors.border, NemuriTheme.pillShape())
+										.clip(NemuriTheme.pillShape())
 										.clickable { viewModel.submitSearch(past) },
 								) {
 									Row(
@@ -407,6 +425,8 @@ fun GlobalSearchScreen(
 				} else {
 					"Searched ${uiState.totalCount} source(s) with no matches."
 				},
+				actionLabel = if (uiState.activeQuery.isNotBlank()) "Clear Search" else null,
+				onAction = if (uiState.activeQuery.isNotBlank()) { { viewModel.submitSearch("") } } else null,
 			)
 		} else {
 			LazyColumn(
@@ -417,7 +437,7 @@ fun GlobalSearchScreen(
 				if (uiState.isSearching) {
 					item {
 						Text(
-							text = "Searched ${uiState.completedCount} of ${uiState.totalCount} sources • ${uiState.sections.size} with matches",
+							text = "Searched ${uiState.completedCount} of ${uiState.totalCount} sources â€¢ ${uiState.sections.size} with matches",
 							style = MaterialTheme.typography.labelSmall,
 							color = NemuriTheme.colors.cyan,
 							modifier = Modifier.padding(horizontal = 16.dp),
@@ -436,7 +456,7 @@ fun GlobalSearchScreen(
 								horizontalArrangement = Arrangement.SpaceBetween,
 							) {
 								Text(
-									text = "〰️ Library Resonance Matches",
+									text = "ã€°ï¸ Library Resonance Matches",
 									style = MaterialTheme.typography.titleSmall,
 									color = NemuriTheme.colors.cyan,
 								)
@@ -481,7 +501,7 @@ fun GlobalSearchScreen(
 												)
 												Surface(
 													color = NemuriTheme.colors.dock.copy(alpha = 0.90f),
-													shape = RoundedCornerShape(999.dp),
+													shape = NemuriTheme.pillShape(),
 													modifier = Modifier
 														.align(Alignment.TopEnd)
 														.padding(4.dp),
@@ -521,10 +541,10 @@ fun GlobalSearchScreen(
 						) {
 							Surface(
 								color = NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(8.dp),
+								shape = NemuriTheme.shape(8.dp),
 								modifier = Modifier
 									.size(28.dp)
-									.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(8.dp)),
+									.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(8.dp)),
 							) {
 								SubcomposeAsyncImage(
 									model = section.source.faviconUri(),
@@ -532,7 +552,7 @@ fun GlobalSearchScreen(
 									contentScale = ContentScale.Crop,
 									modifier = Modifier
 										.fillMaxSize()
-										.clip(RoundedCornerShape(8.dp)),
+										.clip(NemuriTheme.shape(8.dp)),
 								)
 							}
 							Text(
@@ -546,7 +566,7 @@ fun GlobalSearchScreen(
 							if (section.isNovel) {
 								Surface(
 									color = NemuriTheme.colors.cyan.copy(alpha = 0.16f),
-									shape = RoundedCornerShape(5.dp),
+									shape = NemuriTheme.shape(5.dp),
 								) {
 									NonWrappingBadgeText(
 										text = "NOVEL",
@@ -558,7 +578,7 @@ fun GlobalSearchScreen(
 							}
 							Surface(
 								color = NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(6.dp),
+								shape = NemuriTheme.shape(6.dp),
 							) {
 								Text(
 									text = section.items.size.toString(),
@@ -570,7 +590,7 @@ fun GlobalSearchScreen(
 							Spacer(modifier = Modifier.weight(1f))
 							Row(
 								modifier = Modifier
-									.clip(RoundedCornerShape(8.dp))
+									.clip(NemuriTheme.shape(8.dp))
 									.clickable { onOpenSourceBrowse(section.sourceName, uiState.activeQuery) }
 									.padding(horizontal = 6.dp, vertical = 4.dp),
 								verticalAlignment = Alignment.CenterVertically,
@@ -624,11 +644,11 @@ fun GlobalSearchScreen(
 					item {
 						Surface(
 							color = NemuriTheme.colors.card,
-							shape = RoundedCornerShape(14.dp),
+							shape = NemuriTheme.shape(14.dp),
 							modifier = Modifier
 								.fillMaxWidth()
 								.padding(horizontal = 16.dp)
-								.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp)),
+								.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(14.dp)),
 						) {
 							Column(modifier = Modifier.fillMaxWidth()) {
 								Row(
@@ -690,7 +710,7 @@ fun GlobalSearchScreen(
 														else -> viewModel.retrySource(err.source)
 													}
 												},
-												shape = RoundedCornerShape(10.dp),
+												shape = NemuriTheme.shape(10.dp),
 												contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
 											) {
 												Icon(
@@ -744,14 +764,14 @@ private fun SearchChip(
 ) {
 	Surface(
 		color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(999.dp),
+		shape = NemuriTheme.pillShape(),
 		modifier = Modifier
 			.border(
 				1.dp,
 				if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-				RoundedCornerShape(999.dp),
+				NemuriTheme.pillShape(),
 			)
-			.clip(RoundedCornerShape(999.dp))
+			.clip(NemuriTheme.pillShape())
 			.clickable(onClick = onClick),
 	) {
 		Text(

@@ -39,6 +39,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -177,27 +178,15 @@ fun NemuriTopSearchHeader(
 							.clickable(onClick = onSearchIconClick),
 						contentAlignment = Alignment.Center,
 					) {
-						BadgedBox(
-							badge = {
-								if (hasActiveFilters) {
-									Badge(
-										containerColor = NemuriTheme.colors.cyan,
-										contentColor = NemuriTheme.colors.onCyan,
-									) {
-										Text(activeFilterCount.toString())
-									}
-								}
-							},
-						) {
-							Icon(
-								imageVector = Icons.Default.Search,
-								contentDescription = "Search",
-								tint = if (hasActiveFilters) NemuriTheme.colors.cyan else NemuriTheme.colors.textMuted,
-								modifier = Modifier.size(20.dp),
-							)
-						}
+						Icon(
+							imageVector = Icons.Default.Search,
+							contentDescription = "Search",
+							tint = if (hasActiveFilters) NemuriTheme.colors.cyan else NemuriTheme.colors.textMuted,
+							modifier = Modifier.size(20.dp),
+						)
 					}
 
+					val keyboardController = LocalSoftwareKeyboardController.current
 					Box(
 						modifier = Modifier
 							.weight(1f)
@@ -221,7 +210,12 @@ fun NemuriTopSearchHeader(
 							),
 							cursorBrush = SolidColor(NemuriTheme.colors.cyan),
 							keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-							keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+							keyboardActions = KeyboardActions(
+								onSearch = {
+									keyboardController?.hide()
+									onSearchSubmit()
+								},
+							),
 							modifier = Modifier
 								.fillMaxWidth()
 								.let { base ->
@@ -288,6 +282,8 @@ fun NemuriTopSearchHeader(
 					icon = Icons.Default.Tune,
 					contentDescription = "Display & filter options",
 					onClick = onTuneClick,
+					badgeCount = activeFilterCount,
+					tint = if (hasActiveFilters) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
 				)
 			}
 
@@ -306,6 +302,7 @@ fun HeaderSquareAction(
 	contentDescription: String,
 	onClick: () -> Unit,
 	showBadgeDot: Boolean = false,
+	badgeCount: Int = 0,
 	tint: androidx.compose.ui.graphics.Color = NemuriTheme.colors.textSecondary,
 ) {
 	val actionShape = NemuriTheme.shape(14.dp)
@@ -324,11 +321,21 @@ fun HeaderSquareAction(
 		Box(contentAlignment = Alignment.Center) {
 			BadgedBox(
 				badge = {
-					if (showBadgeDot) {
-						Badge(
-							containerColor = NemuriTheme.colors.cyan,
-							modifier = Modifier.size(6.dp),
-						)
+					when {
+						badgeCount > 0 -> {
+							Badge(
+								containerColor = NemuriTheme.colors.cyan,
+								contentColor = NemuriTheme.colors.onCyan,
+							) {
+								Text(badgeCount.toString())
+							}
+						}
+						showBadgeDot -> {
+							Badge(
+								containerColor = NemuriTheme.colors.cyan,
+								modifier = Modifier.size(6.dp),
+							)
+						}
 					}
 				},
 			) {

@@ -32,6 +32,10 @@ class DatabasePrePopulateCallback(private val resources: Resources) : RoomDataba
 		runCatching {
 			db.query("PRAGMA mmap_size = ${NemuriTuningDefaults.SQLITE_MMAP_SIZE_BYTES}").close()
 		}
+		runCatching { db.query("PRAGMA synchronous = NORMAL").close() }
+		runCatching { db.query("PRAGMA cache_size = -16000").close() }
+		runCatching { db.query("PRAGMA temp_store = MEMORY").close() }
+		runCatching { db.query("PRAGMA busy_timeout = 5000").close() }
 		SyncTriggers.create(db)
 	}
 }

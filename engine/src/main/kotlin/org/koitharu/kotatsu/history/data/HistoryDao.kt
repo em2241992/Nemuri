@@ -95,6 +95,9 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT * FROM history WHERE manga_id = :id AND deleted_at = 0")
 	abstract suspend fun find(id: Long): HistoryEntity?
 
+	@Query("SELECT manga_id, percent FROM history WHERE deleted_at = 0")
+	abstract fun observeAllProgress(): Flow<List<MangaHistoryPercentTuple>>
+
 	@Query("SELECT manga_id, percent FROM history WHERE deleted_at = 0 AND manga_id IN (:mangaIds)")
 	abstract suspend fun findPercentByIds(mangaIds: Collection<Long>): List<MangaHistoryPercentTuple>
 

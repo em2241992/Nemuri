@@ -232,6 +232,7 @@ fun MangaDetailsScreen(
 	var showWhereWasIDialog by rememberSaveable { mutableStateOf(false) }
 	var showTitleActionsDialog by rememberSaveable { mutableStateOf(false) }
 	var showDownloadSheet by remember { mutableStateOf(false) }
+	var showConfirmDeleteAllDownloads by remember { mutableStateOf(false) }
 	var showChaptersFilterSheet by remember { mutableStateOf(false) }
 	var showDisplayOptionsSheet by remember { mutableStateOf(false) }
 	var showStatsSheet by remember { mutableStateOf(false) }
@@ -773,23 +774,41 @@ fun MangaDetailsScreen(
 
 					if (uiState.chapters.isEmpty()) {
 						item(key = "details_chapters_empty") {
-							Text(
-								text = if (uiState.chapterQuery.isNotBlank() || uiState.downloadedOnly) {
-									"No chapters match the current filter."
-								} else {
-									"No chapters found."
-								},
-								style = MaterialTheme.typography.bodyMedium,
-								color = NemuriTheme.colors.textMuted,
-								modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
-							)
+							val isFilteredEmpty = uiState.chapterQuery.isNotBlank() || uiState.downloadedOnly
+							Column(
+								modifier = Modifier
+									.fillMaxWidth()
+									.padding(horizontal = 20.dp, vertical = 24.dp),
+								horizontalAlignment = Alignment.CenterHorizontally,
+								verticalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								Text(
+									text = if (isFilteredEmpty) {
+										"No chapters match the current filter."
+									} else {
+										"No chapters found."
+									},
+									style = MaterialTheme.typography.bodyMedium,
+									color = NemuriTheme.colors.textMuted,
+								)
+								if (isFilteredEmpty) {
+									TextButton(
+										onClick = {
+											viewModel.setChapterQuery("")
+											if (uiState.downloadedOnly) viewModel.toggleDownloadedOnly()
+										},
+									) {
+										Text("Reset Filter", color = NemuriTheme.colors.cyan)
+									}
+								}
+							}
 						}
 					} else {
 						items(uiState.chapters, key = { it.chapter.id }) { row ->
 							val isSelected = row.chapter.id in uiState.selectedChapterIds
 							SnappingSwipeRow(
 								modifier = Modifier.animateItem(),
-								enabled = !isSelectionMode,
+								enabled = !isSelectionMode && layoutPrefs.isSwipeActionsEnabled,
 								rightLabel = if (row.isRead || row.isCurrent) "Unread" else "Read",
 								rightIcon = if (row.isRead || row.isCurrent) Icons.Default.Undo else Icons.Default.DoneAll,
 								onSwipeRight = { viewModel.toggleChapterRead(row) },
@@ -907,6 +926,95 @@ fun MangaDetailsScreen(
 						labelForIndex = chapterCalloutForIndex,
 					)
 
+					val showStickyTopBar by remember(chapterListState) {
+						derivedStateOf {
+							chapterListState.firstVisibleItemIndex > 0 ||
+								chapterListState.firstVisibleItemScrollOffset > 120
+						}
+					}
+					AnimatedVisibility(
+						visible = showStickyTopBar && !isSelectionMode,
+						enter = fadeIn() + slideInVertically { -it },
+						exit = fadeOut() + slideOutVertically { -it },
+						modifier = Modifier.align(Alignment.TopCenter),
+					) {
+						Surface(
+							color = NemuriTheme.colors.sheet.copy(alpha = 0.96f),
+							shadowElevation = 4.dp,
+							modifier = Modifier.fillMaxWidth(),
+						) {
+							Column(modifier = Modifier.fillMaxWidth()) {
+								Row(
+									modifier = Modifier
+										.fillMaxWidth()
+										.statusBarsPadding()
+										.padding(horizontal = 6.dp, vertical = 4.dp),
+									verticalAlignment = Alignment.CenterVertically,
+								) {
+									IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+										Icon(
+											imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+											contentDescription = "Back",
+											tint = NemuriTheme.colors.textPrimary,
+										)
+									}
+									Text(
+										text = uiState.title,
+										style = MaterialTheme.typography.titleMedium,
+										color = NemuriTheme.colors.textPrimary,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+										modifier = Modifier
+											.weight(1f)
+											.padding(horizontal = 4.dp),
+									)
+									IconButton(
+										onClick = {
+											if (!uiState.isInLibrary && uiState.isFavouritesQuickAddEnabled) {
+												viewModel.quickToggleLibrary()
+											} else {
+												showCategorySheet = true
+											}
+										},
+										modifier = Modifier.size(40.dp),
+									) {
+										Icon(
+											imageVector = if (uiState.isInLibrary) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+											contentDescription = if (uiState.isInLibrary) "In library" else "Add to library",
+											tint = if (uiState.isInLibrary) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+											modifier = Modifier.size(20.dp),
+										)
+									}
+									if (uiState.isRefreshing) {
+										Box(
+											contentAlignment = Alignment.Center,
+											modifier = Modifier.size(40.dp),
+										) {
+											CircularProgressIndicator(
+												color = NemuriTheme.colors.cyan,
+												strokeWidth = 2.dp,
+												modifier = Modifier.size(18.dp),
+											)
+										}
+									} else {
+										IconButton(
+											onClick = { viewModel.retry(force = true) },
+											modifier = Modifier.size(40.dp),
+										) {
+											Icon(
+												imageVector = Icons.Default.Refresh,
+												contentDescription = "Refresh",
+												tint = NemuriTheme.colors.textSecondary,
+												modifier = Modifier.size(20.dp),
+											)
+										}
+									}
+								}
+								HorizontalDivider(color = NemuriTheme.colors.border)
+							}
+						}
+					}
+
 					val firstChapterId = remember(uiState.details, uiState.selectedBranch, uiState.chapters, uiState.isReversed) {
 						val branchChapters = uiState.details?.chapters?.get(uiState.selectedBranch)
 							?: uiState.details?.allChapters
@@ -1007,6 +1115,12 @@ fun MangaDetailsScreen(
 						TextButton(onClick = viewModel::selectUnreadChapters) {
 							Text("Unread", color = NemuriTheme.colors.cyan)
 						}
+						IconButton(onClick = { viewModel.markSelectedChaptersRead(true) }) {
+							Icon(Icons.Default.DoneAll, contentDescription = "Mark selected as read", tint = NemuriTheme.colors.cyan)
+						}
+						IconButton(onClick = { viewModel.markSelectedChaptersRead(false) }) {
+							Icon(Icons.Default.RadioButtonUnchecked, contentDescription = "Mark selected as unread", tint = NemuriTheme.colors.textSecondary)
+						}
 						if (!uiState.isLocalOnly) {
 							IconButton(onClick = { viewModel.downloadChapters(uiState.selectedChapterIds) }) {
 								Icon(Icons.Default.Download, contentDescription = "Download selected", tint = NemuriTheme.colors.cyan)
@@ -1057,7 +1171,7 @@ fun MangaDetailsScreen(
 			) {
 				SheetActionRow(
 					icon = Icons.Default.DoneAll,
-					label = "✓ Mark This & All Previous as Read ($previousAndCurrentCount)",
+					label = "Mark This & All Previous as Read ($previousAndCurrentCount)",
 					onClick = {
 						NemuriHaptics.click(context)
 						viewModel.markChapterAndPrevious(menuChapter.chapter, markAsRead = true)
@@ -1066,7 +1180,7 @@ fun MangaDetailsScreen(
 				)
 				SheetActionRow(
 					icon = Icons.Default.RadioButtonUnchecked,
-					label = "○ Mark This & All Previous as Unread ($previousAndCurrentCount)",
+					label = "Mark This & All Previous as Unread ($previousAndCurrentCount)",
 					onClick = {
 						NemuriHaptics.click(context)
 						viewModel.markChapterAndPrevious(menuChapter.chapter, markAsRead = false)
@@ -1075,7 +1189,7 @@ fun MangaDetailsScreen(
 				)
 				SheetActionRow(
 					icon = if (isSingleMarkedRead) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-					label = if (isSingleMarkedRead) "○ Mark Single Chapter Unread" else "✓ Mark Single Chapter Read",
+					label = if (isSingleMarkedRead) "Mark Single Chapter Unread" else "Mark Single Chapter Read",
 					onClick = {
 						NemuriHaptics.click(context)
 						viewModel.toggleChapterRead(menuChapter)
@@ -1085,7 +1199,7 @@ fun MangaDetailsScreen(
 				if (!uiState.isLocalOnly && !menuChapter.isDownloaded) {
 					SheetActionRow(
 						icon = Icons.Default.Download,
-						label = "⬇ Download Chapter",
+						label = "Download Chapter",
 						onClick = {
 							NemuriHaptics.click(context)
 							viewModel.downloadChapters(listOf(menuChapter.chapter.id))
@@ -1389,6 +1503,39 @@ fun MangaDetailsScreen(
 		)
 	}
 
+	if (showConfirmDeleteAllDownloads) {
+		NemuriCenteredDialog(
+			title = "Delete Downloaded Chapters?",
+			subtitle = "Remove all ${uiState.downloadedCount} offline chapter(s) from local storage? Your reading progress and library entry remain intact.",
+			onDismiss = { showConfirmDeleteAllDownloads = false },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { showConfirmDeleteAllDownloads = false }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							val allDlIds = uiState.chapters
+								.filter { it.isDownloaded }
+								.mapTo(HashSet()) { it.chapter.id }
+							viewModel.deleteDownloadedChapters(allDlIds)
+							showConfirmDeleteAllDownloads = false
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Delete All", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {}
+	}
+
 	// Download Sheet
 	if (showDownloadSheet) {
 		NemuriModalSheet(
@@ -1397,7 +1544,7 @@ fun MangaDetailsScreen(
 			onDismiss = { showDownloadSheet = false },
 		) {
 			Column(
-				modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+				modifier = Modifier.padding(vertical = 8.dp),
 				verticalArrangement = Arrangement.spacedBy(8.dp),
 			) {
 				SheetActionRow(
@@ -1439,11 +1586,8 @@ fun MangaDetailsScreen(
 						label = "Delete all downloaded chapters (${uiState.downloadedCount})",
 						tint = NemuriTheme.colors.danger,
 						onClick = {
-							val allDlIds = uiState.chapters
-								.filter { it.isDownloaded }
-								.mapTo(HashSet()) { it.chapter.id }
-							viewModel.deleteDownloadedChapters(allDlIds)
 							showDownloadSheet = false
+							showConfirmDeleteAllDownloads = true
 						},
 					)
 				}
@@ -1462,7 +1606,7 @@ fun MangaDetailsScreen(
 			Column(
 				modifier = Modifier
 					.verticalScroll(rememberScrollState())
-					.padding(horizontal = 20.dp, vertical = 8.dp),
+					.padding(vertical = 8.dp),
 				verticalArrangement = Arrangement.spacedBy(12.dp),
 			) {
 				Row(
@@ -2084,7 +2228,7 @@ fun MangaDetailsScreen(
 				NemuriLoadingState(message = "Loading reading history…")
 			} else if (stats.totalDurationMs == 0L && stats.totalPages == 0) {
 				Column(
-					modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+					modifier = Modifier.padding(horizontal = 4.dp, vertical = 18.dp),
 					verticalArrangement = Arrangement.spacedBy(6.dp),
 				) {
 					Text("No reading sessions recorded yet", style = MaterialTheme.typography.titleSmall, color = NemuriTheme.colors.textPrimary)
@@ -2092,7 +2236,7 @@ fun MangaDetailsScreen(
 				}
 			} else {
 				Column(
-					modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+					modifier = Modifier.padding(vertical = 8.dp),
 					verticalArrangement = Arrangement.spacedBy(12.dp),
 				) {
 					Row(

@@ -1,6 +1,7 @@
 package org.koitharu.kotatsu.tracker.data
 
 import android.database.DatabaseUtils
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.RawQuery
@@ -70,6 +71,14 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 
 	@Query("SELECT IFNULL(chapters_new, 0) FROM tracks WHERE manga_id = :mangaId")
 	abstract fun observeNewChapters(mangaId: Long): Flow<Int>
+
+	@Query("SELECT manga_id, IFNULL(chapters_new, 0) AS chapters_new FROM tracks WHERE chapters_new > 0")
+	abstract fun observeNewChaptersCounts(): Flow<List<TrackNewChaptersTuple>>
+
+	data class TrackNewChaptersTuple(
+		@ColumnInfo(name = "manga_id") val mangaId: Long,
+		@ColumnInfo(name = "chapters_new") val chaptersNew: Int,
+	)
 
 	@Transaction
 	@Query("SELECT * FROM tracks WHERE chapters_new > 0 ORDER BY last_chapter_date DESC")

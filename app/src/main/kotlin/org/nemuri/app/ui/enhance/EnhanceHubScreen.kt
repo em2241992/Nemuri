@@ -173,12 +173,10 @@ fun EnhanceHubScreen(
 				}
 			},
 			placeholder = "Jump to Care, ReSource, Shaders, NPU or AI…",
-			onTuneClick = {
-				when (selectedTab) {
-					EnhanceHubTab.TEXT_AND_VISION_AI -> onOpenAiSettings()
-					EnhanceHubTab.SHADERS_AND_PAGE, EnhanceHubTab.NPU_UPSCALER -> onOpenReadingSettings()
-					else -> onOpenSettings()
-				}
+			onTuneClick = when (selectedTab) {
+				EnhanceHubTab.TEXT_AND_VISION_AI -> onOpenAiSettings
+				EnhanceHubTab.SHADERS_AND_PAGE, EnhanceHubTab.NPU_UPSCALER -> onOpenReadingSettings
+				else -> null
 			},
 			onSettingsClick = onOpenSettings,
 		)

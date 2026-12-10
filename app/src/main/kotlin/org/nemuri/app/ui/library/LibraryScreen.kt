@@ -1,4 +1,4 @@
-package org.nemuri.app.ui.library
+﻿package org.nemuri.app.ui.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,6 +63,9 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,14 +78,19 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.roundToInt
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -133,7 +142,7 @@ import org.nemuri.app.ui.theme.NemuriTheme
 import org.nemuri.app.ui.theme.nemuriEffectsSpring
 import org.nemuri.app.ui.theme.nemuriSpatialSpring
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
 	onOpenDetails: (Manga, String?) -> Unit,
@@ -154,6 +163,8 @@ fun LibraryScreen(
 	var showCategoryPickerSheet by remember { mutableStateOf(false) }
 	var showCreateCategoryDialog by rememberSaveable { mutableStateOf(false) }
 	var newCategoryName by rememberSaveable { mutableStateOf("") }
+	var showConfirmMarkUnreadDialog by rememberSaveable { mutableStateOf(false) }
+	var showConfirmDeleteCategoryDialog by rememberSaveable { mutableStateOf(false) }
 
 	val isSelectionMode = uiState.selectedIds.isNotEmpty()
 	val bottomClearance = rememberRootTabBottomPadding(extraBottom = if (isSelectionMode) 96.dp else 16.dp)
@@ -193,14 +204,27 @@ fun LibraryScreen(
 	}
 
 	val orderedIds = remember(uiState.items) { uiState.items.map { it.manga.id } }
-	val libraryCalloutForIndex: (Int) -> String? = remember(uiState.items) {
+	val libraryCalloutForIndex: (Int) -> String? = remember(uiState.items, uiState.sortOrder) {
 		{ idx ->
-			val title = uiState.items.getOrNull(idx)?.manga?.title?.trim().orEmpty()
-			val firstChar = title.firstOrNull { !it.isWhitespace() }?.uppercaseChar()
+			val item = uiState.items.getOrNull(idx)
 			when {
-				title.isEmpty() -> null
-				firstChar != null && firstChar.isLetter() -> firstChar.toString()
-				else -> "#"
+				item == null -> null
+				uiState.sortOrder == ListSortOrder.ALPHABETIC ||
+					uiState.sortOrder == ListSortOrder.ALPHABETIC_REVERSE -> {
+					val firstChar = item.manga.title.trim().firstOrNull { !it.isWhitespace() }?.uppercaseChar()
+					when {
+						firstChar != null && firstChar.isLetter() -> firstChar.toString()
+						item.manga.title.isNotBlank() -> "#"
+						else -> null
+					}
+				}
+				uiState.sortOrder == ListSortOrder.PROGRESS -> {
+					"${(item.progress * 100f).roundToInt().coerceIn(0, 100)}%"
+				}
+				uiState.sortOrder == ListSortOrder.NEW_CHAPTERS -> {
+					"${item.unreadCount} new"
+				}
+				else -> "#${idx + 1}"
 			}
 		}
 	}
@@ -250,7 +274,7 @@ fun LibraryScreen(
 					NemuriTopSearchHeader(
 					query = uiState.query,
 					onQueryChange = viewModel::setQuery,
-					placeholder = "Search titles, tags, or ask by Resonance…",
+					placeholder = "Search titles, tags, or ask by Resonanceâ€¦",
 					onSearchSubmit = {
 						if (trimmedLibraryQuery.isNotEmpty()) {
 							org.nemuri.app.core.os.NemuriHaptics.click(localContext)
@@ -464,7 +488,7 @@ fun LibraryScreen(
 						.padding(horizontal = 16.dp, vertical = 4.dp),
 				) {
 					Text(
-						text = "〰️ Resonance Matches (${uiState.items.size})",
+						text = "ã€°ï¸ Resonance Matches (${uiState.items.size})",
 						style = MaterialTheme.typography.labelSmall,
 						fontWeight = FontWeight.Bold,
 						color = NemuriTheme.colors.cyan,
@@ -473,9 +497,16 @@ fun LibraryScreen(
 				}
 			}
 
+			PullToRefreshBox(
+				isRefreshing = uiState.isTrackerRunning,
+				onRefresh = viewModel::checkForUpdatesNow,
+				modifier = Modifier
+					.weight(1f)
+					.fillMaxWidth(),
+			) {
 			when {
 				!uiState.isLoaded -> {
-					NemuriLoadingState(message = "Loading library…")
+					NemuriLoadingState(message = "Loading libraryâ€¦")
 				}
 
 				uiState.items.isEmpty() -> {
@@ -493,13 +524,13 @@ fun LibraryScreen(
 						},
 						actionLabel = when {
 							trimmedQuery.isNotEmpty() -> "Search \"$trimmedQuery\" across all installed catalogues"
-							!isFiltered -> "Open Explore"
-							else -> null
+							isFiltered -> "Reset Filter"
+							else -> "Open Explore"
 						},
 						onAction = when {
 							trimmedQuery.isNotEmpty() -> { { onOpenGlobalSearch(trimmedQuery) } }
-							!isFiltered -> onOpenExplore
-							else -> null
+							isFiltered -> { { viewModel.setQuickFilter(LibraryQuickFilter.ALL) } }
+							else -> onOpenExplore
 						},
 					)
 				}
@@ -535,7 +566,7 @@ fun LibraryScreen(
 									progress = item.progress,
 									isSelected = selected,
 									isDownloaded = item.isDownloaded,
-									tagsSummary = item.manga.tags.take(3).joinToString(" • ") { it.title }.takeIf { it.isNotBlank() },
+									tagsSummary = item.manga.tags.take(3).joinToString(" â€¢ ") { it.title }.takeIf { it.isNotBlank() },
 									sharedCoverKey = shareKey,
 									onClick = {
 										if (isSelectionMode) {
@@ -671,6 +702,7 @@ fun LibraryScreen(
 					}
 				}
 			}
+			}
 		}
 
 		// Floating M3 Expressive Contextual Action Bar above Navigation Dock
@@ -689,11 +721,11 @@ fun LibraryScreen(
 		) {
 			Surface(
 				color = NemuriTheme.colors.sheet,
-				shape = RoundedCornerShape(24.dp),
+				shape = NemuriTheme.shape(24.dp),
 				shadowElevation = 14.dp,
 				modifier = Modifier
 					.fillMaxWidth()
-					.border(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
+					.border(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f), NemuriTheme.shape(24.dp)),
 			) {
 				Row(
 					modifier = Modifier
@@ -716,14 +748,15 @@ fun LibraryScreen(
 					ContextualBarAction(
 						icon = Icons.Default.Undo,
 						label = "Unread",
-						onClick = viewModel::markSelectedUnread,
+						onClick = { showConfirmMarkUnreadDialog = true },
 					)
 					ContextualBarAction(
 						icon = Icons.Default.Download,
 						label = "Download",
 						onClick = viewModel::downloadSelected,
 					)
-					uiState.selectedIds.firstOrNull()?.let { firstId ->
+					if (uiState.selectedIds.size == 1) {
+						val firstId = uiState.selectedIds.first()
 						ContextualBarAction(
 							icon = Icons.Default.SwapHoriz,
 							label = "Migrate",
@@ -748,7 +781,7 @@ fun LibraryScreen(
 		val isVisualDiagram = layoutPrefs.selectionMenuStyle == SelectionMenuStyle.VISUAL_DIAGRAM
 		NemuriModalSheet(
 			title = "Library Display",
-			subtitle = "${uiState.items.size} title(s) • ${effectiveCardStyle.label}",
+			subtitle = "${uiState.items.size} title(s) â€¢ ${effectiveCardStyle.label}",
 			onDismiss = { showDisplaySheet = false },
 		) {
 			Column(
@@ -770,10 +803,10 @@ fun LibraryScreen(
 					)
 					Surface(
 						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(999.dp),
+						shape = NemuriTheme.pillShape(),
 						border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
 						modifier = Modifier
-							.clip(RoundedCornerShape(999.dp))
+							.clip(NemuriTheme.pillShape())
 							.clickable {
 								appSettings.selectionMenuStyle = if (isVisualDiagram) {
 									SelectionMenuStyle.COMPACT_LIST
@@ -794,7 +827,7 @@ fun LibraryScreen(
 								modifier = Modifier.size(14.dp),
 							)
 							Text(
-								text = if (isVisualDiagram) "Visual ↔ Compact" else "Compact ↔ Visual",
+								text = if (isVisualDiagram) "Visual â†” Compact" else "Compact â†” Visual",
 								style = MaterialTheme.typography.labelSmall,
 								fontWeight = FontWeight.SemiBold,
 								color = NemuriTheme.colors.cyan,
@@ -818,14 +851,14 @@ fun LibraryScreen(
 							val selected = effectiveCardStyle == style
 							Surface(
 								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(14.dp),
+								shape = NemuriTheme.shape(14.dp),
 								border = BorderStroke(
 									width = if (selected) 1.5.dp else 1.dp,
 									color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 								),
 								modifier = Modifier
 									.weight(1f)
-									.clip(RoundedCornerShape(14.dp))
+									.clip(NemuriTheme.shape(14.dp))
 									.clickable {
 										appSettings.mangaCardStyle = style
 										appSettings.isTitleOverCover = style != MangaCardStyle.COMFORTABLE
@@ -867,7 +900,7 @@ fun LibraryScreen(
 							val (style, listMode, shortLabel) = triple
 							val selected = effectiveCardStyle == style
 							LibrarySheetCompactRow(
-								label = "$shortLabel — $sub",
+								label = "$shortLabel â€” $sub",
 								selected = selected,
 								onClick = {
 									appSettings.mangaCardStyle = style
@@ -894,14 +927,14 @@ fun LibraryScreen(
 								val selected = layoutPrefs.coverAspectRatio == ratio
 								Surface(
 									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-									shape = RoundedCornerShape(12.dp),
+									shape = NemuriTheme.shape(12.dp),
 									border = BorderStroke(
 										width = if (selected) 1.5.dp else 1.dp,
 										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 									),
 									modifier = Modifier
 										.weight(1f)
-										.clip(RoundedCornerShape(12.dp))
+										.clip(NemuriTheme.shape(12.dp))
 										.clickable { appSettings.coverAspectRatio = ratio },
 								) {
 									Row(
@@ -952,14 +985,14 @@ fun LibraryScreen(
 							val selected = layoutPrefs.gutterDensity == density
 							Surface(
 								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(12.dp),
+								shape = NemuriTheme.shape(12.dp),
 								border = BorderStroke(
 									width = if (selected) 1.5.dp else 1.dp,
 									color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 								),
 								modifier = Modifier
 									.weight(1f)
-									.clip(RoundedCornerShape(12.dp))
+									.clip(NemuriTheme.shape(12.dp))
 									.clickable { appSettings.gridGutterDensity = density },
 							) {
 								Column(
@@ -1104,13 +1137,25 @@ fun LibraryScreen(
 					checked = layoutPrefs.showBottomProgressBar,
 					onCheckedChange = { appSettings.showBottomProgressBar = it },
 				)
+				var lastEnabledQuickMode by remember {
+					mutableStateOf(
+						if (layoutPrefs.quickScrollButtonsMode != QuickScrollButtonsMode.OFF) {
+							layoutPrefs.quickScrollButtonsMode
+						} else {
+							QuickScrollButtonsMode.LONG_LISTS_ONLY
+						},
+					)
+				}
+				if (layoutPrefs.quickScrollButtonsMode != QuickScrollButtonsMode.OFF) {
+					lastEnabledQuickMode = layoutPrefs.quickScrollButtonsMode
+				}
 				LibraryBadgeToggleRow(
-					title = "Floating ▲ / ▼ Scroll Buttons",
+					title = "Floating â–² / â–¼ Scroll Buttons",
 					subtitle = "Show quick jump-to-top / bottom capsule on long lists",
 					checked = layoutPrefs.quickScrollButtonsMode != QuickScrollButtonsMode.OFF,
 					onCheckedChange = { enabled ->
 						appSettings.quickScrollButtonsMode = if (enabled) {
-							QuickScrollButtonsMode.LONG_LISTS_ONLY
+							lastEnabledQuickMode
 						} else {
 							QuickScrollButtonsMode.OFF
 						}
@@ -1126,7 +1171,7 @@ fun LibraryScreen(
 				)
 				val sortChoices = listOf(
 					ListSortOrder.NEWEST to "Date Added",
-					ListSortOrder.ALPHABETIC to "Alphabetical A–Z",
+					ListSortOrder.ALPHABETIC to "Alphabetical Aâ€“Z",
 					ListSortOrder.LAST_READ to "Last Read",
 					ListSortOrder.NEW_CHAPTERS to "Unread / New Chapters",
 					ListSortOrder.LATEST_CHAPTER to "Latest Chapter",
@@ -1145,14 +1190,14 @@ fun LibraryScreen(
 					HorizontalDivider(color = NemuriTheme.colors.border)
 					Surface(
 						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
+						shape = NemuriTheme.shape(12.dp),
 						modifier = Modifier
 							.fillMaxWidth()
-							.border(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-							.clip(RoundedCornerShape(12.dp))
+							.border(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.45f), NemuriTheme.shape(12.dp))
+							.clip(NemuriTheme.shape(12.dp))
 							.clickable {
-								viewModel.deleteSelectedCategory()
 								showDisplaySheet = false
+								showConfirmDeleteCategoryDialog = true
 							},
 					) {
 						Row(
@@ -1174,31 +1219,80 @@ fun LibraryScreen(
 	}
 
 	if (showCategoryPickerSheet) {
+		val checkedCategories = remember(uiState.categories, uiState.selectedCategoryId) {
+			mutableStateMapOf<Long, Boolean>().apply {
+				if (uiState.selectedCategoryId != LibraryViewModel.ALL_CATEGORIES_ID) {
+					put(uiState.selectedCategoryId, true)
+				}
+			}
+		}
 		NemuriModalSheet(
 			title = "Add to Category",
 			subtitle = "${uiState.selectedIds.size} title(s) selected",
 			onDismiss = { showCategoryPickerSheet = false },
 		) {
 			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				uiState.categories.forEach { cat ->
-					Surface(
-						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
-						modifier = Modifier
-							.fillMaxWidth()
-							.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(12.dp))
-							.clip(RoundedCornerShape(12.dp))
-							.clickable {
-								viewModel.addSelectedToCategory(cat)
-								showCategoryPickerSheet = false
-							},
+				Column(
+					modifier = Modifier
+						.fillMaxWidth()
+						.heightIn(max = 320.dp)
+						.verticalScroll(rememberScrollState()),
+					verticalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					uiState.categories.forEach { cat ->
+						val isChecked = checkedCategories[cat.id] == true
+						Surface(
+							color = if (isChecked) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+							shape = NemuriTheme.shape(12.dp),
+							modifier = Modifier
+								.fillMaxWidth()
+								.border(
+									1.dp,
+									if (isChecked) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+									NemuriTheme.shape(12.dp),
+								)
+								.clip(NemuriTheme.shape(12.dp))
+								.clickable {
+									checkedCategories[cat.id] = !isChecked
+								},
+						) {
+							Row(
+								modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								Checkbox(
+									checked = isChecked,
+									onCheckedChange = { checked -> checkedCategories[cat.id] = checked },
+									colors = CheckboxDefaults.colors(
+										checkedColor = NemuriTheme.colors.cyan,
+										checkmarkColor = NemuriTheme.colors.onCyan,
+									),
+								)
+								Text(
+									text = cat.title,
+									style = MaterialTheme.typography.titleSmall,
+									color = NemuriTheme.colors.textPrimary,
+								)
+							}
+						}
+					}
+				}
+				val chosenCategoryIds = checkedCategories.filterValues { it }.keys.toSet()
+				if (chosenCategoryIds.isNotEmpty()) {
+					Button(
+						onClick = {
+							viewModel.addSelectedToCategories(chosenCategoryIds)
+							showCategoryPickerSheet = false
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.cyan,
+							contentColor = NemuriTheme.colors.onCyan,
+						),
+						shape = NemuriTheme.shape(12.dp),
+						modifier = Modifier.fillMaxWidth(),
 					) {
-						Text(
-							text = cat.title,
-							style = MaterialTheme.typography.titleSmall,
-							color = NemuriTheme.colors.textPrimary,
-							modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-						)
+						Text("Add to ${chosenCategoryIds.size} Category(ies)", fontWeight = FontWeight.Bold)
 					}
 				}
 				Button(
@@ -1208,10 +1302,10 @@ fun LibraryScreen(
 						showCreateCategoryDialog = true
 					},
 					colors = ButtonDefaults.buttonColors(
-						containerColor = NemuriTheme.colors.cyan,
-						contentColor = NemuriTheme.colors.onCyan,
+						containerColor = if (chosenCategoryIds.isEmpty()) NemuriTheme.colors.cyan else NemuriTheme.colors.surfaceElevated,
+						contentColor = if (chosenCategoryIds.isEmpty()) NemuriTheme.colors.onCyan else NemuriTheme.colors.textPrimary,
 					),
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 					modifier = Modifier.fillMaxWidth(),
 				) {
 					Text("+ Create New Category")
@@ -1257,6 +1351,67 @@ fun LibraryScreen(
 			},
 		)
 	}
+
+	if (showConfirmMarkUnreadDialog) {
+		val count = uiState.selectedIds.size
+		NemuriCenteredDialog(
+			title = "Reset Reading Progress?",
+			subtitle = "This marks $count selected title(s) unread and clears their history entry. You can undo right after from the toast.",
+			onDismiss = { showConfirmMarkUnreadDialog = false },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { showConfirmMarkUnreadDialog = false }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							showConfirmMarkUnreadDialog = false
+							viewModel.markSelectedUnread()
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Reset Progress", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {}
+	}
+
+	if (showConfirmDeleteCategoryDialog) {
+		NemuriCenteredDialog(
+			title = "Delete Category?",
+			subtitle = "This removes the category label. Manga inside will remain in your library.",
+			onDismiss = { showConfirmDeleteCategoryDialog = false },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { showConfirmDeleteCategoryDialog = false }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							showConfirmDeleteCategoryDialog = false
+							viewModel.deleteSelectedCategory()
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Delete", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {}
+	}
 }
 
 @Composable
@@ -1268,7 +1423,7 @@ private fun ContextualBarAction(
 ) {
 	Column(
 		modifier = Modifier
-			.clip(RoundedCornerShape(14.dp))
+			.clip(NemuriTheme.shape(14.dp))
 			.clickable(onClick = onClick)
 			.padding(horizontal = 10.dp, vertical = 6.dp),
 		horizontalAlignment = Alignment.CenterHorizontally,
@@ -1469,7 +1624,7 @@ private fun LibraryBadgeToggleRow(
 	Row(
 		modifier = Modifier
 			.fillMaxWidth()
-			.clip(RoundedCornerShape(10.dp))
+			.clip(NemuriTheme.shape(10.dp))
 			.clickable { onCheckedChange(!checked) }
 			.padding(vertical = 2.dp),
 		horizontalArrangement = Arrangement.SpaceBetween,

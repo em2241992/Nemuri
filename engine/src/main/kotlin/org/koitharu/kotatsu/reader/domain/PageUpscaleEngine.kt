@@ -3,10 +3,8 @@ package org.koitharu.kotatsu.reader.domain
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.net.Uri
-import android.os.Build
 import android.os.PowerManager
 import android.util.Size
 import androidx.core.net.toUri
@@ -31,6 +29,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -63,10 +62,13 @@ class PageUpscaleEngine @Inject constructor(
 
 	private val _cacheBytesFlow = MutableStateFlow(0L)
 	val cacheBytesFlow: StateFlow<Long> = _cacheBytesFlow.asStateFlow()
+	private val cachedSizeBytes = AtomicLong(0L)
 
 	init {
 		engineScope.launch {
-			_cacheBytesFlow.value = computeCacheSizeBytes()
+			val initial = computeCacheSizeBytes()
+			cachedSizeBytes.set(initial)
+			_cacheBytesFlow.value = initial
 		}
 	}
 
@@ -104,6 +106,31 @@ class PageUpscaleEngine @Inject constructor(
 		@Volatile var priority: UpscalePriority = UpscalePriority.LOOKAHEAD,
 		var job: Job? = null,
 	)
+
+	fun peekCachedUri(sourceUri: Uri, isWebtoon: Boolean = false): Uri? {
+		if (!runner.isSupported || !settings.isNeuralUpscaleEnabled) return null
+		if (sourceUri.isPdfUri()) return null
+		val resolvedModel = modelManager.resolveActiveReadyModel(isWebtoon = isWebtoon) ?: return null
+		val hiResPolicy = NpuHiResPolicy.fromKey(settings.npuHiResPolicyKey)
+		val (modelEntry, modelFile) = resolvedModel
+		val key = cacheKey("${sourceUri}|${modelEntry.id}|${modelFile.length()}|${hiResPolicy.key}")
+		val jpgFile = File(cacheDir, "$key.jpg")
+		if (jpgFile.isFile && jpgFile.length() > MIN_VALID_CACHE_BYTES) {
+			return jpgFile.toUri()
+		}
+		val webpFile = File(cacheDir, "$key.webp")
+		if (webpFile.isFile && webpFile.length() > MIN_VALID_CACHE_BYTES) {
+			return webpFile.toUri()
+		}
+		return null
+	}
+
+	fun peekCachedResult(sourceUri: Uri, cropBounds: Rect?, isWebtoon: Boolean = false): Pair<Uri, Rect?>? {
+		val cachedUri = peekCachedUri(sourceUri, isWebtoon) ?: return null
+		val hiResPolicy = NpuHiResPolicy.fromKey(settings.npuHiResPolicyKey)
+		val preBounds = if (cropBounds != null) readBoundsOnly(sourceUri) else null
+		return cachedUri to scaleCropBoundsForResult(cropBounds, preBounds, cachedUri, hiResPolicy)
+	}
 
 	fun cancelAllInFlightUpscales() {
 		runner.cancelAllUpscales()
@@ -229,11 +256,17 @@ class PageUpscaleEngine @Inject constructor(
 		val (modelEntry, modelFile) = resolvedModel
 		val accel = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator)
 		val key = cacheKey("${sourceUri}|${modelEntry.id}|${modelFile.length()}|${hiResPolicy.key}")
-		val cachedFile = File(cacheDir, "$key.webp")
+		val cachedFile = File(cacheDir, "$key.jpg")
+		val legacyWebpFile = File(cacheDir, "$key.webp")
 
-		if (cachedFile.isFile && cachedFile.length() > MIN_VALID_CACHE_BYTES) {
-			cachedFile.setLastModified(System.currentTimeMillis())
-			val cachedUri = cachedFile.toUri()
+		val existingCachedFile = when {
+			cachedFile.isFile && cachedFile.length() > MIN_VALID_CACHE_BYTES -> cachedFile
+			legacyWebpFile.isFile && legacyWebpFile.length() > MIN_VALID_CACHE_BYTES -> legacyWebpFile
+			else -> null
+		}
+		if (existingCachedFile != null) {
+			existingCachedFile.setLastModified(System.currentTimeMillis())
+			val cachedUri = existingCachedFile.toUri()
 			return@withContext cachedUri to scaleCropBoundsForResult(cropBounds, preBounds, cachedUri, hiResPolicy)
 		}
 
@@ -281,7 +314,21 @@ class PageUpscaleEngine @Inject constructor(
 			var upscaled: Bitmap? = null
 			val tmpFile = File(cacheDir, "$key.tmp")
 			try {
-				decoded = decodeSourceBitmap(sourceUri)
+				val preClampTarget = if (hiResPolicy == NpuHiResPolicy.CLAMP_1000PX_RECONSTRUCT &&
+					preBounds != null &&
+					preBounds.width > HI_RES_CLAMP_WIDTH_PX
+				) {
+					val targetW = HI_RES_CLAMP_WIDTH_PX
+					val targetH = ((preBounds.height.toLong() * targetW) / preBounds.width).toInt().coerceAtLeast(1)
+					targetW to targetH
+				} else {
+					0 to 0
+				}
+				decoded = decodeSourceBitmap(
+					uri = sourceUri,
+					targetWidth = preClampTarget.first,
+					targetHeight = preClampTarget.second,
+				)
 				if (decoded == null || !isSafeDimensions(decoded.width, decoded.height, isWebtoon)) {
 					ownTask.deferred.complete(null)
 					return@launch
@@ -315,28 +362,31 @@ class PageUpscaleEngine @Inject constructor(
 					return@launch
 				}
 
-				val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-					Bitmap.CompressFormat.WEBP_LOSSY
-				} else {
-					@Suppress("DEPRECATION")
-					Bitmap.CompressFormat.WEBP
-				}
 				tmpFile.delete()
 				FileOutputStream(tmpFile).use { out ->
-					upscaled.compress(format, WEBP_CACHE_QUALITY, out)
+					upscaled.compress(Bitmap.CompressFormat.JPEG, JPEG_CACHE_QUALITY, out)
 					out.flush()
 				}
 				upscaled.recycle()
 				upscaled = null
 
-				if (cachedFile.exists()) cachedFile.delete()
+				val replacedBytes = if (cachedFile.exists()) {
+					val len = cachedFile.length()
+					if (cachedFile.delete()) len else 0L
+				} else {
+					0L
+				}
 				if (!tmpFile.renameTo(cachedFile)) {
 					tmpFile.copyTo(cachedFile, overwrite = true)
 					tmpFile.delete()
 				}
-				trimCacheIfNeeded()
-				_cacheBytesFlow.value = computeCacheSizeBytes()
+				val writtenBytes = cachedFile.length()
+				val updatedTotal = (cachedSizeBytes.addAndGet(writtenBytes - replacedBytes)).coerceAtLeast(0L)
+				_cacheBytesFlow.value = updatedTotal
 				ownTask.deferred.complete(cachedFile.toUri())
+				engineScope.launch {
+					trimCacheIfNeeded()
+				}
 			} catch (_: Throwable) {
 				tmpFile.delete()
 				ownTask.deferred.complete(null)
@@ -369,6 +419,7 @@ class PageUpscaleEngine @Inject constructor(
 		inFlight.clear()
 		cacheDir.listFiles()?.forEach { it.delete() }
 		runner.closeSession()
+		cachedSizeBytes.set(0L)
 		_cacheBytesFlow.value = 0L
 	}
 
@@ -383,35 +434,51 @@ class PageUpscaleEngine @Inject constructor(
 	}
 
 	private fun readBoundsOnly(uri: Uri): Size? = runCatching {
-		val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 		if (uri.isZipUri()) {
 			val zipPath = uri.schemeSpecificPart ?: return@runCatching null
 			val entryName = uri.fragment ?: return@runCatching null
 			ZipFile(zipPath).use { zip ->
 				val entry = zip.getEntry(entryName) ?: return@runCatching null
-				zip.getInputStream(entry).use { BitmapFactory.decodeStream(it, null, opts) }
+				zip.getInputStream(entry).use { BitmapDecoderCompat.decodeBounds(it) }
 			}
 		} else {
 			context.contentResolver.openInputStream(uri)?.use {
-				BitmapFactory.decodeStream(it, null, opts)
+				BitmapDecoderCompat.decodeBounds(it)
 			}
 		}
-		if (opts.outWidth > 0 && opts.outHeight > 0) Size(opts.outWidth, opts.outHeight) else null
 	}.getOrNull()
 
-	private fun decodeSourceBitmap(uri: Uri): Bitmap? = runCatching {
+	private fun decodeSourceBitmap(
+		uri: Uri,
+		targetWidth: Int = 0,
+		targetHeight: Int = 0,
+	): Bitmap? = runCatching {
 		if (uri.isZipUri()) {
 			val zipPath = uri.schemeSpecificPart ?: return@runCatching null
 			val entryName = uri.fragment ?: return@runCatching null
 			ZipFile(zipPath).use { zip ->
 				val entry = zip.getEntry(entryName) ?: return@runCatching null
 				zip.getInputStream(entry).use { stream ->
-					BitmapDecoderCompat.decode(stream, MimeTypes.getMimeTypeFromExtension(entry.name))
+					BitmapDecoderCompat.decode(
+						stream = stream,
+						type = MimeTypes.getMimeTypeFromExtension(entry.name),
+						isMutable = false,
+						softwareOnly = true,
+						targetWidth = targetWidth,
+						targetHeight = targetHeight,
+					)
 				}
 			}
 		} else {
 			context.contentResolver.openInputStream(uri)?.use { stream ->
-				BitmapDecoderCompat.decode(stream, null)
+				BitmapDecoderCompat.decode(
+					stream = stream,
+					type = null,
+					isMutable = false,
+					softwareOnly = true,
+					targetWidth = targetWidth,
+					targetHeight = targetHeight,
+				)
 			}
 		}
 	}.getOrNull()
@@ -449,15 +516,18 @@ class PageUpscaleEngine @Inject constructor(
 			}
 		}
 		var total = activeFiles.sumOf { it.length() }
-		if (total <= MAX_DISK_CACHE_BYTES) return
-		val sorted = activeFiles.sortedBy { it.lastModified() }
-		for (f in sorted) {
-			if (total <= TARGET_AFTER_TRIM_BYTES) break
-			val len = f.length()
-			if (f.delete()) {
-				total -= len
+		if (total > MAX_DISK_CACHE_BYTES) {
+			val sorted = activeFiles.sortedBy { it.lastModified() }
+			for (f in sorted) {
+				if (total <= TARGET_AFTER_TRIM_BYTES) break
+				val len = f.length()
+				if (f.delete()) {
+					total -= len
+				}
 			}
 		}
+		cachedSizeBytes.set(total)
+		_cacheBytesFlow.value = total
 	}
 
 	private fun scaleCropBoundsForResult(
@@ -505,7 +575,7 @@ class PageUpscaleEngine @Inject constructor(
 		private const val HI_RES_CLAMP_WIDTH_PX = 1000
 		private const val MIN_VALID_CACHE_BYTES = 1_024L
 		private const val MIN_FREE_RAM_BYTES = 500L * 1024L * 1024L
-		private const val WEBP_CACHE_QUALITY = 92
+		private const val JPEG_CACHE_QUALITY = 95
 		private const val MAX_PAGED_WIDTH = 2200
 		private const val MAX_PAGED_HEIGHT = 4096
 		private const val MAX_WEBTOON_HEIGHT = 4096

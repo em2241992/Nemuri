@@ -1,4 +1,4 @@
-package org.nemuri.app.ui.downloads
+﻿package org.nemuri.app.ui.downloads
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +38,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +53,7 @@ import androidx.work.WorkInfo
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.MangaCoverImage
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.components.rememberPushScreenBottomPadding
@@ -61,6 +67,37 @@ fun DownloadsScreen(
 ) {
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val bottomPadding = rememberPushScreenBottomPadding(24.dp)
+	var showConfirmCancelAll by remember { mutableStateOf(false) }
+
+	if (showConfirmCancelAll) {
+		NemuriCenteredDialog(
+			title = "Cancel All Downloads?",
+			subtitle = "All active and queued chapter downloads will be stopped and removed from the queue.",
+			onDismiss = { showConfirmCancelAll = false },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { showConfirmCancelAll = false }) {
+						Text("Keep Downloading", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							showConfirmCancelAll = false
+							viewModel.cancelAll()
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Cancel All", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {}
+	}
 
 	Column(
 		modifier = Modifier
@@ -96,7 +133,7 @@ fun DownloadsScreen(
 				}
 			}
 			if (uiState.hasCancelableWork) {
-				TextButton(onClick = viewModel::cancelAll) {
+				TextButton(onClick = { showConfirmCancelAll = true }) {
 					Text("Cancel All", color = NemuriTheme.colors.danger)
 				}
 			}
@@ -115,7 +152,7 @@ fun DownloadsScreen(
 
 		when {
 			!uiState.isLoaded -> {
-				NemuriLoadingState(message = "Loading downloads queue…")
+				NemuriLoadingState(message = "Loading downloads queueâ€¦")
 			}
 
 			uiState.activeItems.isEmpty() && uiState.queuedItems.isEmpty() && uiState.historyItems.isEmpty() -> {
@@ -230,11 +267,11 @@ private fun DownloadItemCard(
 ) {
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(14.dp),
+		shape = NemuriTheme.shape(14.dp),
 		modifier = Modifier
 			.fillMaxWidth()
-			.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp))
-			.clip(RoundedCornerShape(14.dp))
+			.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(14.dp))
+			.clip(NemuriTheme.shape(14.dp))
 			.clickable(enabled = item.manga != null, onClick = onOpenDetails),
 	) {
 		Column(
@@ -250,7 +287,7 @@ private fun DownloadItemCard(
 					coverUrl = item.manga?.coverUrl,
 					modifier = Modifier
 						.size(width = 48.dp, height = 66.dp)
-						.clip(RoundedCornerShape(8.dp)),
+						.clip(NemuriTheme.shape(8.dp)),
 				)
 				Column(
 					modifier = Modifier.weight(1f),
@@ -362,7 +399,7 @@ private fun DownloadItemCard(
 						modifier = Modifier
 							.fillMaxWidth()
 							.height(4.dp)
-							.clip(RoundedCornerShape(2.dp)),
+							.clip(NemuriTheme.shape(2.dp)),
 					)
 				} else {
 					LinearProgressIndicator(
@@ -372,7 +409,7 @@ private fun DownloadItemCard(
 						modifier = Modifier
 							.fillMaxWidth()
 							.height(4.dp)
-							.clip(RoundedCornerShape(2.dp)),
+							.clip(NemuriTheme.shape(2.dp)),
 					)
 				}
 			}

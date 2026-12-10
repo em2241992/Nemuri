@@ -30,6 +30,29 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	/** SELECT **/
 
+	@Query(
+		"SELECT category_id, COUNT(DISTINCT manga_id) AS manga_count FROM favourites " +
+			"WHERE deleted_at = 0 GROUP BY category_id",
+	)
+	abstract fun observeCategoryCounts(): Flow<List<CategoryCountTuple>>
+
+	data class CategoryCountTuple(
+		@ColumnInfo(name = "category_id") val categoryId: Long,
+		@ColumnInfo(name = "manga_count") val mangaCount: Int,
+	)
+
+	@Query(
+		"SELECT DISTINCT manga.manga_id, manga.url FROM manga " +
+			"INNER JOIN favourites ON favourites.manga_id = manga.manga_id " +
+			"WHERE favourites.deleted_at = 0",
+	)
+	abstract fun observeFavouriteIdUrls(): Flow<List<MangaIdUrlTuple>>
+
+	data class MangaIdUrlTuple(
+		@ColumnInfo(name = "manga_id") val mangaId: Long,
+		@ColumnInfo(name = "url") val url: String,
+	)
+
 	@Transaction
 	@Query("SELECT * FROM favourites WHERE deleted_at = 0 GROUP BY manga_id ORDER BY created_at DESC")
 	abstract suspend fun findAll(): List<FavouriteManga>

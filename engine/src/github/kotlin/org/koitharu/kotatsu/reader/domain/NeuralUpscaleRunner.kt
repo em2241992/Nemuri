@@ -9,7 +9,6 @@ import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.Build
 import android.os.Process
 import android.system.Os
@@ -39,6 +38,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.Collections
 import java.util.EnumSet
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -140,6 +140,7 @@ class NeuralUpscaleRunner @Inject constructor(
 	private var cachedModelPath: String? = null
 	private var cachedModelModified: Long = 0L
 	private var cachedAccel: NeuralAccelerator? = null
+	private val tfliteSpecCache = ConcurrentHashMap<String, TfliteSpec>()
 
 	// Reusable scratch pool (guarded by sessionMutex)
 	private var poolInputByteBuffer: ByteBuffer? = null
@@ -376,23 +377,38 @@ class NeuralUpscaleRunner @Inject constructor(
 				}
 
 				// Populate fixed desiredTile x desiredTile NCHW planar RGB buffer (zero edge recompilation)
-				var idx = 0
-				val planeG = planeSize
-				val planeB = planeSize * 2
-				for (py in 0 until desiredTile) {
-					val sy = reflectCoord(y0 - pad + py, srcH)
-					val rowOffset = sy * srcW
-					for (px in 0 until desiredTile) {
-						val sx = reflectCoord(x0 - pad + px, srcW)
-						val pixel = srcPixels[rowOffset + sx]
-						inArr[idx] = ((pixel ushr 16) and 0xFF) * INV_255
-						inArr[planeG + idx] = ((pixel ushr 8) and 0xFF) * INV_255
-						inArr[planeB + idx] = (pixel and 0xFF) * INV_255
-						idx++
-					}
-				}
 				floatBuf.clear()
-				floatBuf.put(inArr, 0, planeSize * 3)
+				val byteBuf = poolInputByteBuffer
+				val packedNative = byteBuf != null && NativeTileOps.packArgbToNchwFloat(
+					srcPixels = srcPixels,
+					srcW = srcW,
+					srcH = srcH,
+					x0 = x0,
+					y0 = y0,
+					pad = pad,
+					tileSize = desiredTile,
+					outDirectByteBuffer = byteBuf,
+				)
+				if (!packedNative) {
+					var idx = 0
+					val planeG = planeSize
+					val planeB = planeSize * 2
+					for (py in 0 until desiredTile) {
+						val sy = reflectCoord(y0 - pad + py, srcH)
+						val rowOffset = sy * srcW
+						for (px in 0 until desiredTile) {
+							val sx = reflectCoord(x0 - pad + px, srcW)
+							val pixel = srcPixels[rowOffset + sx]
+							inArr[idx] = ((pixel ushr 16) and 0xFF) * INV_255
+							inArr[planeG + idx] = ((pixel ushr 8) and 0xFF) * INV_255
+							inArr[planeB + idx] = (pixel and 0xFF) * INV_255
+							idx++
+						}
+					}
+					floatBuf.put(inArr, 0, planeSize * 3)
+				} else {
+					floatBuf.limit(planeSize * 3)
+				}
 				floatBuf.rewind()
 
 				var tileDone = false
@@ -484,27 +500,41 @@ class NeuralUpscaleRunner @Inject constructor(
 			val qnnAttempt = if (accelerator == NeuralAccelerator.NPU || accelerator == NeuralAccelerator.AUTO) {
 				val htpLib = File(context.applicationInfo.nativeLibraryDir.orEmpty(), "libQnnHtp.so")
 				if (htpLib.isFile) {
-					runCatching {
+					val ctxCacheDir = File(context.cacheDir, "qnn_ctx_cache").apply { mkdirs() }
+					val ctxFile = File(ctxCacheDir, "${modelFile.nameWithoutExtension}_${mod}_${preferredTileSize()}.onnx")
+					val qnnProviderOpts = mapOf(
+						"backend_path" to htpLib.absolutePath,
+						"htp_performance_mode" to "burst",
+						"htp_graph_finalization_optimization_mode" to "3",
+						"enable_htp_fp16_precision" to "1",
+					)
+					val addQnnMethod = runCatching {
+						OrtSession.SessionOptions::class.java.getMethod("addQnn", Map::class.java)
+					}.getOrNull()
+					fun createQnnSession(useContextBinary: Boolean): OrtSession? = runCatching {
 						val opts = OrtSession.SessionOptions().apply {
 							setIntraOpNumThreads(threads)
 							setInterOpNumThreads(1)
 							setMemoryPatternOptimization(true)
-							val addQnnMethod = javaClass.getMethod("addQnn", Map::class.java)
-							addQnnMethod.invoke(
-								this,
-								mapOf(
-									"backend_path" to htpLib.absolutePath,
-									"htp_performance_mode" to "burst",
-									"htp_graph_finalization_optimization_mode" to "3",
-								),
-							)
+							addQnnMethod?.invoke(this, qnnProviderOpts) ?: error("addQnn unavailable")
+							if (useContextBinary) {
+								addConfigEntry("ep.context_enable", "1")
+								addConfigEntry("ep.context_file_path", ctxFile.absolutePath)
+							}
 							addXnnpack(mapOf("intra_op_num_threads" to threads.toString()))
+						}
+						val targetModelPath = if (useContextBinary && ctxFile.isFile && ctxFile.length() > 1024L) {
+							ctxFile.absolutePath
+						} else {
+							modelFile.absolutePath
 						}
 						usedHw = true
 						val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && Build.SOC_MODEL.isNotBlank()) " ${Build.SOC_MODEL}" else ""
-						delegateText = "Active: NPU (QNN HTP$soc)"
-						opts.use { env.createSession(modelFile.absolutePath, it) }
+						delegateText = "Active: NPU (QNN HTP FP16$soc)"
+						opts.use { env.createSession(targetModelPath, it) }
 					}.getOrNull()
+
+					createQnnSession(useContextBinary = true) ?: createQnnSession(useContextBinary = false)
 				} else {
 					null
 				}
@@ -597,6 +627,8 @@ class NeuralUpscaleRunner @Inject constructor(
 		val isByteOutput = spec.outDataType == DataType.UINT8 || spec.outDataType == DataType.INT8
 		val inFloatArr = if (!isByteInput) obtainInFloatArray(inElements) else null
 		val inByteArr = if (isByteInput) obtainInByteArray(inElements) else null
+		val inQuantLut = if (isByteInput) buildQuantLut(spec.inDataType, spec.inScale, spec.inZeroPoint) else null
+		val outDequantLut = if (isByteOutput) buildDequantLut(spec.outDataType, spec.outScale, spec.outZeroPoint) else null
 
 		val tilesX = (srcW + coreW - 1) / coreW
 		val tilesY = (srcH + coreH - 1) / coreH
@@ -646,10 +678,10 @@ class NeuralUpscaleRunner @Inject constructor(
 								inFloatArr[idx] = r * INV_255
 								inFloatArr[planeSize + idx] = g * INV_255
 								inFloatArr[planeSize * 2 + idx] = b * INV_255
-							} else if (inByteArr != null) {
-								inByteArr[idx] = quantizeChannel(r, spec.inDataType, spec.inScale, spec.inZeroPoint)
-								inByteArr[planeSize + idx] = quantizeChannel(g, spec.inDataType, spec.inScale, spec.inZeroPoint)
-								inByteArr[planeSize * 2 + idx] = quantizeChannel(b, spec.inDataType, spec.inScale, spec.inZeroPoint)
+							} else if (inByteArr != null && inQuantLut != null) {
+								inByteArr[idx] = inQuantLut[r]
+								inByteArr[planeSize + idx] = inQuantLut[g]
+								inByteArr[planeSize * 2 + idx] = inQuantLut[b]
 							}
 							idx++
 						}
@@ -669,10 +701,10 @@ class NeuralUpscaleRunner @Inject constructor(
 								inFloatArr[idx++] = r * INV_255
 								inFloatArr[idx++] = g * INV_255
 								inFloatArr[idx++] = b * INV_255
-							} else if (inByteArr != null) {
-								inByteArr[idx++] = quantizeChannel(r, spec.inDataType, spec.inScale, spec.inZeroPoint)
-								inByteArr[idx++] = quantizeChannel(g, spec.inDataType, spec.inScale, spec.inZeroPoint)
-								inByteArr[idx++] = quantizeChannel(b, spec.inDataType, spec.inScale, spec.inZeroPoint)
+							} else if (inByteArr != null && inQuantLut != null) {
+								inByteArr[idx++] = inQuantLut[r]
+								inByteArr[idx++] = inQuantLut[g]
+								inByteArr[idx++] = inQuantLut[b]
 							}
 						}
 					}
@@ -697,18 +729,23 @@ class NeuralUpscaleRunner @Inject constructor(
 				}
 
 				if (spec.isNchw) {
-					val converted = obtainOutFloatArray(outElements)
-					if (outFloat != null) {
-						val count = min(outFloat.size, converted.size)
-						System.arraycopy(outFloat, 0, converted, 0, count)
-					} else if (outBytes != null) {
-						val count = min(outBytes.size, converted.size)
-						for (k in 0 until count) {
-							converted[k] = dequantizeChannel(outBytes[k], spec.outDataType, spec.outScale, spec.outZeroPoint)
+					val resolvedNchwFloat = if (outFloat != null && outFloat.size >= outElements) {
+						outFloat
+					} else {
+						val converted = obtainOutFloatArray(outElements)
+						if (outFloat != null) {
+							val count = min(outFloat.size, converted.size)
+							System.arraycopy(outFloat, 0, converted, 0, count)
+						} else if (outBytes != null && outDequantLut != null) {
+							val count = min(outBytes.size, converted.size)
+							for (k in 0 until count) {
+								converted[k] = outDequantLut[outBytes[k].toInt() and 0xFF]
+							}
 						}
+						converted
 					}
 					writeNchwTileIntoDestination(
-						outFloat = converted,
+						outFloat = resolvedNchwFloat,
 						outW = outW,
 						outH = outH,
 						outPlane = outW * outH,
@@ -726,9 +763,7 @@ class NeuralUpscaleRunner @Inject constructor(
 					writeNhwcTileIntoDestination(
 						outFloat = outFloat,
 						outBytes = outBytes,
-						outDataType = spec.outDataType,
-						outScale = spec.outScale,
-						outZeroPoint = spec.outZeroPoint,
+						outDequantLut = outDequantLut,
 						outW = outW,
 						outH = outH,
 						modelScale = spec.scaleFactor,
@@ -880,6 +915,8 @@ class NeuralUpscaleRunner @Inject constructor(
 	}
 
 	private fun inspectTfliteSpec(modelFile: File): TfliteSpec {
+		val cacheKey = "${modelFile.absolutePath}|${modelFile.lastModified()}"
+		tfliteSpecCache[cacheKey]?.let { return it }
 		val opts = Interpreter.Options().setNumThreads(1).setUseXNNPACK(false)
 		val interp = Interpreter(modelFile, opts)
 		try {
@@ -911,7 +948,7 @@ class NeuralUpscaleRunner @Inject constructor(
 				outZeroPoint = outQ.zeroPoint,
 				scaleFactor = scale.coerceIn(2, 4),
 				hasDynamicShape = dynamic,
-			)
+			).also { tfliteSpecCache[cacheKey] = it }
 		} finally {
 			runCatching { interp.close() }
 		}
@@ -1068,26 +1105,11 @@ class NeuralUpscaleRunner @Inject constructor(
 		return FloatArray(minSize).also { poolOutFloatArray = it }
 	}
 
-	private fun quantizeChannel(channelByte: Int, type: DataType, scale: Float, zeroPoint: Int): Byte {
-		val norm = channelByte * INV_255
-		val q = if (scale > 0f) kotlin.math.round(norm / scale).toInt() + zeroPoint else channelByte
-		return when (type) {
-			DataType.INT8 -> q.coerceIn(-128, 127).toByte()
-			else -> q.coerceIn(0, 255).toByte()
-		}
-	}
+	private fun buildQuantLut(type: DataType, scale: Float, zeroPoint: Int): ByteArray =
+		buildQuantLutCompat(isSignedInt8 = type == DataType.INT8, scale = scale, zeroPoint = zeroPoint)
 
-	private fun dequantizeChannel(raw: Byte, type: DataType, scale: Float, zeroPoint: Int): Float {
-		val intVal = when (type) {
-			DataType.INT8 -> raw.toInt()
-			else -> raw.toInt() and 0xFF
-		}
-		return if (scale > 0f) {
-			(intVal - zeroPoint) * scale
-		} else {
-			intVal * INV_255
-		}
-	}
+	private fun buildDequantLut(type: DataType, scale: Float, zeroPoint: Int): FloatArray =
+		buildDequantLutCompat(isSignedInt8 = type == DataType.INT8, scale = scale, zeroPoint = zeroPoint)
 
 	private fun writeNchwTileIntoDestination(
 		outFloat: FloatArray,
@@ -1104,6 +1126,25 @@ class NeuralUpscaleRunner @Inject constructor(
 		dstW: Int,
 		dstPixels: IntArray,
 	) {
+		if (NativeTileOps.unpackNchwFloatToArgb(
+				outFloat = outFloat,
+				outW = outW,
+				outH = outH,
+				outPlane = outPlane,
+				modelScale = modelScale,
+				coreStartX = coreStartX,
+				coreStartY = coreStartY,
+				cw = cw,
+				ch = ch,
+				dstX0 = dstX0,
+				dstY0 = dstY0,
+				dstW = dstW,
+				targetScale = TARGET_SCALE,
+				dstPixels = dstPixels,
+			)
+		) {
+			return
+		}
 		val outTileW = cw * TARGET_SCALE
 		val outTileH = ch * TARGET_SCALE
 		val planeG = outPlane
@@ -1121,7 +1162,7 @@ class NeuralUpscaleRunner @Inject constructor(
 						val r = (outFloat[idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
 						val g = (outFloat[planeG + idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
 						val b = (outFloat[planeB + idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
-						dstPixels[dstRow + ox] = Color.rgb(r, g, b)
+						dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 					}
 				}
 			}
@@ -1145,7 +1186,7 @@ class NeuralUpscaleRunner @Inject constructor(
 							.toInt().coerceIn(0, 255)
 						val b = ((outFloat[planeB + i00] + outFloat[planeB + i01] + outFloat[planeB + i10] + outFloat[planeB + i11]) * 63.75f + 0.5f)
 							.toInt().coerceIn(0, 255)
-						dstPixels[dstRow + ox] = Color.rgb(r, g, b)
+						dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 					}
 				}
 			}
@@ -1161,7 +1202,7 @@ class NeuralUpscaleRunner @Inject constructor(
 						val r = (outFloat[idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
 						val g = (outFloat[planeG + idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
 						val b = (outFloat[planeB + idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
-						dstPixels[dstRow + ox] = Color.rgb(r, g, b)
+						dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 					}
 				}
 			}
@@ -1171,9 +1212,7 @@ class NeuralUpscaleRunner @Inject constructor(
 	private fun writeNhwcTileIntoDestination(
 		outFloat: FloatArray?,
 		outBytes: ByteArray?,
-		outDataType: DataType,
-		outScale: Float,
-		outZeroPoint: Int,
+		outDequantLut: FloatArray?,
 		outW: Int,
 		outH: Int,
 		modelScale: Int,
@@ -1187,42 +1226,44 @@ class NeuralUpscaleRunner @Inject constructor(
 		dstH: Int,
 		dstPixels: IntArray,
 	) {
-		val outTileW = cw * TARGET_SCALE
-		val outTileH = ch * TARGET_SCALE
-		fun readRgb(flatIdx: Int): Int {
-			return if (outFloat != null) {
-				val base = flatIdx * 3
-				val r = (outFloat[base] * 255f + 0.5f).toInt().coerceIn(0, 255)
-				val g = (outFloat[base + 1] * 255f + 0.5f).toInt().coerceIn(0, 255)
-				val b = (outFloat[base + 2] * 255f + 0.5f).toInt().coerceIn(0, 255)
-				Color.rgb(r, g, b)
-			} else {
-				val bArr = outBytes!!
-				val base = flatIdx * 3
-				val r = (dequantizeChannel(bArr[base], outDataType, outScale, outZeroPoint) * 255f + 0.5f).toInt().coerceIn(0, 255)
-				val g = (dequantizeChannel(bArr[base + 1], outDataType, outScale, outZeroPoint) * 255f + 0.5f).toInt().coerceIn(0, 255)
-				val b = (dequantizeChannel(bArr[base + 2], outDataType, outScale, outZeroPoint) * 255f + 0.5f).toInt().coerceIn(0, 255)
-				Color.rgb(r, g, b)
-			}
+		if (outFloat != null &&
+			NativeTileOps.unpackNhwcFloatToArgb(
+				outFloat = outFloat,
+				outW = outW,
+				outH = outH,
+				modelScale = modelScale,
+				coreStartX = coreStartX,
+				coreStartY = coreStartY,
+				cw = cw,
+				ch = ch,
+				dstX0 = dstX0,
+				dstY0 = dstY0,
+				dstW = dstW,
+				dstH = dstH,
+				targetScale = TARGET_SCALE,
+				dstPixels = dstPixels,
+			)
+		) {
+			return
 		}
-
-		for (oy in 0 until outTileH) {
-			if (dstY0 + oy >= dstH) break
-			val sy = when (modelScale) {
-				4 -> (coreStartY + oy * 2).coerceIn(0, outH - 1)
-				else -> (coreStartY + oy).coerceIn(0, outH - 1)
-			}
-			val rowOffset = sy * outW
-			val dstRow = (dstY0 + oy) * dstW + dstX0
-			for (ox in 0 until outTileW) {
-				if (dstX0 + ox >= dstW) break
-				val sx = when (modelScale) {
-					4 -> (coreStartX + ox * 2).coerceIn(0, outW - 1)
-					else -> (coreStartX + ox).coerceIn(0, outW - 1)
-				}
-				dstPixels[dstRow + ox] = readRgb(rowOffset + sx)
-			}
-		}
+		writeNhwcTileCompat(
+			outFloat = outFloat,
+			outBytes = outBytes,
+			outDequantLut = outDequantLut,
+			outW = outW,
+			outH = outH,
+			modelScale = modelScale,
+			coreStartX = coreStartX,
+			coreStartY = coreStartY,
+			cw = cw,
+			ch = ch,
+			dstX0 = dstX0,
+			dstY0 = dstY0,
+			dstW = dstW,
+			dstH = dstH,
+			targetScale = TARGET_SCALE,
+			dstPixels = dstPixels,
+		)
 	}
 
 	private fun detectScale(inH: Int, outH: Int): Int {
@@ -1248,11 +1289,123 @@ class NeuralUpscaleRunner @Inject constructor(
 		private const val HIGH_RAM_TILE_SIZE = 512
 		private const val LOW_RAM_TILE_SIZE = 256
 		private const val HIGH_RAM_THRESHOLD_BYTES = 7_500L * 1024L * 1024L
-		private const val DEFAULT_PAD = 24
+		private const val DEFAULT_PAD = 16
 		private const val TARGET_SCALE = 2
 		private const val INV_255 = 1f / 255f
-		private const val IDLE_SESSION_CLOSE_MS = 90_000L
+		private const val IDLE_SESSION_CLOSE_MS = 180_000L
 		private const val TTL_5_MIN_SESSION_CLOSE_MS = 300_000L
+
+		/**
+		 * Builds a 256-entry input quantization LUT mapping `[0..255]` pixel channels to UINT8/INT8 bytes.
+		 */
+		fun buildQuantLutCompat(isSignedInt8: Boolean, scale: Float, zeroPoint: Int): ByteArray {
+			val lut = ByteArray(256)
+			for (c in 0 until 256) {
+				val norm = c * INV_255
+				val q = if (scale > 0f) kotlin.math.round(norm / scale).toInt() + zeroPoint else c
+				lut[c] = if (isSignedInt8) q.coerceIn(-128, 127).toByte() else q.coerceIn(0, 255).toByte()
+			}
+			return lut
+		}
+
+		/**
+		 * Builds a 256-entry output dequantization LUT mapping unsigned byte indices `[0..255]` to normalized floats.
+		 */
+		fun buildDequantLutCompat(isSignedInt8: Boolean, scale: Float, zeroPoint: Int): FloatArray {
+			val lut = FloatArray(256)
+			for (raw in 0 until 256) {
+				val signed = if (isSignedInt8) raw.toByte().toInt() else raw
+				lut[raw] = if (scale > 0f) (signed - zeroPoint) * scale else signed * INV_255
+			}
+			return lut
+		}
+
+		/**
+		 * Pure Kotlin NHWC tile writer with 2x2 box-averaging when downsampling 4x models to 2x.
+		 */
+		fun writeNhwcTileCompat(
+			outFloat: FloatArray?,
+			outBytes: ByteArray?,
+			outDequantLut: FloatArray?,
+			outW: Int,
+			outH: Int,
+			modelScale: Int,
+			coreStartX: Int,
+			coreStartY: Int,
+			cw: Int,
+			ch: Int,
+			dstX0: Int,
+			dstY0: Int,
+			dstW: Int,
+			dstH: Int,
+			targetScale: Int,
+			dstPixels: IntArray,
+		) {
+			val outTileW = min(cw * targetScale, dstW - dstX0)
+			val outTileH = min(ch * targetScale, dstH - dstY0)
+			if (outTileW <= 0 || outTileH <= 0) return
+
+			if (modelScale == 4) {
+				for (oy in 0 until outTileH) {
+					val sy0 = (coreStartY + oy * 2).coerceIn(0, outH - 1)
+					val sy1 = (sy0 + 1).coerceIn(0, outH - 1)
+					val row0 = sy0 * outW
+					val row1 = sy1 * outW
+					val dstRow = (dstY0 + oy) * dstW + dstX0
+					for (ox in 0 until outTileW) {
+						val sx0 = (coreStartX + ox * 2).coerceIn(0, outW - 1)
+						val sx1 = (sx0 + 1).coerceIn(0, outW - 1)
+						val b00 = (row0 + sx0) * 3
+						val b01 = (row0 + sx1) * 3
+						val b10 = (row1 + sx0) * 3
+						val b11 = (row1 + sx1) * 3
+						val r: Int
+						val g: Int
+						val b: Int
+						if (outFloat != null) {
+							r = ((outFloat[b00] + outFloat[b01] + outFloat[b10] + outFloat[b11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+							g = ((outFloat[b00 + 1] + outFloat[b01 + 1] + outFloat[b10 + 1] + outFloat[b11 + 1]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+							b = ((outFloat[b00 + 2] + outFloat[b01 + 2] + outFloat[b10 + 2] + outFloat[b11 + 2]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+						} else {
+							val bArr = outBytes!!
+							val lut = outDequantLut!!
+							val rAvg = lut[bArr[b00].toInt() and 0xFF] + lut[bArr[b01].toInt() and 0xFF] + lut[bArr[b10].toInt() and 0xFF] + lut[bArr[b11].toInt() and 0xFF]
+							val gAvg = lut[bArr[b00 + 1].toInt() and 0xFF] + lut[bArr[b01 + 1].toInt() and 0xFF] + lut[bArr[b10 + 1].toInt() and 0xFF] + lut[bArr[b11 + 1].toInt() and 0xFF]
+							val bAvg = lut[bArr[b00 + 2].toInt() and 0xFF] + lut[bArr[b01 + 2].toInt() and 0xFF] + lut[bArr[b10 + 2].toInt() and 0xFF] + lut[bArr[b11 + 2].toInt() and 0xFF]
+							r = (rAvg * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+							g = (gAvg * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+							b = (bAvg * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+						}
+						dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+					}
+				}
+			} else {
+				for (oy in 0 until outTileH) {
+					val sy = (coreStartY + oy).coerceIn(0, outH - 1)
+					val rowOffset = sy * outW
+					val dstRow = (dstY0 + oy) * dstW + dstX0
+					for (ox in 0 until outTileW) {
+						val sx = (coreStartX + ox).coerceIn(0, outW - 1)
+						val base = (rowOffset + sx) * 3
+						val r: Int
+						val g: Int
+						val b: Int
+						if (outFloat != null) {
+							r = (outFloat[base] * 255f + 0.5f).toInt().coerceIn(0, 255)
+							g = (outFloat[base + 1] * 255f + 0.5f).toInt().coerceIn(0, 255)
+							b = (outFloat[base + 2] * 255f + 0.5f).toInt().coerceIn(0, 255)
+						} else {
+							val bArr = outBytes!!
+							val lut = outDequantLut!!
+							r = (lut[bArr[base].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255)
+							g = (lut[bArr[base + 1].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255)
+							b = (lut[bArr[base + 2].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255)
+						}
+						dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+					}
+				}
+			}
+		}
 
 		/**
 		 * Pure Kotlin 4-pixel-stride uniformity detector usable without Android Bitmap dependencies.

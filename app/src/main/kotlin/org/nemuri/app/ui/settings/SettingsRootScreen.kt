@@ -125,7 +125,11 @@ fun SettingsRootScreen(
 				SettingsNavRow(
 					icon = Icons.Default.Update,
 					title = SettingsSection.UPDATES.title,
-					subtitle = if (state.isTrackerEnabled) "Background checks active • ${state.trackerFrequencyFactor}x" else "Background checks paused",
+					subtitle = if (state.isTrackerEnabled) {
+						"Background checks active • ${state.trackerCheckInterval.label}"
+					} else {
+						"Background checks paused"
+					},
 					onClick = { onNavigateSection(SettingsSection.UPDATES) },
 				)
 			}
@@ -169,13 +173,6 @@ fun SettingsRootScreen(
 						append("DoH: ${dohProviderLabel(state.dnsOverHttps)}")
 					},
 					onClick = { onNavigateSection(SettingsSection.PRIVACY) },
-				)
-				SettingsRowDivider()
-				SettingsActionRow(
-					icon = Icons.Default.AutoAwesome,
-					title = "Re-run Setup Wizard",
-					subtitle = "Launch the Nemuri welcome & configuration tour again",
-					onClick = onRerunSetupWizard,
 				)
 				SettingsRowDivider()
 				SettingsNavRow(

@@ -102,27 +102,12 @@ fun HistoryScreen(
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val layoutPrefs = LocalLayoutStudioPrefs.current
 	val isSelectionMode = uiState.selectedIds.isNotEmpty()
-	val bottomPadding = rememberRootTabBottomPadding(extraBottom = if (isSelectionMode) 92.dp else 16.dp)
-	val snackbarHostState = remember { SnackbarHostState() }
+	val bottomPadding = rememberRootTabBottomPadding(extraBottom = 16.dp)
 	var showOptionsSheet by remember { mutableStateOf(false) }
 	var showClearDialog by remember { mutableStateOf(false) }
 
 	BackHandler(enabled = isSelectionMode) {
 		viewModel.clearSelection()
-	}
-
-	LaunchedEffect(viewModel) {
-		viewModel.undoEvents.collect { event ->
-			snackbarHostState.currentSnackbarData?.dismiss()
-			val result = snackbarHostState.showSnackbar(
-				message = event.message,
-				actionLabel = "Undo",
-				duration = SnackbarDuration.Short,
-			)
-			if (result == SnackbarResult.ActionPerformed) {
-				viewModel.undoDelete(event.handle)
-			}
-		}
 	}
 
 	val listState = rememberLazyListState()
@@ -182,7 +167,7 @@ fun HistoryScreen(
 				NemuriTopSearchHeader(
 					query = uiState.query,
 					onQueryChange = viewModel::setQuery,
-					placeholder = "Search history…",
+					placeholder = "Search historyâ€¦",
 					onTuneClick = { showOptionsSheet = true },
 					onSettingsClick = onOpenSettings,
 					searchFocusRequester = searchFocusRequester,
@@ -200,14 +185,14 @@ fun HistoryScreen(
 					val selected = uiState.quickFilter == filter
 					Surface(
 						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(999.dp),
+						shape = NemuriTheme.pillShape(),
 						modifier = Modifier
 							.border(
 								1.dp,
 								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								RoundedCornerShape(999.dp),
+								NemuriTheme.pillShape(),
 							)
-							.clip(RoundedCornerShape(999.dp))
+							.clip(NemuriTheme.pillShape())
 							.clickable { viewModel.setQuickFilter(filter) },
 					) {
 						Text(
@@ -222,17 +207,27 @@ fun HistoryScreen(
 
 			when {
 				!uiState.isLoaded -> {
-					NemuriLoadingState(message = "Loading reading history…")
+					NemuriLoadingState(message = "Loading reading historyâ€¦")
 				}
 
 				uiState.groups.isEmpty() -> {
+					val isFiltered = uiState.query.isNotBlank() || uiState.quickFilter != HistoryQuickFilter.ALL
 					NemuriEmptyState(
 						icon = Icons.Default.History,
-						title = if (uiState.query.isBlank()) "No reading history yet" else "No matching history",
-						subtitle = if (uiState.query.isBlank()) {
+						title = if (!isFiltered) "No reading history yet" else "No matching history",
+						subtitle = if (!isFiltered) {
 							"Chapters you read will be tracked here cleanly across manga and novels."
 						} else {
 							"Try another search query or switch quick filters."
+						},
+						actionLabel = if (isFiltered) "Reset Filters" else null,
+						onAction = if (isFiltered) {
+							{
+								viewModel.setQuery("")
+								viewModel.setQuickFilter(HistoryQuickFilter.ALL)
+							}
+						} else {
+							null
 						},
 					)
 				}
@@ -302,7 +297,7 @@ fun HistoryScreen(
 											Box(
 												modifier = Modifier
 													.fillMaxSize()
-													.clip(RoundedCornerShape(safeRowCorner.dp))
+													.clip(NemuriTheme.shape(safeRowCorner.dp))
 													.background(
 														if (isActiveSwipe) {
 															NemuriTheme.colors.danger.copy(alpha = 0.24f)
@@ -317,7 +312,7 @@ fun HistoryScreen(
 														} else {
 															Color.Transparent
 														},
-														shape = RoundedCornerShape(safeRowCorner.dp),
+														shape = NemuriTheme.shape(safeRowCorner.dp),
 													)
 													.padding(horizontal = 20.dp),
 												contentAlignment = Alignment.CenterEnd,
@@ -377,83 +372,12 @@ fun HistoryScreen(
 						NemuriListNavigationOverlay(
 							adapter = listAdapter,
 							hasBottomDock = true,
-							visibleOverride = !isSelectionMode && snackbarHostState.currentSnackbarData == null,
+							visibleOverride = !isSelectionMode,
 							labelForIndex = { idx -> historyDateLabels.getOrNull(idx) },
 						)
 					}
 				}
 			}
-		}
-
-		// Floating Contextual Multi-Select Action Bar
-		AnimatedVisibility(
-			visible = isSelectionMode,
-			enter = slideInVertically(nemuriSpatialSpring()) { it / 2 } + fadeIn(nemuriEffectsSpring()),
-			exit = slideOutVertically(nemuriSpatialSpring()) { it / 2 } + fadeOut(nemuriEffectsSpring()),
-			modifier = Modifier
-				.align(Alignment.BottomCenter)
-				.navigationBarsPadding()
-				.padding(
-					start = 16.dp,
-					end = 16.dp,
-					bottom = if (layoutPrefs.isNavBarCompact) 72.dp else 82.dp,
-				),
-		) {
-			Surface(
-				color = NemuriTheme.colors.sheet,
-				shape = RoundedCornerShape(24.dp),
-				shadowElevation = 14.dp,
-				modifier = Modifier
-					.fillMaxWidth()
-					.border(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
-			) {
-				Row(
-					modifier = Modifier
-						.fillMaxWidth()
-						.padding(horizontal = 12.dp, vertical = 8.dp),
-					horizontalArrangement = Arrangement.SpaceEvenly,
-					verticalAlignment = Alignment.CenterVertically,
-				) {
-					HistoryContextualAction(
-						icon = Icons.Default.SelectAll,
-						label = "Select All",
-						onClick = viewModel::selectAll,
-					)
-					HistoryContextualAction(
-						icon = Icons.Default.DeleteOutline,
-						label = "Delete Selected",
-						tint = NemuriTheme.colors.danger,
-						onClick = viewModel::removeSelectedEntries,
-					)
-					HistoryContextualAction(
-						icon = Icons.Default.Close,
-						label = "Cancel",
-						tint = NemuriTheme.colors.textSecondary,
-						onClick = viewModel::clearSelection,
-					)
-				}
-			}
-		}
-
-		// Undo Snackbar Host positioned cleanly above the bottom dock / contextual bar
-		SnackbarHost(
-			hostState = snackbarHostState,
-			modifier = Modifier
-				.align(Alignment.BottomCenter)
-				.navigationBarsPadding()
-				.padding(
-					start = 16.dp,
-					end = 16.dp,
-					bottom = if (isSelectionMode) 144.dp else if (layoutPrefs.isNavBarCompact) 74.dp else 84.dp,
-				),
-		) { data ->
-			Snackbar(
-				snackbarData = data,
-				containerColor = NemuriTheme.colors.sheet,
-				contentColor = NemuriTheme.colors.textPrimary,
-				actionColor = NemuriTheme.colors.cyan,
-				shape = RoundedCornerShape(14.dp),
-			)
 		}
 	}
 
@@ -466,10 +390,10 @@ fun HistoryScreen(
 			Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 					modifier = Modifier
 						.fillMaxWidth()
-						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(12.dp)),
+						.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(12.dp)),
 				) {
 					Row(
 						modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -497,22 +421,22 @@ fun HistoryScreen(
 				val sortChoices = listOf(
 					ListSortOrder.LAST_READ to "Recently read",
 					ListSortOrder.LONG_AGO_READ to "Oldest read",
-					ListSortOrder.ALPHABETIC to "Alphabetical A–Z",
+					ListSortOrder.ALPHABETIC to "Alphabetical Aâ€“Z",
 					ListSortOrder.PROGRESS to "Reading progress",
 				)
 				sortChoices.forEach { (order, label) ->
 					val selected = uiState.sortOrder == order
 					Surface(
 						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
+						shape = NemuriTheme.shape(12.dp),
 						modifier = Modifier
 							.fillMaxWidth()
 							.border(
 								1.dp,
 								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								RoundedCornerShape(12.dp),
+								NemuriTheme.shape(12.dp),
 							)
-							.clip(RoundedCornerShape(12.dp))
+							.clip(NemuriTheme.shape(12.dp))
 							.clickable { viewModel.setSortOrder(order) },
 					) {
 						Row(
@@ -540,11 +464,11 @@ fun HistoryScreen(
 				Spacer(modifier = Modifier.height(4.dp))
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 					modifier = Modifier
 						.fillMaxWidth()
-						.border(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-						.clip(RoundedCornerShape(12.dp))
+						.border(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.45f), NemuriTheme.shape(12.dp))
+						.clip(NemuriTheme.shape(12.dp))
 						.clickable {
 							showOptionsSheet = false
 							showClearDialog = true
@@ -561,7 +485,7 @@ fun HistoryScreen(
 							tint = NemuriTheme.colors.danger,
 						)
 						Text(
-							text = "Clear Reading History…",
+							text = "Clear Reading Historyâ€¦",
 							style = MaterialTheme.typography.titleSmall,
 							color = NemuriTheme.colors.danger,
 							fontWeight = FontWeight.SemiBold,
@@ -606,37 +530,6 @@ fun HistoryScreen(
 					}
 				}
 			},
-		)
-	}
-}
-
-@Composable
-private fun HistoryContextualAction(
-	icon: ImageVector,
-	label: String,
-	tint: Color = NemuriTheme.colors.textPrimary,
-	onClick: () -> Unit,
-) {
-	Column(
-		modifier = Modifier
-			.clip(RoundedCornerShape(14.dp))
-			.clickable(onClick = onClick)
-			.padding(horizontal = 12.dp, vertical = 6.dp),
-		horizontalAlignment = Alignment.CenterHorizontally,
-		verticalArrangement = Arrangement.spacedBy(2.dp),
-	) {
-		Icon(
-			imageVector = icon,
-			contentDescription = label,
-			tint = tint,
-			modifier = Modifier.size(20.dp),
-		)
-		Text(
-			text = label,
-			style = MaterialTheme.typography.labelSmall,
-			color = tint,
-			maxLines = 1,
-			softWrap = false,
 		)
 	}
 }

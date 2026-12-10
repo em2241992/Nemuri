@@ -1,4 +1,4 @@
-package org.nemuri.app.ui.extensions
+﻿package org.nemuri.app.ui.extensions
 
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -99,6 +99,7 @@ import coil3.compose.SubcomposeAsyncImage
 import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreKind
 import org.koitharu.kotatsu.settings.sources.catalog.StoreHealth
 import org.koitharu.kotatsu.settings.sources.catalog.isKotatsuParserRepoUrl
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.NonWrappingBadgeText
@@ -292,7 +293,7 @@ fun ExtensionsCatalogScreen(
 					color = NemuriTheme.colors.textPrimary,
 				)
 				Text(
-					text = "${uiState.installedItems.size} installed • ${uiState.stores.size} stores",
+					text = "${uiState.installedItems.size} installed â€¢ ${uiState.stores.size} stores",
 					style = MaterialTheme.typography.labelSmall,
 					color = NemuriTheme.colors.textMuted,
 				)
@@ -330,10 +331,10 @@ fun ExtensionsCatalogScreen(
 			}
 			Surface(
 				color = NemuriTheme.colors.cyan,
-				shape = RoundedCornerShape(12.dp),
+				shape = NemuriTheme.shape(12.dp),
 				modifier = Modifier
 					.padding(end = 6.dp)
-					.clip(RoundedCornerShape(12.dp))
+					.clip(NemuriTheme.shape(12.dp))
 					.clickable {
 						pendingRepoInput = ""
 						showAddStoreDialog = true
@@ -376,15 +377,15 @@ fun ExtensionsCatalogScreen(
 				}
 				Surface(
 					color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 					modifier = Modifier
 						.weight(1f)
 						.border(
 							1.dp,
 							if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-							RoundedCornerShape(12.dp),
+							NemuriTheme.shape(12.dp),
 						)
-						.clip(RoundedCornerShape(12.dp))
+						.clip(NemuriTheme.shape(12.dp))
 						.clickable { viewModel.selectTab(tab) },
 				) {
 					Row(
@@ -404,7 +405,7 @@ fun ExtensionsCatalogScreen(
 							Spacer(modifier = Modifier.width(4.dp))
 							Surface(
 								color = if (tab == ExtensionsTab.UPDATES) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								shape = RoundedCornerShape(999.dp),
+								shape = NemuriTheme.pillShape(),
 							) {
 								NonWrappingBadgeText(
 									text = countBadge.toString(),
@@ -430,11 +431,11 @@ fun ExtensionsCatalogScreen(
 			) {
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(14.dp),
+					shape = NemuriTheme.shape(14.dp),
 					modifier = Modifier
 						.weight(1f)
 						.height(42.dp)
-						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp)),
+						.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(14.dp)),
 				) {
 					Row(
 						modifier = Modifier.padding(horizontal = 12.dp),
@@ -451,7 +452,7 @@ fun ExtensionsCatalogScreen(
 						Box(modifier = Modifier.weight(1f)) {
 							if (queryField.fieldValue.text.isEmpty()) {
 								Text(
-									text = "Filter extensions or sources…",
+									text = "Filter extensions or sourcesâ€¦",
 									style = MaterialTheme.typography.bodySmall,
 									color = NemuriTheme.colors.textDim,
 								)
@@ -482,15 +483,15 @@ fun ExtensionsCatalogScreen(
 					val selectedLang = uiState.selectedLangCode
 					Surface(
 						color = if (selectedLang != null) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(12.dp),
+						shape = NemuriTheme.shape(12.dp),
 						modifier = Modifier
 							.height(42.dp)
 							.border(
 								1.dp,
 								if (selectedLang != null) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								RoundedCornerShape(12.dp),
+								NemuriTheme.shape(12.dp),
 							)
-							.clip(RoundedCornerShape(12.dp))
+							.clip(NemuriTheme.shape(12.dp))
 							.clickable { showLanguageSheet = true },
 					) {
 						Row(
@@ -829,10 +830,10 @@ private fun InstalledExtensionsList(
 			item {
 				Surface(
 					color = NemuriTheme.colors.card,
-					shape = RoundedCornerShape(14.dp),
+					shape = NemuriTheme.shape(14.dp),
 					modifier = Modifier
 						.fillMaxWidth()
-						.border(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+						.border(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.45f), NemuriTheme.shape(14.dp))
 						.clickable(onClick = onToggleFailedDetails),
 				) {
 					Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -867,10 +868,10 @@ private fun InstalledExtensionsList(
 			val busy = item.id in inProgressIds
 			Surface(
 				color = NemuriTheme.colors.card,
-				shape = RoundedCornerShape(16.dp),
+				shape = NemuriTheme.shape(16.dp),
 				modifier = Modifier
 					.fillMaxWidth()
-					.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(16.dp)),
+					.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(16.dp)),
 			) {
 				Row(
 					modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -894,14 +895,14 @@ private fun InstalledExtensionsList(
 							Text(
 								text = buildString {
 									append(item.langLabel)
-									append(" • v")
+									append(" â€¢ v")
 									append(item.versionName)
 									if (!item.storeLabel.isNullOrBlank()) {
-										append(" • ")
+										append(" â€¢ ")
 										append(item.storeLabel)
 									}
 									if (!item.isShared && !item.isLnPlugin) {
-										append(" • Sandbox")
+										append(" â€¢ Sandbox")
 									}
 								},
 								style = MaterialTheme.typography.labelSmall,
@@ -921,9 +922,9 @@ private fun InstalledExtensionsList(
 						if (item.updateCandidate != null) {
 							Surface(
 								color = NemuriTheme.colors.cyan,
-								shape = RoundedCornerShape(10.dp),
+								shape = NemuriTheme.shape(10.dp),
 								modifier = Modifier
-									.clip(RoundedCornerShape(10.dp))
+									.clip(NemuriTheme.shape(10.dp))
 									.clickable(enabled = !busy) { onUpdate(item.updateCandidate) },
 							) {
 								Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
@@ -1019,7 +1020,7 @@ private fun UpdatesExtensionsList(
 						Column(modifier = Modifier.weight(1f)) {
 							Text(
 								text = if (updateQueue.isActive) {
-									"Updating (${updateQueue.completedCount}/${updateQueue.totalCount})…"
+									"Updating (${updateQueue.completedCount}/${updateQueue.totalCount})â€¦"
 								} else {
 									"${items.size} update(s) ready"
 								},
@@ -1028,7 +1029,7 @@ private fun UpdatesExtensionsList(
 							)
 							Text(
 								text = if (updateQueue.isActive) {
-									updateQueue.statusMessage.ifBlank { "Installing queued extensions…" }
+									updateQueue.statusMessage.ifBlank { "Installing queued extensionsâ€¦" }
 								} else {
 									"Tap Update All to pre-download and install extension builds."
 								},
@@ -1142,10 +1143,10 @@ private fun CatalogExtensionRow(
 ) {
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(16.dp),
+		shape = NemuriTheme.shape(16.dp),
 		modifier = Modifier
 			.fillMaxWidth()
-			.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(16.dp)),
+			.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(16.dp)),
 	) {
 		Row(
 			modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1169,14 +1170,14 @@ private fun CatalogExtensionRow(
 					Text(
 						text = buildString {
 							append(item.langLabel)
-							append(" • v")
+							append(" â€¢ v")
 							append(item.versionName)
 							if (item.hasUpdate && !item.installedVersionName.isNullOrBlank()) {
 								append(" (from ")
 								append(item.installedVersionName)
 								append(")")
 							}
-							append(" • ")
+							append(" â€¢ ")
 							append(item.storeLabel)
 						},
 						style = MaterialTheme.typography.labelSmall,
@@ -1204,7 +1205,7 @@ private fun CatalogExtensionRow(
 			OutlinedButton(
 				onClick = onClick,
 				enabled = !busy && (!item.isInstalled || item.hasUpdate),
-				shape = RoundedCornerShape(12.dp),
+				shape = NemuriTheme.shape(12.dp),
 				contentPadding = PaddingValues(horizontal = 13.dp, vertical = 7.dp),
 			) {
 				if (busy) {
@@ -1260,10 +1261,10 @@ private fun ExtensionInstallerSettingsCard(
 ) {
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(16.dp),
+		shape = NemuriTheme.shape(16.dp),
 		modifier = Modifier
 			.fillMaxWidth()
-			.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(16.dp)),
+			.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(16.dp)),
 	) {
 		Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
 			Text(
@@ -1310,8 +1311,8 @@ private fun ExtensionInstallerSettingsCard(
 						text = when {
 							!isShizukuInstalled -> "Shizuku app is not installed."
 							isShizukuReady -> "Shizuku binder connected and authorized."
-							isShizukuBinderAlive -> "Shizuku service running — tap Authorize to grant permission."
-							else -> "Shizuku service is stopped — start Shizuku to install silently."
+							isShizukuBinderAlive -> "Shizuku service running â€” tap Authorize to grant permission."
+							else -> "Shizuku service is stopped â€” start Shizuku to install silently."
 						},
 						style = MaterialTheme.typography.labelSmall,
 						color = if (isShizukuReady) NemuriTheme.colors.healthy else NemuriTheme.colors.textMuted,
@@ -1388,26 +1389,42 @@ private fun StoresTabList(
 	onRefresh: () -> Unit,
 	onRemoveStore: (String) -> Unit,
 ) {
+	var pendingRemoveStore by remember { mutableStateOf<Pair<String, String>?>(null) }
+	pendingRemoveStore?.let { (storeId, storeLabel) ->
+		NemuriCenteredDialog(
+			title = "Remove Repository?",
+			subtitle = "Remove \"$storeLabel\" from your configured extension stores? Already installed extensions remain untouched.",
+			onDismiss = { pendingRemoveStore = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { pendingRemoveStore = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							pendingRemoveStore = null
+							onRemoveStore(storeId)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Remove", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {}
+	}
+
 	LazyColumn(
 		modifier = Modifier.fillMaxSize(),
 		contentPadding = PaddingValues(14.dp),
 		verticalArrangement = Arrangement.spacedBy(12.dp),
 	) {
-		item {
-			ExtensionInstallerSettingsCard(
-				isPrivateMode = isPrivateMode,
-				isShizukuEnabled = isShizukuEnabled,
-				isShizukuInstalled = isShizukuInstalled,
-				isShizukuBinderAlive = isShizukuBinderAlive,
-				isShizukuReady = isShizukuReady,
-				isAutoUpdateEnabled = isAutoUpdateEnabled,
-				onSetPrivateMode = onSetPrivateMode,
-				onSetShizuku = onSetShizuku,
-				onRequestShizukuPermission = onRequestShizukuPermission,
-				onSetAutoUpdate = onSetAutoUpdate,
-			)
-		}
-
 		item {
 			Row(
 				modifier = Modifier.fillMaxWidth(),
@@ -1434,10 +1451,10 @@ private fun StoresTabList(
 			item {
 				Surface(
 					color = NemuriTheme.colors.card,
-					shape = RoundedCornerShape(16.dp),
+					shape = NemuriTheme.shape(16.dp),
 					modifier = Modifier
 						.fillMaxWidth()
-						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(16.dp)),
+						.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(16.dp)),
 				) {
 					Column(
 						modifier = Modifier.padding(20.dp),
@@ -1462,10 +1479,10 @@ private fun StoresTabList(
 				val st = summary.state
 				Surface(
 					color = NemuriTheme.colors.card,
-					shape = RoundedCornerShape(16.dp),
+					shape = NemuriTheme.shape(16.dp),
 					modifier = Modifier
 						.fillMaxWidth()
-						.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(16.dp)),
+						.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(16.dp)),
 				) {
 					Row(
 						modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1524,7 +1541,7 @@ private fun StoresTabList(
 								)
 							}
 						}
-						IconButton(onClick = { onRemoveStore(st.store.id) }) {
+						IconButton(onClick = { pendingRemoveStore = st.store.id to summary.label }) {
 							Icon(
 								imageVector = Icons.Default.DeleteOutline,
 								contentDescription = "Remove store",
@@ -1546,10 +1563,10 @@ private fun ExtensionIconBox(
 ) {
 	Surface(
 		color = NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(12.dp),
+		shape = NemuriTheme.shape(12.dp),
 		modifier = Modifier
 			.size(44.dp)
-			.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(12.dp)),
+			.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(12.dp)),
 	) {
 		if (iconModel == null) {
 			Box(contentAlignment = Alignment.Center) {
@@ -1577,7 +1594,7 @@ private fun ExtensionIconBox(
 				},
 				modifier = Modifier
 					.fillMaxSize()
-					.clip(RoundedCornerShape(12.dp)),
+					.clip(NemuriTheme.shape(12.dp)),
 			)
 		}
 	}
@@ -1591,14 +1608,14 @@ private fun FilterPillChip(
 ) {
 	Surface(
 		color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(999.dp),
+		shape = NemuriTheme.pillShape(),
 		modifier = Modifier
 			.border(
 				1.dp,
 				if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-				RoundedCornerShape(999.dp),
+				NemuriTheme.pillShape(),
 			)
-			.clip(RoundedCornerShape(999.dp))
+			.clip(NemuriTheme.pillShape())
 			.clickable(onClick = onClick),
 	) {
 		Text(
@@ -1620,7 +1637,7 @@ private fun PillBadge(
 ) {
 	Surface(
 		color = color.copy(alpha = 0.16f),
-		shape = RoundedCornerShape(6.dp),
+		shape = NemuriTheme.shape(6.dp),
 	) {
 		NonWrappingBadgeText(
 			text = text,
@@ -1640,15 +1657,15 @@ private fun LanguageRow(
 ) {
 	Surface(
 		color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(12.dp),
+		shape = NemuriTheme.shape(12.dp),
 		modifier = Modifier
 			.fillMaxWidth()
 			.border(
 				1.dp,
 				if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-				RoundedCornerShape(12.dp),
+				NemuriTheme.shape(12.dp),
 			)
-			.clip(RoundedCornerShape(12.dp))
+			.clip(NemuriTheme.shape(12.dp))
 			.clickable(onClick = onClick),
 	) {
 		Row(
