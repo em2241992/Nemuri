@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -105,18 +104,19 @@ fun ReadingStatsScreen(
 						.horizontalScroll(rememberScrollState()),
 					horizontalArrangement = Arrangement.spacedBy(8.dp),
 				) {
+					val pillShape = NemuriTheme.pillShape()
 					StatsPeriod.entries.forEach { period ->
 						val selected = uiState.period == period
 						Surface(
 							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(999.dp),
+							shape = pillShape,
 							modifier = Modifier
 								.border(
 									1.dp,
 									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									RoundedCornerShape(999.dp),
+									pillShape,
 								)
-								.clip(RoundedCornerShape(999.dp))
+								.clip(pillShape)
 								.clickable { viewModel.selectPeriod(period) },
 						) {
 							Text(
@@ -138,17 +138,18 @@ fun ReadingStatsScreen(
 							.horizontalScroll(rememberScrollState()),
 						horizontalArrangement = Arrangement.spacedBy(6.dp),
 					) {
+						val catPillShape = NemuriTheme.pillShape()
 						val allSelected = uiState.selectedCategoryIds.isEmpty()
 						Surface(
 							color = if (allSelected) NemuriTheme.colors.surfaceElevated else NemuriTheme.colors.card,
-							shape = RoundedCornerShape(999.dp),
+							shape = catPillShape,
 							modifier = Modifier
 								.border(
 									1.dp,
 									if (allSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									RoundedCornerShape(999.dp),
+									catPillShape,
 								)
-								.clip(RoundedCornerShape(999.dp))
+								.clip(catPillShape)
 								.clickable { viewModel.clearCategoryFilter() },
 						) {
 							Text(
@@ -162,14 +163,14 @@ fun ReadingStatsScreen(
 							val selected = cat.id in uiState.selectedCategoryIds
 							Surface(
 								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
-								shape = RoundedCornerShape(999.dp),
+								shape = catPillShape,
 								modifier = Modifier
 									.border(
 										1.dp,
 										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-										RoundedCornerShape(999.dp),
+										catPillShape,
 									)
-									.clip(RoundedCornerShape(999.dp))
+									.clip(catPillShape)
 									.clickable { viewModel.toggleCategoryFilter(cat.id) },
 							) {
 								Text(
@@ -269,7 +270,7 @@ fun ReadingStatsScreen(
 												modifier = Modifier
 													.weight(1f)
 													.height((98f * fraction).dp)
-													.clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+													.clip(NemuriTheme.shape(4.dp))
 													.background(
 														if (bucket.duration > 0L) NemuriTheme.colors.cyan else NemuriTheme.colors.surfaceElevated,
 													),
@@ -317,13 +318,14 @@ fun ReadingStatsScreen(
 								},
 							)
 						} else {
+							val otherCardShape = NemuriTheme.shape(14.dp)
 							Surface(
 								color = NemuriTheme.colors.card,
-								shape = RoundedCornerShape(14.dp),
+								shape = otherCardShape,
 								modifier = Modifier
 									.fillMaxWidth()
-									.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp))
-									.clip(RoundedCornerShape(14.dp))
+									.border(1.dp, NemuriTheme.colors.border, otherCardShape)
+									.clip(otherCardShape)
 									.clickable { expandOthers = !expandOthers },
 							) {
 								Row(
@@ -411,7 +413,7 @@ private fun StatsKpiCard(
 ) {
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(14.dp),
+		shape = NemuriTheme.shape(14.dp),
 		border = BorderStroke(1.dp, NemuriTheme.colors.border),
 		modifier = modifier,
 	) {
@@ -430,13 +432,14 @@ private fun StatsTitleRow(
 ) {
 	val manga = record.manga ?: return
 	val share = if (totalDuration > 0L) (record.duration.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f) else 0f
+	val rowShape = NemuriTheme.shape(14.dp)
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(14.dp),
+		shape = rowShape,
 		modifier = Modifier
 			.fillMaxWidth()
-			.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(14.dp))
-			.clip(RoundedCornerShape(14.dp))
+			.border(1.dp, NemuriTheme.colors.border, rowShape)
+			.clip(rowShape)
 			.clickable(onClick = onClick),
 	) {
 		Row(
@@ -449,7 +452,7 @@ private fun StatsTitleRow(
 				coverUrl = manga.coverUrl,
 				modifier = Modifier
 					.size(width = 46.dp, height = 66.dp)
-					.clip(RoundedCornerShape(8.dp)),
+					.clip(NemuriTheme.shape(8.dp)),
 			)
 			Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
 				Text(
@@ -471,7 +474,7 @@ private fun StatsTitleRow(
 					modifier = Modifier
 						.fillMaxWidth()
 						.height(4.dp)
-						.clip(RoundedCornerShape(2.dp)),
+						.clip(NemuriTheme.shape(2.dp)),
 				)
 			}
 		}

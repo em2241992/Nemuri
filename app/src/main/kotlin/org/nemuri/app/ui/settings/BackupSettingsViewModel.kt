@@ -22,6 +22,7 @@ import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.local.data.LocalBackupRepository
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.domain.BackupUtils
+import org.koitharu.kotatsu.backup.local.domain.ExternalBackupStorage
 import org.koitharu.kotatsu.backup.local.ui.periodical.PeriodicalBackupWorker
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.nemuri.app.ui.components.NemuriToastManager
@@ -58,6 +59,7 @@ class BackupSettingsViewModel @Inject constructor(
 	private val localBackupRepositoryProvider: Provider<LocalBackupRepository>,
 	private val mihonBackupManagerProvider: Provider<MihonBackupManager>,
 	private val mihonBackupExporterProvider: Provider<MihonBackupExporter>,
+	private val externalBackupStorageProvider: Provider<ExternalBackupStorage>,
 	private val periodicalBackupScheduler: PeriodicalBackupWorker.Scheduler,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -371,6 +373,65 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun setPeriodicalTrim(enabled: Boolean, maxCount: Int) {
 		settings.setPeriodicalBackupTrim(enabled, maxCount)
+	}
+
+	fun runPeriodicalBackupNow() {
+		if (workingState.value.isWorking) return
+		if (settings.periodicalBackupDirectory == null) {
+			toastManager.show("Select a backup folder first")
+			return
+		}
+		workingState.value = workingState.value.copy(
+			isWorking = true,
+			workingMessage = "Running scheduled backup now…",
+			progressFraction = null,
+		)
+		viewModelScope.launch {
+			val result = runCatching {
+				withContext(Dispatchers.IO) {
+					val tempFile = BackupUtils.createTempFile(context)
+					try {
+						val collector = FlowCollector<org.koitharu.kotatsu.core.util.progress.Progress> { p ->
+							workingState.value = workingState.value.copy(
+								progressFraction = if (p.isIndeterminate) null else p.percent.coerceIn(0f, 1f),
+							)
+						}
+						tempFile.outputStream().use { out ->
+							ZipOutputStream(out).use { zip ->
+								localBackupRepositoryProvider.get().createBackup(zip, collector)
+							}
+						}
+						val storage = externalBackupStorageProvider.get()
+						storage.put(tempFile)
+						if (settings.isPeriodicalBackupTrimEnabled) {
+							storage.trim(settings.periodicalBackupMaxCount)
+						}
+					} finally {
+						tempFile.delete()
+					}
+				}
+			}
+			result.onSuccess {
+				workingState.value = workingState.value.copy(
+					isWorking = false,
+					workingMessage = null,
+					progressFraction = null,
+					lastSummary = "Scheduled backup snapshot saved to folder.",
+					isErrorSummary = false,
+				)
+				toastManager.show("Auto-backup snapshot saved")
+			}.onFailure { err ->
+				val msg = err.localizedMessage ?: "Scheduled backup failed"
+				workingState.value = workingState.value.copy(
+					isWorking = false,
+					workingMessage = null,
+					progressFraction = null,
+					lastSummary = msg,
+					isErrorSummary = true,
+				)
+				toastManager.show(msg)
+			}
+		}
 	}
 
 	private fun formatBackupDirUri(uri: Uri): String {

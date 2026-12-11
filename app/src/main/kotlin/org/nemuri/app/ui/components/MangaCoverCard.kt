@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -271,7 +270,7 @@ fun MangaCompactGridCard(
 ) {
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	val safeCorner = if (isSharp) 0 else cornerRadiusDp.coerceIn(0, 24)
-	val shape = RoundedCornerShape(safeCorner.dp)
+	val shape = NemuriTheme.shape(safeCorner.dp)
 	val badgeRectShape = NemuriTheme.shape(6.dp)
 	val badgeDotShape = NemuriTheme.pillShape()
 	val borderColor by animateColorAsState(
@@ -485,7 +484,7 @@ fun MangaComfortableGridCard(
 ) {
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	val safeCorner = if (isSharp) 0 else cornerRadiusDp.coerceIn(0, 24)
-	val coverShape = RoundedCornerShape(safeCorner.dp)
+	val coverShape = NemuriTheme.shape(safeCorner.dp)
 	val badgeRectShape = NemuriTheme.shape(6.dp)
 	val badgeDotShape = NemuriTheme.pillShape()
 	val borderColor by animateColorAsState(
@@ -676,8 +675,8 @@ fun MangaListRow(
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	val safeRowCorner = if (isSharp) 0 else cornerRadiusDp.coerceIn(8, 18)
 	val thumbCorner = if (isSharp) 0 else (safeRowCorner - 2).coerceIn(4, 14)
-	val rowShape = RoundedCornerShape(safeRowCorner.dp)
-	val thumbShape = RoundedCornerShape(thumbCorner.dp)
+	val rowShape = NemuriTheme.shape(safeRowCorner.dp)
+	val thumbShape = NemuriTheme.shape(thumbCorner.dp)
 	Surface(
 		color = if (isSelected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
 		shape = rowShape,

@@ -302,7 +302,7 @@ fun OnboardingScreen(
 			) {
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(999.dp),
+					shape = NemuriTheme.pillShape(),
 					border = BorderStroke(1.dp, NemuriTheme.colors.border),
 					modifier = Modifier.yorhaTacticalBrackets(),
 				) {
@@ -460,7 +460,7 @@ fun OnboardingScreen(
 									onClick = {
 										scope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) }
 									},
-									shape = RoundedCornerShape(14.dp),
+									shape = NemuriTheme.shape(14.dp),
 									border = BorderStroke(1.dp, NemuriTheme.colors.border),
 								) {
 									Icon(
@@ -509,7 +509,7 @@ fun OnboardingScreen(
 									scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
 								}
 							},
-							shape = RoundedCornerShape(16.dp),
+							shape = NemuriTheme.shape(16.dp),
 							colors = ButtonDefaults.buttonColors(
 								containerColor = NemuriTheme.colors.cyan,
 								contentColor = NemuriTheme.colors.onCyan,
@@ -592,7 +592,7 @@ private fun Step1ThemeStudio(
 		// Mode + OLED Card
 		Surface(
 			color = NemuriTheme.colors.card,
-			shape = RoundedCornerShape(20.dp),
+			shape = NemuriTheme.shape(20.dp),
 			border = BorderStroke(1.dp, NemuriTheme.colors.border),
 			modifier = Modifier
 				.fillMaxWidth()
@@ -630,7 +630,7 @@ private fun Step1ThemeStudio(
 				Row(
 					modifier = Modifier
 						.fillMaxWidth()
-						.clip(RoundedCornerShape(12.dp))
+						.clip(NemuriTheme.shape(12.dp))
 						.clickable(enabled = effectiveDark) { onAmoledChange(!state.isAmoled) }
 						.padding(vertical = 2.dp),
 					verticalAlignment = Alignment.CenterVertically,
@@ -728,12 +728,16 @@ private fun ConnectedThemeModeSelector(
 	) {
 		options.forEachIndexed { index, (mode, label) ->
 			val selected = selectedMode == mode
-			val shape = RoundedCornerShape(
-				topStart = if (index == 0) 24.dp else 8.dp,
-				bottomStart = if (index == 0) 24.dp else 8.dp,
-				topEnd = if (index == options.lastIndex) 24.dp else 8.dp,
-				bottomEnd = if (index == options.lastIndex) 24.dp else 8.dp,
-			)
+			val shape = if (NemuriTheme.isSharpTacticalGeometry) {
+				NemuriTheme.shape(0.dp)
+			} else {
+				RoundedCornerShape(
+					topStart = if (index == 0) 24.dp else 8.dp,
+					bottomStart = if (index == 0) 24.dp else 8.dp,
+					topEnd = if (index == options.lastIndex) 24.dp else 8.dp,
+					bottomEnd = if (index == options.lastIndex) 24.dp else 8.dp,
+				)
+			}
 			val container by animateColorAsState(
 				targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else NemuriTheme.colors.surfaceElevated,
 				label = "themeSegBg_$index",
@@ -776,7 +780,7 @@ private fun PaletteStudioPreviewCard(
 	onClick: () -> Unit,
 	modifier: Modifier = Modifier,
 ) {
-	val shape = RoundedCornerShape(16.dp)
+	val shape = NemuriTheme.shape(16.dp)
 	Surface(
 		onClick = onClick,
 		color = NemuriTheme.colors.card,
@@ -796,9 +800,9 @@ private fun PaletteStudioPreviewCard(
 				modifier = Modifier
 					.fillMaxWidth()
 					.height(62.dp)
-					.clip(RoundedCornerShape(11.dp))
+					.clip(NemuriTheme.shape(11.dp))
 					.background(swatch.background)
-					.border(1.dp, swatch.border, RoundedCornerShape(11.dp)),
+					.border(1.dp, swatch.border, NemuriTheme.shape(11.dp)),
 			) {
 				if (swatch.isVisorHud) {
 					Canvas(modifier = Modifier.fillMaxSize()) {
@@ -841,12 +845,12 @@ private fun PaletteStudioPreviewCard(
 						Box(
 							modifier = Modifier
 								.size(width = 22.dp, height = 28.dp)
-								.clip(RoundedCornerShape(5.dp))
+								.clip(NemuriTheme.shape(5.dp))
 								.background(if (i == 0) swatch.accentContainer else swatch.card)
 								.border(
 									1.dp,
 									if (i == 0) swatch.accent.copy(alpha = 0.7f) else swatch.border,
-									RoundedCornerShape(5.dp),
+									NemuriTheme.shape(5.dp),
 								),
 						)
 					}
@@ -864,16 +868,16 @@ private fun PaletteStudioPreviewCard(
 						modifier = Modifier
 							.weight(1f)
 							.height(12.dp)
-							.clip(RoundedCornerShape(999.dp))
+							.clip(NemuriTheme.pillShape())
 							.background(swatch.dock)
-							.border(0.8.dp, swatch.border, RoundedCornerShape(999.dp)),
+							.border(0.8.dp, swatch.border, NemuriTheme.pillShape()),
 					) {
 						Box(
 							modifier = Modifier
 								.padding(2.dp)
 								.width(22.dp)
 								.height(8.dp)
-								.clip(RoundedCornerShape(999.dp))
+								.clip(NemuriTheme.pillShape())
 								.background(swatch.accent),
 						)
 					}
@@ -924,7 +928,7 @@ private fun PaletteStudioPreviewCard(
 					if (scheme == ColorScheme.YORHA_VISOR_V2) {
 						Surface(
 							color = NemuriTheme.colors.tealContainer,
-							shape = RoundedCornerShape(4.dp),
+							shape = NemuriTheme.shape(4.dp),
 						) {
 							Text(
 								text = "HUD",
@@ -987,7 +991,7 @@ private fun Step2StorageAndPermissions(
 		// SAF Downloads Folder Card
 		Surface(
 			color = NemuriTheme.colors.card,
-			shape = RoundedCornerShape(20.dp),
+			shape = NemuriTheme.shape(20.dp),
 			border = BorderStroke(
 				1.dp,
 				if (isCustomStorageSelected) NemuriTheme.colors.healthy.copy(alpha = 0.55f) else NemuriTheme.colors.border,
@@ -1039,7 +1043,7 @@ private fun Step2StorageAndPermissions(
 
 				Button(
 					onClick = onPickStorageFolder,
-					shape = RoundedCornerShape(14.dp),
+					shape = NemuriTheme.shape(14.dp),
 					colors = ButtonDefaults.buttonColors(
 						containerColor = MaterialTheme.colorScheme.primaryContainer,
 						contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1110,7 +1114,7 @@ private fun PermissionCardItem(
 	Surface(
 		onClick = { if (!granted) onClick() },
 		color = if (granted) NemuriTheme.colors.healthy.copy(alpha = 0.08f) else NemuriTheme.colors.card,
-		shape = RoundedCornerShape(18.dp),
+		shape = NemuriTheme.shape(18.dp),
 		border = BorderStroke(
 			1.dp,
 			if (granted) NemuriTheme.colors.healthy.copy(alpha = 0.55f) else NemuriTheme.colors.border,
@@ -1124,7 +1128,7 @@ private fun PermissionCardItem(
 		) {
 			Surface(
 				color = if (granted) NemuriTheme.colors.healthy.copy(alpha = 0.18f) else NemuriTheme.colors.surfaceElevated,
-				shape = RoundedCornerShape(12.dp),
+				shape = NemuriTheme.shape(12.dp),
 				modifier = Modifier.size(40.dp),
 			) {
 				Box(contentAlignment = Alignment.Center) {
@@ -1156,7 +1160,7 @@ private fun PermissionCardItem(
 			if (granted) {
 				Surface(
 					color = NemuriTheme.colors.healthy.copy(alpha = 0.18f),
-					shape = RoundedCornerShape(999.dp),
+					shape = NemuriTheme.pillShape(),
 				) {
 					Row(
 						modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -1179,7 +1183,7 @@ private fun PermissionCardItem(
 			} else {
 				Surface(
 					color = MaterialTheme.colorScheme.primaryContainer,
-					shape = RoundedCornerShape(999.dp),
+					shape = NemuriTheme.pillShape(),
 				) {
 					Text(
 						text = "Grant",
@@ -1231,7 +1235,7 @@ private fun Step3SyncAndBackup(
 		if (backupState.isWorking) {
 			Surface(
 				color = NemuriTheme.colors.tealContainer,
-				shape = RoundedCornerShape(16.dp),
+				shape = NemuriTheme.shape(16.dp),
 				border = BorderStroke(1.dp, NemuriTheme.colors.cyan),
 				modifier = Modifier.fillMaxWidth(),
 			) {
@@ -1267,7 +1271,7 @@ private fun Step3SyncAndBackup(
 			val accent = if (backupState.isErrorSummary) NemuriTheme.colors.danger else NemuriTheme.colors.healthy
 			Surface(
 				color = accent.copy(alpha = 0.12f),
-				shape = RoundedCornerShape(16.dp),
+				shape = NemuriTheme.shape(16.dp),
 				border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
 				modifier = Modifier.fillMaxWidth(),
 			) {
@@ -1308,7 +1312,7 @@ private fun Step3SyncAndBackup(
 				?: "Connected to Google Drive"
 			Surface(
 				color = if (signedIn) NemuriTheme.colors.healthy.copy(alpha = 0.08f) else NemuriTheme.colors.card,
-				shape = RoundedCornerShape(20.dp),
+				shape = NemuriTheme.shape(20.dp),
 				border = BorderStroke(
 					1.dp,
 					if (signedIn) NemuriTheme.colors.healthy.copy(alpha = 0.55f) else NemuriTheme.colors.border,
@@ -1327,7 +1331,7 @@ private fun Step3SyncAndBackup(
 					) {
 						Surface(
 							color = if (signedIn) NemuriTheme.colors.healthy.copy(alpha = 0.18f) else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier.size(40.dp),
 						) {
 							Box(contentAlignment = Alignment.Center) {
@@ -1364,7 +1368,7 @@ private fun Step3SyncAndBackup(
 					Button(
 						onClick = if (signedIn) onSyncNow else onGoogleSignIn,
 						enabled = !state.isSyncBusy && !state.isSyncing,
-						shape = RoundedCornerShape(14.dp),
+						shape = NemuriTheme.shape(14.dp),
 						colors = ButtonDefaults.buttonColors(
 							containerColor = MaterialTheme.colorScheme.primaryContainer,
 							contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1403,7 +1407,7 @@ private fun RestoreActionCard(
 ) {
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(20.dp),
+		shape = NemuriTheme.shape(20.dp),
 		border = BorderStroke(1.dp, NemuriTheme.colors.border),
 		modifier = Modifier
 			.fillMaxWidth()
@@ -1419,7 +1423,7 @@ private fun RestoreActionCard(
 			) {
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(12.dp),
+					shape = NemuriTheme.shape(12.dp),
 					modifier = Modifier.size(40.dp),
 				) {
 					Box(contentAlignment = Alignment.Center) {
@@ -1448,7 +1452,7 @@ private fun RestoreActionCard(
 			Button(
 				onClick = onClick,
 				enabled = enabled,
-				shape = RoundedCornerShape(14.dp),
+				shape = NemuriTheme.shape(14.dp),
 				colors = ButtonDefaults.buttonColors(
 					containerColor = MaterialTheme.colorScheme.primaryContainer,
 					contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1516,7 +1520,7 @@ private fun Step4ReadyToRead(
 		// Live Setup Summary Card
 		Surface(
 			color = NemuriTheme.colors.card,
-			shape = RoundedCornerShape(20.dp),
+			shape = NemuriTheme.shape(20.dp),
 			border = BorderStroke(1.dp, NemuriTheme.colors.border),
 			modifier = Modifier
 				.fillMaxWidth()
@@ -1569,7 +1573,7 @@ private fun Step4ReadyToRead(
 		) {
 			Button(
 				onClick = onBrowseExtensions,
-				shape = RoundedCornerShape(16.dp),
+				shape = NemuriTheme.shape(16.dp),
 				colors = ButtonDefaults.buttonColors(
 					containerColor = NemuriTheme.colors.cyan,
 					contentColor = NemuriTheme.colors.onCyan,
@@ -1593,7 +1597,7 @@ private fun Step4ReadyToRead(
 
 			OutlinedButton(
 				onClick = onOpenLibrary,
-				shape = RoundedCornerShape(16.dp),
+				shape = NemuriTheme.shape(16.dp),
 				border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.6f)),
 				modifier = Modifier
 					.fillMaxWidth()
@@ -1649,7 +1653,7 @@ private fun SummaryStatusRow(
 private fun StepHeroIcon(icon: ImageVector) {
 	Surface(
 		color = MaterialTheme.colorScheme.primaryContainer,
-		shape = RoundedCornerShape(24.dp),
+		shape = NemuriTheme.shape(24.dp),
 		border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.4f)),
 		modifier = Modifier
 			.size(72.dp)

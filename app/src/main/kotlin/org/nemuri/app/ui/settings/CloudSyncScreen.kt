@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CloudDone
@@ -104,7 +103,7 @@ fun CloudSyncScreen(
 								containerColor = NemuriTheme.colors.cyan,
 								contentColor = NemuriTheme.colors.onCyan,
 							),
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shape(12.dp),
 						) {
 							Text("Open Local Backup & Restore")
 						}
@@ -146,7 +145,7 @@ fun CloudSyncScreen(
 								containerColor = NemuriTheme.colors.cyan,
 								contentColor = NemuriTheme.colors.onCyan,
 							),
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier.fillMaxWidth(),
 						) {
 							if (activeSync) {
@@ -254,7 +253,7 @@ fun CloudSyncScreen(
 					if (!snap.lastSyncError.isNullOrBlank()) {
 						Surface(
 							color = NemuriTheme.colors.danger.copy(alpha = 0.14f),
-							shape = RoundedCornerShape(10.dp),
+							shape = NemuriTheme.shape(10.dp),
 							border = BorderStroke(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.4f)),
 							modifier = Modifier.fillMaxWidth(),
 						) {
@@ -273,7 +272,7 @@ fun CloudSyncScreen(
 							containerColor = NemuriTheme.colors.cyan,
 							contentColor = NemuriTheme.colors.onCyan,
 						),
-						shape = RoundedCornerShape(12.dp),
+						shape = NemuriTheme.shape(12.dp),
 						modifier = Modifier.fillMaxWidth(),
 					) {
 						if (activeSync) {

@@ -1,4 +1,4 @@
-﻿package org.nemuri.app.ui.library
+package org.nemuri.app.ui.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -41,23 +41,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.AlertDialog
@@ -109,6 +113,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.prefs.CoverAspectRatio
 import org.koitharu.kotatsu.core.prefs.GridGutterDensity
 import org.koitharu.kotatsu.core.prefs.ListMode
@@ -161,6 +166,7 @@ fun LibraryScreen(
 
 	var showDisplaySheet by remember { mutableStateOf(false) }
 	var showCategoryPickerSheet by remember { mutableStateOf(false) }
+	var showManageCategoriesSheet by remember { mutableStateOf(false) }
 	var showCreateCategoryDialog by rememberSaveable { mutableStateOf(false) }
 	var newCategoryName by rememberSaveable { mutableStateOf("") }
 	var showConfirmMarkUnreadDialog by rememberSaveable { mutableStateOf(false) }
@@ -274,7 +280,7 @@ fun LibraryScreen(
 					NemuriTopSearchHeader(
 					query = uiState.query,
 					onQueryChange = viewModel::setQuery,
-					placeholder = "Search titles, tags, or ask by Resonanceâ€¦",
+					placeholder = "Search titles, tags, or ask by Resonance…",
 					onSearchSubmit = {
 						if (trimmedLibraryQuery.isNotEmpty()) {
 							org.nemuri.app.core.os.NemuriHaptics.click(localContext)
@@ -334,12 +340,15 @@ fun LibraryScreen(
 							color = NemuriTheme.colors.tealContainer,
 							shape = badgeShape,
 							border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
-							modifier = Modifier.size(30.dp),
+							modifier = Modifier
+								.size(30.dp)
+								.clip(badgeShape)
+								.clickable { showManageCategoriesSheet = true },
 						) {
 							Box(contentAlignment = Alignment.Center) {
 								Icon(
 									imageVector = Icons.Rounded.Folder,
-									contentDescription = "Categories",
+									contentDescription = "Manage Categories",
 									tint = NemuriTheme.colors.cyan,
 									modifier = Modifier.size(16.dp),
 								)
@@ -410,6 +419,35 @@ fun LibraryScreen(
 										fontWeight = FontWeight.SemiBold,
 										color = NemuriTheme.colors.cyan,
 									)
+								}
+							}
+							if (uiState.categories.isNotEmpty()) {
+								Surface(
+									color = NemuriTheme.colors.card,
+									shape = pillShape,
+									modifier = Modifier
+										.border(1.dp, NemuriTheme.colors.border, pillShape)
+										.clip(pillShape)
+										.clickable { showManageCategoriesSheet = true },
+								) {
+									Row(
+										modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+										verticalAlignment = Alignment.CenterVertically,
+										horizontalArrangement = Arrangement.spacedBy(4.dp),
+									) {
+										Icon(
+											imageVector = Icons.Default.Tune,
+											contentDescription = "Manage categories",
+											tint = NemuriTheme.colors.textSecondary,
+											modifier = Modifier.size(13.dp),
+										)
+										Text(
+											text = "Manage",
+											style = MaterialTheme.typography.labelSmall,
+											fontWeight = FontWeight.SemiBold,
+											color = NemuriTheme.colors.textSecondary,
+										)
+									}
 								}
 							}
 						}
@@ -746,7 +784,7 @@ fun LibraryScreen(
 						onClick = viewModel::markSelectedUpdatesRead,
 					)
 					ContextualBarAction(
-						icon = Icons.Default.Undo,
+						icon = Icons.AutoMirrored.Filled.Undo,
 						label = "Unread",
 						onClick = { showConfirmMarkUnreadDialog = true },
 					)
@@ -821,7 +859,7 @@ fun LibraryScreen(
 							horizontalArrangement = Arrangement.spacedBy(5.dp),
 						) {
 							Icon(
-								imageVector = if (isVisualDiagram) Icons.Default.GridView else Icons.Default.ViewList,
+								imageVector = if (isVisualDiagram) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
 								contentDescription = "Menu style",
 								tint = NemuriTheme.colors.cyan,
 								modifier = Modifier.size(14.dp),
@@ -1411,6 +1449,302 @@ fun LibraryScreen(
 				}
 			},
 		) {}
+	}
+
+	if (showManageCategoriesSheet) {
+		ManageCategoriesModalSheet(
+			categories = uiState.categories,
+			categoryCounts = uiState.categoryCounts,
+			onCreateNew = {
+				showManageCategoriesSheet = false
+				newCategoryName = ""
+				showCreateCategoryDialog = true
+			},
+			onRename = viewModel::renameCategory,
+			onMoveUp = { cat -> viewModel.moveCategory(cat.id, -1) },
+			onMoveDown = { cat -> viewModel.moveCategory(cat.id, 1) },
+			onToggleVisible = { cat, visible -> viewModel.setCategoryVisibleInLibrary(cat.id, visible) },
+			onToggleTracking = { cat, enabled -> viewModel.setCategoryTracking(cat.id, enabled) },
+			onToggleAutoDownload = viewModel::setCategoryAutoDownload,
+			onDelete = { cat -> viewModel.deleteCategory(cat.id) },
+			onDismiss = { showManageCategoriesSheet = false },
+		)
+	}
+}
+
+@Composable
+private fun ManageCategoriesModalSheet(
+	categories: List<FavouriteCategory>,
+	categoryCounts: Map<Long, Int>,
+	onCreateNew: () -> Unit,
+	onRename: (FavouriteCategory, String) -> Unit,
+	onMoveUp: (FavouriteCategory) -> Unit,
+	onMoveDown: (FavouriteCategory) -> Unit,
+	onToggleVisible: (FavouriteCategory, Boolean) -> Unit,
+	onToggleTracking: (FavouriteCategory, Boolean) -> Unit,
+	onToggleAutoDownload: (FavouriteCategory, Boolean) -> Unit,
+	onDelete: (FavouriteCategory) -> Unit,
+	onDismiss: () -> Unit,
+) {
+	var renamingCategory by remember { mutableStateOf<FavouriteCategory?>(null) }
+	var renameText by rememberSaveable { mutableStateOf("") }
+	var deletingCategory by remember { mutableStateOf<FavouriteCategory?>(null) }
+
+	NemuriModalSheet(
+		title = "Manage Categories",
+		subtitle = "${categories.size} categories configured",
+		onDismiss = onDismiss,
+	) {
+		Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+			Button(
+				onClick = onCreateNew,
+				colors = ButtonDefaults.buttonColors(
+					containerColor = NemuriTheme.colors.cyan,
+					contentColor = NemuriTheme.colors.onCyan,
+				),
+				shape = NemuriTheme.shape(12.dp),
+				modifier = Modifier.fillMaxWidth(),
+			) {
+				Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+				Spacer(modifier = Modifier.width(6.dp))
+				Text("Create New Category", fontWeight = FontWeight.Bold)
+			}
+
+			if (categories.isEmpty()) {
+				Text(
+					text = "No custom categories yet. Create one above to organize your library.",
+					style = MaterialTheme.typography.bodyMedium,
+					color = NemuriTheme.colors.textSecondary,
+					modifier = Modifier.padding(vertical = 12.dp),
+				)
+			} else {
+				Column(
+					modifier = Modifier
+						.fillMaxWidth()
+						.heightIn(max = 380.dp)
+						.verticalScroll(rememberScrollState()),
+					verticalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					categories.forEachIndexed { index, cat ->
+						val cardShape = NemuriTheme.shape(14.dp)
+						Surface(
+							color = NemuriTheme.colors.surfaceElevated,
+							shape = cardShape,
+							border = BorderStroke(1.dp, NemuriTheme.colors.border),
+							modifier = Modifier.fillMaxWidth(),
+						) {
+							Column(
+								modifier = Modifier.padding(10.dp),
+								verticalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								Row(
+									modifier = Modifier.fillMaxWidth(),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(6.dp),
+								) {
+									Column(modifier = Modifier.weight(1f)) {
+										Text(
+											text = cat.title,
+											style = MaterialTheme.typography.titleSmall,
+											fontWeight = FontWeight.SemiBold,
+											color = NemuriTheme.colors.textPrimary,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis,
+										)
+										Text(
+											text = "${categoryCounts[cat.id] ?: 0} titles",
+											style = MaterialTheme.typography.labelSmall,
+											color = NemuriTheme.colors.textSecondary,
+										)
+									}
+									IconButton(
+										onClick = { onMoveUp(cat) },
+										enabled = index > 0,
+										modifier = Modifier.size(32.dp),
+									) {
+										Icon(
+											imageVector = Icons.Default.ArrowUpward,
+											contentDescription = "Move up",
+											tint = if (index > 0) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textSecondary.copy(alpha = 0.35f),
+											modifier = Modifier.size(16.dp),
+										)
+									}
+									IconButton(
+										onClick = { onMoveDown(cat) },
+										enabled = index < categories.lastIndex,
+										modifier = Modifier.size(32.dp),
+									) {
+										Icon(
+											imageVector = Icons.Default.ArrowDownward,
+											contentDescription = "Move down",
+											tint = if (index < categories.lastIndex) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textSecondary.copy(alpha = 0.35f),
+											modifier = Modifier.size(16.dp),
+										)
+									}
+									IconButton(
+										onClick = {
+											renameText = cat.title
+											renamingCategory = cat
+										},
+										modifier = Modifier.size(32.dp),
+									) {
+										Icon(
+											imageVector = Icons.Default.Edit,
+											contentDescription = "Rename",
+											tint = NemuriTheme.colors.cyan,
+											modifier = Modifier.size(16.dp),
+										)
+									}
+									IconButton(
+										onClick = { deletingCategory = cat },
+										modifier = Modifier.size(32.dp),
+									) {
+										Icon(
+											imageVector = Icons.Default.DeleteOutline,
+											contentDescription = "Delete",
+											tint = NemuriTheme.colors.danger,
+											modifier = Modifier.size(16.dp),
+										)
+									}
+								}
+								Row(
+									modifier = Modifier
+										.fillMaxWidth()
+										.horizontalScroll(rememberScrollState()),
+									horizontalArrangement = Arrangement.spacedBy(6.dp),
+								) {
+									CategoryOptionToggleChip(
+										label = "Visible",
+										selected = cat.isVisibleInLibrary,
+										onClick = { onToggleVisible(cat, !cat.isVisibleInLibrary) },
+									)
+									CategoryOptionToggleChip(
+										label = "Track Updates",
+										selected = cat.isTrackingEnabled,
+										onClick = { onToggleTracking(cat, !cat.isTrackingEnabled) },
+									)
+									CategoryOptionToggleChip(
+										label = "Auto-Download",
+										selected = cat.isNewChaptersDownloadEnabled,
+										onClick = { onToggleAutoDownload(cat, !cat.isNewChaptersDownloadEnabled) },
+									)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	renamingCategory?.let { target ->
+		NemuriCenteredDialog(
+			title = "Rename Category",
+			subtitle = "Enter a new name for \"${target.title}\"",
+			onDismiss = { renamingCategory = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { renamingCategory = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							onRename(target, renameText)
+							renamingCategory = null
+						},
+						enabled = renameText.isNotBlank() && renameText.trim() != target.title,
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.cyan,
+							contentColor = NemuriTheme.colors.onCyan,
+						),
+					) {
+						Text("Save", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {
+			OutlinedTextField(
+				value = renameText,
+				onValueChange = { renameText = it },
+				label = { Text("Category name") },
+				singleLine = true,
+				modifier = Modifier.fillMaxWidth(),
+			)
+		}
+	}
+
+	deletingCategory?.let { target ->
+		NemuriCenteredDialog(
+			title = "Delete \"${target.title}\"?",
+			subtitle = "This removes the category label. Manga inside will stay in your library.",
+			onDismiss = { deletingCategory = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { deletingCategory = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							onDelete(target)
+							deletingCategory = null
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Delete", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {}
+	}
+}
+
+@Composable
+private fun CategoryOptionToggleChip(
+	label: String,
+	selected: Boolean,
+	onClick: () -> Unit,
+) {
+	val pillShape = NemuriTheme.pillShape()
+	Surface(
+		color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
+		shape = pillShape,
+		border = BorderStroke(
+			1.dp,
+			if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+		),
+		modifier = Modifier
+			.clip(pillShape)
+			.clickable(onClick = onClick),
+	) {
+		Row(
+			modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+			verticalAlignment = Alignment.CenterVertically,
+			horizontalArrangement = Arrangement.spacedBy(4.dp),
+		) {
+			if (selected) {
+				Icon(
+					imageVector = Icons.Default.Check,
+					contentDescription = null,
+					tint = NemuriTheme.colors.cyan,
+					modifier = Modifier.size(12.dp),
+				)
+			}
+			Text(
+				text = label,
+				style = MaterialTheme.typography.labelSmall,
+				fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+				color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 }
 

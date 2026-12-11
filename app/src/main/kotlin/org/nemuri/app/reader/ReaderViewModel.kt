@@ -1354,6 +1354,15 @@ class ReaderViewModel @Inject constructor(
 			for (offset in 1..lookaheadCount) {
 				val targetIdx = globalIndex + offset
 				val nextPage = pages.getOrNull(targetIdx) ?: continue
+				val overlapPage = if (offset < lookaheadCount) pages.getOrNull(globalIndex + offset + 1) else null
+				if (overlapPage != null) {
+					launch {
+						runCatchingCancellable {
+							val (overlapUri, _) = resolveLogicalPageUri(overlapPage, force = false)
+							pageUpscaleEngine.preDecodePageAsync(overlapUri, isWebtoon = isWebtoon)
+						}
+					}
+				}
 				runCatchingCancellable {
 					val (resolvedUri, resolvedBounds) = resolveLogicalPageUri(nextPage, force = false)
 					pageUpscaleEngine.upscalePageIfEnabled(

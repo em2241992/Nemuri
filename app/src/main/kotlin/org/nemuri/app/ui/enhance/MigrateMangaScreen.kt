@@ -20,9 +20,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
@@ -471,7 +471,7 @@ fun MigrateMangaScreen(
 										contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
 									) {
 										Icon(
-											imageVector = Icons.Default.OpenInNew,
+											imageVector = Icons.AutoMirrored.Filled.OpenInNew,
 											contentDescription = null,
 											tint = NemuriTheme.colors.textMuted,
 											modifier = Modifier.size(13.dp),

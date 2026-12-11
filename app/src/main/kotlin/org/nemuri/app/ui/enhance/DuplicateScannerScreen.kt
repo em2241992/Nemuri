@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
@@ -131,7 +130,7 @@ fun DuplicateScannerScreen(
 			// Primary Winner Strategy + Check & Swap on Add + Reset Ignored Pairs
 			Surface(
 				color = NemuriTheme.colors.card,
-				shape = RoundedCornerShape(14.dp),
+				shape = NemuriTheme.shape(14.dp),
 				border = BorderStroke(1.dp, NemuriTheme.colors.border),
 				modifier = Modifier
 					.fillMaxWidth()
@@ -176,13 +175,13 @@ fun DuplicateScannerScreen(
 							val selected = uiState.winnerStrategy == strategy
 							Surface(
 								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(999.dp),
+								shape = NemuriTheme.pillShape(),
 								border = BorderStroke(
 									1.dp,
 									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 								),
 								modifier = Modifier
-									.clip(RoundedCornerShape(999.dp))
+									.clip(NemuriTheme.pillShape())
 									.clickable { viewModel.setWinnerStrategy(strategy) },
 							) {
 								Row(
@@ -265,7 +264,7 @@ fun DuplicateScannerScreen(
 						item {
 							Surface(
 								color = NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(12.dp),
+								shape = NemuriTheme.shape(12.dp),
 								border = BorderStroke(1.dp, NemuriTheme.colors.border),
 								modifier = Modifier.fillMaxWidth(),
 							) {
@@ -303,7 +302,7 @@ fun DuplicateScannerScreen(
 												containerColor = NemuriTheme.colors.cyan,
 												contentColor = NemuriTheme.colors.onCyan,
 											),
-											shape = RoundedCornerShape(10.dp),
+											shape = NemuriTheme.shape(10.dp),
 										) {
 											Text("Merge Selected ($selectedCount)")
 										}
@@ -323,7 +322,7 @@ fun DuplicateScannerScreen(
 						item {
 							Surface(
 								color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-								shape = RoundedCornerShape(12.dp),
+								shape = NemuriTheme.shape(12.dp),
 								border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
 								modifier = Modifier.fillMaxWidth(),
 							) {
@@ -342,7 +341,7 @@ fun DuplicateScannerScreen(
 							val unverifiedCount = shownPairs.count { it.key !in uiState.aiVerdicts }
 							Surface(
 								color = NemuriTheme.colors.amber.copy(alpha = 0.12f),
-								shape = RoundedCornerShape(12.dp),
+								shape = NemuriTheme.shape(12.dp),
 								border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.4f)),
 								modifier = Modifier.fillMaxWidth(),
 							) {
@@ -382,7 +381,7 @@ fun DuplicateScannerScreen(
 														containerColor = MaterialTheme.colorScheme.primaryContainer,
 														contentColor = MaterialTheme.colorScheme.primary,
 													),
-													shape = RoundedCornerShape(10.dp),
+													shape = NemuriTheme.shape(10.dp),
 												) {
 													Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
 													Spacer(Modifier.width(6.dp))
@@ -547,10 +546,10 @@ private fun BucketChip(
 ) {
 	Surface(
 		color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-		shape = RoundedCornerShape(12.dp),
+		shape = NemuriTheme.shape(12.dp),
 		border = BorderStroke(1.dp, if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
 		modifier = modifier
-			.clip(RoundedCornerShape(12.dp))
+			.clip(NemuriTheme.shape(12.dp))
 			.clickable(onClick = onClick),
 	) {
 		Text(
@@ -594,7 +593,7 @@ private fun DuplicatePairCard(
 
 	Surface(
 		color = NemuriTheme.colors.card,
-		shape = RoundedCornerShape(16.dp),
+		shape = NemuriTheme.shape(16.dp),
 		border = BorderStroke(
 			1.dp,
 			if (isBatchSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
@@ -628,7 +627,7 @@ private fun DuplicatePairCard(
 					}
 					Surface(
 						color = reasonBg,
-						shape = RoundedCornerShape(999.dp),
+						shape = NemuriTheme.pillShape(),
 					) {
 						Text(
 							text = pair.reason,
@@ -666,7 +665,7 @@ private fun DuplicatePairCard(
 				}
 				Surface(
 					color = badgeTint.copy(alpha = 0.12f),
-					shape = RoundedCornerShape(10.dp),
+					shape = NemuriTheme.shape(10.dp),
 					border = BorderStroke(1.dp, badgeTint.copy(alpha = 0.45f)),
 					modifier = Modifier.fillMaxWidth(),
 				) {
@@ -714,7 +713,7 @@ private fun DuplicatePairCard(
 						containerColor = NemuriTheme.colors.tealContainer,
 						contentColor = NemuriTheme.colors.cyan,
 					),
-					shape = RoundedCornerShape(10.dp),
+					shape = NemuriTheme.shape(10.dp),
 					modifier = Modifier.weight(1f),
 				) {
 					Text("Keep ★ Winner", maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -723,7 +722,7 @@ private fun DuplicatePairCard(
 					onClick = onKeepSecond,
 					enabled = enabled,
 					border = BorderStroke(1.dp, NemuriTheme.colors.border),
-					shape = RoundedCornerShape(10.dp),
+					shape = NemuriTheme.shape(10.dp),
 					modifier = Modifier.weight(1f),
 				) {
 					Text("Keep Entry B", color = NemuriTheme.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -745,7 +744,7 @@ private fun DuplicateSideRow(
 	Row(
 		modifier = Modifier
 			.fillMaxWidth()
-			.clip(RoundedCornerShape(10.dp))
+			.clip(NemuriTheme.shape(10.dp))
 			.clickable(onClick = onClick)
 			.padding(vertical = 4.dp),
 		horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -756,7 +755,7 @@ private fun DuplicateSideRow(
 			coverUrl = entry.manga.coverUrl,
 			modifier = Modifier
 				.size(width = 44.dp, height = 62.dp)
-				.clip(RoundedCornerShape(8.dp)),
+				.clip(NemuriTheme.shape(8.dp)),
 		)
 		Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
 			FlowRow(
@@ -766,7 +765,7 @@ private fun DuplicateSideRow(
 			) {
 				Surface(
 					color = if (isWinner) NemuriTheme.colors.healthy.copy(alpha = 0.16f) else NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(6.dp),
+					shape = NemuriTheme.shape(6.dp),
 				) {
 					Text(
 						text = tag,
@@ -779,7 +778,7 @@ private fun DuplicateSideRow(
 				entry.editionFlags.forEach { flag ->
 					Surface(
 						color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-						shape = RoundedCornerShape(6.dp),
+						shape = NemuriTheme.shape(6.dp),
 						border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
 					) {
 						Text(
@@ -793,7 +792,7 @@ private fun DuplicateSideRow(
 				if (showStandardEditionBadge) {
 					Surface(
 						color = NemuriTheme.colors.surfaceElevated,
-						shape = RoundedCornerShape(6.dp),
+						shape = NemuriTheme.shape(6.dp),
 						border = BorderStroke(1.dp, NemuriTheme.colors.border),
 					) {
 						Text(
@@ -807,7 +806,7 @@ private fun DuplicateSideRow(
 				if (!entry.isSourceHealthy) {
 					Surface(
 						color = NemuriTheme.colors.amber.copy(alpha = 0.16f),
-						shape = RoundedCornerShape(6.dp),
+						shape = NemuriTheme.shape(6.dp),
 					) {
 						Text(
 							text = "Broken Source",

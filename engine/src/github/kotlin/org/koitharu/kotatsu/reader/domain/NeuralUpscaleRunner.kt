@@ -3,7 +3,6 @@ package org.koitharu.kotatsu.reader.domain
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import ai.onnxruntime.TensorInfo
 import ai.onnxruntime.providers.NNAPIFlags
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2
@@ -150,6 +149,10 @@ class NeuralUpscaleRunner @Inject constructor(
 	private var poolOutFloatArray: FloatArray? = null
 	private var poolOutByteArray: ByteArray? = null
 
+	// Thread-safe per-page pixel array pools (allocated outside sessionMutex for decode/extract overlap)
+	private val srcPixelPool = NpuPixelBufferPool(maxEntries = 2, maxElements = 5_000_000)
+	private val dstPixelPool = NpuPixelBufferPool(maxEntries = 2, maxElements = 20_000_000)
+
 	private val deviceHasHighRam: Boolean by lazy {
 		runCatching {
 			val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching false
@@ -190,67 +193,72 @@ class NeuralUpscaleRunner @Inject constructor(
 		val srcH = argb.height
 		val dstW = srcW * TARGET_SCALE
 		val dstH = srcH * TARGET_SCALE
-		val outPixels = IntArray(dstW * dstH)
+		val srcPixels = srcPixelPool.acquire(srcW * srcH)
+		val outPixels = dstPixelPool.acquire(dstW * dstH)
 
-		val srcPixels = IntArray(srcW * srcH)
-		argb.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
-		if (argb !== source) {
-			argb.recycle()
-		}
-
-		val isTflite = modelFile.name.endsWith(".tflite", ignoreCase = true)
-		val isVisible = priority == UpscalePriority.VISIBLE_NOW
-		val expectedEpoch = upscaleEpoch.get()
-		if (isVisible) {
-			activeVisibleWaiters.incrementAndGet()
-		}
 		try {
-			sessionMutex.withLock {
-				coroutineContext.ensureActive()
-				if (upscaleEpoch.get() != expectedEpoch) {
-					throw CancellationException("NPU upscaling cancelled")
-				}
-				idleCloseJob?.cancel()
-				try {
-					if (isTflite) {
-						runTflitePaged2x(
-							srcPixels = srcPixels,
-							srcW = srcW,
-							srcH = srcH,
-							dstW = dstW,
-							dstH = dstH,
-							outPixels = outPixels,
-							modelFile = modelFile,
-							accelerator = accelerator,
-							priority = priority,
-							expectedEpoch = expectedEpoch,
-						)
-					} else {
-						runOnnxPaged2x(
-							srcPixels = srcPixels,
-							srcW = srcW,
-							srcH = srcH,
-							dstW = dstW,
-							dstH = dstH,
-							dstPixels = outPixels,
-							modelFile = modelFile,
-							accelerator = accelerator,
-							priority = priority,
-							expectedEpoch = expectedEpoch,
-						)
+			argb.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+			if (argb !== source) {
+				argb.recycle()
+			}
+
+			val isTflite = modelFile.name.endsWith(".tflite", ignoreCase = true)
+			val isVisible = priority == UpscalePriority.VISIBLE_NOW
+			val expectedEpoch = upscaleEpoch.get()
+			if (isVisible) {
+				activeVisibleWaiters.incrementAndGet()
+			}
+			try {
+				sessionMutex.withLock {
+					coroutineContext.ensureActive()
+					if (upscaleEpoch.get() != expectedEpoch) {
+						throw CancellationException("NPU upscaling cancelled")
 					}
-				} finally {
-					scheduleIdleCloseLocked(ramResidency)
+					idleCloseJob?.cancel()
+					try {
+						if (isTflite) {
+							runTflitePaged2x(
+								srcPixels = srcPixels,
+								srcW = srcW,
+								srcH = srcH,
+								dstW = dstW,
+								dstH = dstH,
+								outPixels = outPixels,
+								modelFile = modelFile,
+								accelerator = accelerator,
+								priority = priority,
+								expectedEpoch = expectedEpoch,
+							)
+						} else {
+							runOnnxPaged2x(
+								srcPixels = srcPixels,
+								srcW = srcW,
+								srcH = srcH,
+								dstW = dstW,
+								dstH = dstH,
+								dstPixels = outPixels,
+								modelFile = modelFile,
+								accelerator = accelerator,
+								priority = priority,
+								expectedEpoch = expectedEpoch,
+							)
+						}
+					} finally {
+						scheduleIdleCloseLocked(ramResidency)
+					}
 				}
+			} finally {
+				if (isVisible) {
+					activeVisibleWaiters.decrementAndGet()
+				}
+			}
+
+			Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).apply {
+				setPixels(outPixels, 0, dstW, 0, 0, dstW, dstH)
 			}
 		} finally {
-			if (isVisible) {
-				activeVisibleWaiters.decrementAndGet()
-			}
-		}
-
-		Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).apply {
-			setPixels(outPixels, 0, dstW, 0, 0, dstW, dstH)
+			srcPixelPool.release(srcPixels)
+			dstPixelPool.release(outPixels)
 		}
 	}
 
@@ -283,6 +291,8 @@ class NeuralUpscaleRunner @Inject constructor(
 	@Suppress("DEPRECATION")
 	fun onTrimMemory(level: Int) {
 		if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+			srcPixelPool.clear()
+			dstPixelPool.clear()
 			idleScope.launch {
 				closeSession()
 			}
@@ -419,8 +429,7 @@ class NeuralUpscaleRunner @Inject constructor(
 						session.run(Collections.singletonMap(inputName, inputTensor)).use { results ->
 							val outTensor = results.iterator().next().value as? OnnxTensor
 								?: error("Model output is not an OnnxTensor")
-							val outShape = (outTensor.info as? TensorInfo)?.shape
-								?: longArrayOf(1L, 3L, (desiredTile * TARGET_SCALE).toLong(), (desiredTile * TARGET_SCALE).toLong())
+							val outShape = outTensor.info.shape
 							val outH = outShape.getOrNull(2)?.toInt() ?: (desiredTile * TARGET_SCALE)
 							val outW = outShape.getOrNull(3)?.toInt() ?: (desiredTile * TARGET_SCALE)
 							val modelScale = detectScale(desiredTile, outH)
@@ -977,6 +986,8 @@ class NeuralUpscaleRunner @Inject constructor(
 		poolInByteArray = null
 		poolOutFloatArray = null
 		poolOutByteArray = null
+		srcPixelPool.clear()
+		dstPixelPool.clear()
 	}
 
 	private fun hasLoadedSessionLocked(): Boolean =

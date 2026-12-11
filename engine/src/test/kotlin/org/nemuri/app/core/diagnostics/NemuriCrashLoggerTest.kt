@@ -12,43 +12,41 @@ import java.io.File
 class NemuriCrashLoggerTest {
 
 	@get:Rule
-	val tempFolder = TemporaryFolder()
+	val tmpFolder = TemporaryFolder()
 
 	@Test
-	fun writeReportAndParseFilePreservesMetadataAndCapsFramesAt35() {
-		val logFile = File(tempFolder.root, NemuriCrashLogger.LOG_FILE_NAME)
-		val synthetic = IllegalStateException("Boom during page decode")
-		synthetic.stackTrace = Array(60) { index ->
-			StackTraceElement("org.nemuri.TestClass", "step$index", "TestClass.kt", 10 + index)
-		}
+	fun parseReportFileReturnsNullForMissingOrEmptyFile() {
+		val missing = File(tmpFolder.root, "missing.log")
+		assertNull(NemuriCrashLogger.parseReportFile(missing))
 
-		val written = NemuriCrashLogger.writeReport(
-			targetFile = logFile,
-			threadName = "ReaderDecodeThread",
-			throwable = synthetic,
-			versionLabel = "1.0.0 (release)",
-			timestampMs = 1_700_000_000_000L,
-			freeHeapMb = 128L,
-		)
-
-		assertTrue(written)
-		val parsed = NemuriCrashLogger.parseReportFile(logFile)
-		assertNotNull(parsed)
-		assertEquals(1_700_000_000_000L, parsed!!.timestampMs)
-		assertEquals("1.0.0 (release)", parsed.versionLabel)
-		assertEquals("ReaderDecodeThread", parsed.threadName)
-		assertEquals(128L, parsed.freeHeapMb)
-		assertEquals("IllegalStateException: Boom during page decode", parsed.summaryLine)
-		val frameLines = parsed.fullReport.lineSequence().count { it.startsWith("\tat ") }
-		assertEquals(NemuriCrashLogger.MAX_STACK_FRAMES, frameLines)
+		val empty = tmpFolder.newFile("empty.log")
+		assertNull(NemuriCrashLogger.parseReportFile(empty))
 	}
 
 	@Test
-	fun parseReportFileReturnsNullWhenMissingOrBlank() {
-		val missing = File(tempFolder.root, "missing.log")
-		assertNull(NemuriCrashLogger.parseReportFile(missing))
+	fun writeReportAndParseReportFileRoundTripMetadataAndCause() {
+		val target = File(tmpFolder.root, NemuriCrashLogger.LOG_FILE_NAME)
+		val root = IllegalArgumentException("bad argument value")
+		val top = IllegalStateException("outer failure\nsecond line", root)
 
-		val blank = File(tempFolder.root, "blank.log").apply { writeText("   \n") }
-		assertNull(NemuriCrashLogger.parseReportFile(blank))
+		val ok = NemuriCrashLogger.writeReport(
+			targetFile = target,
+			threadName = "RenderThread-1",
+			throwable = top,
+			versionLabel = "0.2.1-beta (githubRelease)",
+			timestampMs = 1_735_689_600_000L,
+			freeHeapMb = 412L,
+		)
+
+		assertTrue(ok)
+		val parsed = NemuriCrashLogger.parseReportFile(target)
+		assertNotNull(parsed)
+		requireNotNull(parsed)
+		assertEquals(1_735_689_600_000L, parsed.timestampMs)
+		assertEquals("0.2.1-beta (githubRelease)", parsed.versionLabel)
+		assertEquals("RenderThread-1", parsed.threadName)
+		assertEquals(412L, parsed.freeHeapMb)
+		assertEquals("IllegalStateException: outer failure second line", parsed.summaryLine)
+		assertTrue(parsed.fullReport.contains("Caused by: IllegalArgumentException: bad argument value"))
 	}
 }

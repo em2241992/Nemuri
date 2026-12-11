@@ -13,10 +13,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Restore
@@ -97,7 +97,7 @@ fun BackupSettingsScreen(
 			item {
 				Surface(
 					color = NemuriTheme.colors.tealContainer,
-					shape = RoundedCornerShape(14.dp),
+					shape = NemuriTheme.shape(14.dp),
 					border = BorderStroke(1.dp, NemuriTheme.colors.cyan),
 					modifier = Modifier.fillMaxWidth(),
 				) {
@@ -135,7 +135,7 @@ fun BackupSettingsScreen(
 				val accent = if (state.isErrorSummary) NemuriTheme.colors.danger else NemuriTheme.colors.healthy
 				Surface(
 					color = accent.copy(alpha = 0.12f),
-					shape = RoundedCornerShape(14.dp),
+					shape = NemuriTheme.shape(14.dp),
 					border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
 					modifier = Modifier.fillMaxWidth(),
 				) {
@@ -207,6 +207,14 @@ fun BackupSettingsScreen(
 					title = "Backup Folder",
 					subtitle = state.periodicalDirText ?: "Not selected — tap to choose folder",
 					onClick = { openBackupTreeLauncher.launch(null) },
+				)
+				SettingsRowDivider()
+				SettingsActionRow(
+					icon = Icons.Default.Backup,
+					title = "Run Auto-Backup Now",
+					subtitle = "Write a snapshot immediately to the selected backup folder",
+					enabled = state.periodicalDirText != null && !state.isWorking,
+					onClick = viewModel::runPeriodicalBackupNow,
 				)
 				SettingsRowDivider()
 				SettingsChoiceRow(
@@ -377,7 +385,7 @@ internal fun MihonImportOptionsDialog(
 				if (preview.report.missingSources.isNotEmpty()) {
 					Surface(
 						color = NemuriTheme.colors.amber.copy(alpha = 0.14f),
-						shape = RoundedCornerShape(10.dp),
+						shape = NemuriTheme.shape(10.dp),
 						border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.4f)),
 					) {
 						Text(

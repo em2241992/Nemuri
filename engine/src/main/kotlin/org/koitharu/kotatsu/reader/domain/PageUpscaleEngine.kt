@@ -79,6 +79,39 @@ class PageUpscaleEngine @Inject constructor(
 	private val idleTimerLock = Any()
 	@Volatile
 	private var idleEvictionJob: Job? = null
+	private val preDecodeLock = Any()
+	private var preDecodedSlot: PreDecodedSlot? = null
+	@Volatile
+	private var preDecodeJob: Job? = null
+
+	private data class PreDecodedSlot(
+		val key: String,
+		val bitmap: Bitmap,
+	)
+
+	private fun clearPreDecodedSlot() {
+		preDecodeJob?.cancel()
+		preDecodeJob = null
+		val old = synchronized(preDecodeLock) {
+			preDecodedSlot.also { preDecodedSlot = null }
+		}
+		if (old != null && !old.bitmap.isRecycled) {
+			old.bitmap.recycle()
+		}
+	}
+
+	private fun consumePreDecodedBitmap(key: String): Bitmap? {
+		val slot = synchronized(preDecodeLock) {
+			val current = preDecodedSlot
+			if (current != null && current.key == key) {
+				preDecodedSlot = null
+				current
+			} else {
+				null
+			}
+		}
+		return slot?.bitmap?.takeUnless { it.isRecycled }
+	}
 
 	private fun cancelIdleEviction() {
 		synchronized(idleTimerLock) {
@@ -94,6 +127,7 @@ class PageUpscaleEngine @Inject constructor(
 			idleEvictionJob = engineScope.launch {
 				delay(IDLE_SESSION_TIMEOUT_MS)
 				if (inFlight.isEmpty()) {
+					clearPreDecodedSlot()
 					runCatching { runner.closeSession() }
 				}
 			}
@@ -136,6 +170,7 @@ class PageUpscaleEngine @Inject constructor(
 		runner.cancelAllUpscales()
 		warmJob?.cancel()
 		warmJob = null
+		clearPreDecodedSlot()
 		activeAuxiliaryJobs.forEach { it.cancel() }
 		activeAuxiliaryJobs.clear()
 		inFlight.values.forEach { task ->
@@ -143,6 +178,54 @@ class PageUpscaleEngine @Inject constructor(
 			task.deferred.complete(null)
 		}
 		inFlight.clear()
+	}
+
+	/**
+	 * Pre-decodes a single upcoming page bitmap on `Dispatchers.IO` into a bounded 1-slot buffer
+	 * so disk/archive decoding overlaps with active NPU inference on the preceding page.
+	 */
+	fun preDecodePageAsync(sourceUri: Uri, isWebtoon: Boolean = false) {
+		if (!runner.isSupported || !settings.isNeuralUpscaleEnabled) return
+		if (sourceUri.isPdfUri() || isBatterySaverOrLowRam()) return
+		val resolvedModel = modelManager.resolveActiveReadyModel(isWebtoon = isWebtoon) ?: return
+		val hiResPolicy = NpuHiResPolicy.fromKey(settings.npuHiResPolicyKey)
+		val (modelEntry, modelFile) = resolvedModel
+		val key = cacheKey("${sourceUri}|${modelEntry.id}|${modelFile.length()}|${hiResPolicy.key}")
+		val jpgFile = File(cacheDir, "$key.jpg")
+		val webpFile = File(cacheDir, "$key.webp")
+		if ((jpgFile.isFile && jpgFile.length() > MIN_VALID_CACHE_BYTES) ||
+			(webpFile.isFile && webpFile.length() > MIN_VALID_CACHE_BYTES) ||
+			inFlight.containsKey(key)
+		) {
+			return
+		}
+		val alreadySlotted = synchronized(preDecodeLock) {
+			val cur = preDecodedSlot
+			cur != null && cur.key == key && !cur.bitmap.isRecycled
+		}
+		if (alreadySlotted) return
+
+		preDecodeJob?.cancel()
+		preDecodeJob = engineScope.launch {
+			val preBounds = readBoundsOnly(sourceUri)
+			val prepared = decodeAndPrepareSourceBitmap(
+				sourceUri = sourceUri,
+				preBounds = preBounds,
+				hiResPolicy = hiResPolicy,
+				isWebtoon = isWebtoon,
+			) ?: return@launch
+			val displaced = synchronized(preDecodeLock) {
+				if (!settings.isNeuralUpscaleEnabled || inFlight.containsKey(key)) {
+					null to prepared
+				} else {
+					val prev = preDecodedSlot
+					preDecodedSlot = PreDecodedSlot(key = key, bitmap = prepared)
+					prev to null
+				}
+			}
+			displaced.first?.bitmap?.let { if (!it.isRecycled) it.recycle() }
+			displaced.second?.let { if (!it.isRecycled) it.recycle() }
+		}
 	}
 
 	fun cancelInFlightJobs() = cancelAllInFlightUpscales()
@@ -314,37 +397,15 @@ class PageUpscaleEngine @Inject constructor(
 			var upscaled: Bitmap? = null
 			val tmpFile = File(cacheDir, "$key.tmp")
 			try {
-				val preClampTarget = if (hiResPolicy == NpuHiResPolicy.CLAMP_1000PX_RECONSTRUCT &&
-					preBounds != null &&
-					preBounds.width > HI_RES_CLAMP_WIDTH_PX
-				) {
-					val targetW = HI_RES_CLAMP_WIDTH_PX
-					val targetH = ((preBounds.height.toLong() * targetW) / preBounds.width).toInt().coerceAtLeast(1)
-					targetW to targetH
-				} else {
-					0 to 0
-				}
-				decoded = decodeSourceBitmap(
-					uri = sourceUri,
-					targetWidth = preClampTarget.first,
-					targetHeight = preClampTarget.second,
+				decoded = consumePreDecodedBitmap(key) ?: decodeAndPrepareSourceBitmap(
+					sourceUri = sourceUri,
+					preBounds = preBounds,
+					hiResPolicy = hiResPolicy,
+					isWebtoon = isWebtoon,
 				)
-				if (decoded == null || !isSafeDimensions(decoded.width, decoded.height, isWebtoon)) {
+				if (decoded == null) {
 					ownTask.deferred.complete(null)
 					return@launch
-				}
-				if (hiResPolicy == NpuHiResPolicy.SKIP_1400PX && decoded.width >= HI_RES_SKIP_WIDTH_PX) {
-					ownTask.deferred.complete(null)
-					return@launch
-				}
-				if (hiResPolicy == NpuHiResPolicy.CLAMP_1000PX_RECONSTRUCT && decoded.width > HI_RES_CLAMP_WIDTH_PX) {
-					val targetW = HI_RES_CLAMP_WIDTH_PX
-					val targetH = ((decoded.height.toLong() * targetW) / decoded.width).toInt().coerceAtLeast(1)
-					val clamped = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-					if (clamped !== decoded) {
-						decoded.recycle()
-						decoded = clamped
-					}
 				}
 
 				cancelIdleEviction()
@@ -412,6 +473,7 @@ class PageUpscaleEngine @Inject constructor(
 
 	suspend fun clearCache() = withContext(Dispatchers.IO) {
 		cancelIdleEviction()
+		clearPreDecodedSlot()
 		inFlight.values.forEach {
 			it.job?.cancel()
 			it.deferred.complete(null)
@@ -425,12 +487,59 @@ class PageUpscaleEngine @Inject constructor(
 
 	suspend fun releaseSession() {
 		cancelIdleEviction()
+		clearPreDecodedSlot()
 		inFlight.values.forEach {
 			it.job?.cancel()
 			it.deferred.complete(null)
 		}
 		inFlight.clear()
 		runner.closeSession()
+	}
+
+	private fun decodeAndPrepareSourceBitmap(
+		sourceUri: Uri,
+		preBounds: Size?,
+		hiResPolicy: NpuHiResPolicy,
+		isWebtoon: Boolean,
+	): Bitmap? {
+		if (preBounds != null && !isSafeDimensions(preBounds.width, preBounds.height, isWebtoon)) {
+			return null
+		}
+		if (hiResPolicy == NpuHiResPolicy.SKIP_1400PX && preBounds != null && preBounds.width >= HI_RES_SKIP_WIDTH_PX) {
+			return null
+		}
+		val preClampTarget = if (hiResPolicy == NpuHiResPolicy.CLAMP_1000PX_RECONSTRUCT &&
+			preBounds != null &&
+			preBounds.width > HI_RES_CLAMP_WIDTH_PX
+		) {
+			val targetW = HI_RES_CLAMP_WIDTH_PX
+			val targetH = ((preBounds.height.toLong() * targetW) / preBounds.width).toInt().coerceAtLeast(1)
+			targetW to targetH
+		} else {
+			0 to 0
+		}
+		var decoded = decodeSourceBitmap(
+			uri = sourceUri,
+			targetWidth = preClampTarget.first,
+			targetHeight = preClampTarget.second,
+		) ?: return null
+
+		if (!isSafeDimensions(decoded.width, decoded.height, isWebtoon) ||
+			(hiResPolicy == NpuHiResPolicy.SKIP_1400PX && decoded.width >= HI_RES_SKIP_WIDTH_PX)
+		) {
+			decoded.recycle()
+			return null
+		}
+		if (hiResPolicy == NpuHiResPolicy.CLAMP_1000PX_RECONSTRUCT && decoded.width > HI_RES_CLAMP_WIDTH_PX) {
+			val targetW = HI_RES_CLAMP_WIDTH_PX
+			val targetH = ((decoded.height.toLong() * targetW) / decoded.width).toInt().coerceAtLeast(1)
+			val clamped = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+			if (clamped !== decoded) {
+				decoded.recycle()
+				decoded = clamped
+			}
+		}
+		return decoded
 	}
 
 	private fun readBoundsOnly(uri: Uri): Size? = runCatching {

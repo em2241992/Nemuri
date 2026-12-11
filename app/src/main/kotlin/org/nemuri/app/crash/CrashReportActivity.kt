@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -196,7 +195,7 @@ private fun CrashReportScreen(
 
 			Surface(
 				color = ext.card,
-				shape = RoundedCornerShape(16.dp),
+				shape = NemuriTheme.shape(16.dp),
 				border = BorderStroke(1.dp, ext.border),
 				modifier = Modifier.fillMaxWidth(),
 			) {
@@ -207,7 +206,7 @@ private fun CrashReportScreen(
 					Row(
 						modifier = Modifier
 							.fillMaxWidth()
-							.clip(RoundedCornerShape(10.dp))
+							.clip(NemuriTheme.shape(10.dp))
 							.clickable { isStackExpanded = !isStackExpanded }
 							.padding(vertical = 4.dp),
 						verticalAlignment = Alignment.CenterVertically,
@@ -238,7 +237,7 @@ private fun CrashReportScreen(
 					AnimatedVisibility(visible = isStackExpanded) {
 						Surface(
 							color = ext.surface,
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shape(12.dp),
 							border = BorderStroke(1.dp, ext.border.copy(alpha = 0.8f)),
 							modifier = Modifier
 								.fillMaxWidth()
@@ -271,7 +270,7 @@ private fun CrashReportScreen(
 			) {
 				OutlinedButton(
 					onClick = onCopyLog,
-					shape = RoundedCornerShape(14.dp),
+					shape = NemuriTheme.shape(14.dp),
 					border = BorderStroke(1.dp, ext.cyan.copy(alpha = 0.6f)),
 					modifier = Modifier.weight(1f),
 				) {
@@ -287,7 +286,7 @@ private fun CrashReportScreen(
 
 				OutlinedButton(
 					onClick = onShareLog,
-					shape = RoundedCornerShape(14.dp),
+					shape = NemuriTheme.shape(14.dp),
 					border = BorderStroke(1.dp, ext.border),
 					modifier = Modifier.weight(1f),
 				) {
@@ -308,7 +307,7 @@ private fun CrashReportScreen(
 					containerColor = ext.cyan,
 					contentColor = ext.onCyan,
 				),
-				shape = RoundedCornerShape(14.dp),
+				shape = NemuriTheme.shape(14.dp),
 				modifier = Modifier
 					.fillMaxWidth()
 					.height(50.dp),

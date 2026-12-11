@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
@@ -236,14 +235,15 @@ class CloudFlareActivity : ComponentActivity() {
 								}
 								val banner = statusMessage
 								if (!banner.isNullOrBlank()) {
-									Surface(
-										color = NemuriTheme.colors.surfaceElevated,
-										shape = RoundedCornerShape(10.dp),
-										modifier = Modifier
-											.fillMaxWidth()
-											.padding(horizontal = 12.dp, vertical = 6.dp)
-											.border(1.dp, NemuriTheme.colors.border, RoundedCornerShape(10.dp)),
-									) {
+										val bannerShape = NemuriTheme.shape(10.dp)
+										Surface(
+											color = NemuriTheme.colors.surfaceElevated,
+											shape = bannerShape,
+											modifier = Modifier
+												.fillMaxWidth()
+												.padding(horizontal = 12.dp, vertical = 6.dp)
+												.border(1.dp, NemuriTheme.colors.border, bannerShape),
+										) {
 										Text(
 											text = banner,
 											style = MaterialTheme.typography.labelMedium,

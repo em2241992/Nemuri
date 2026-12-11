@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -25,7 +26,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -140,7 +140,7 @@ fun ReaderToolsSheet(
 							horizontalArrangement = Arrangement.spacedBy(5.dp),
 						) {
 							Icon(
-								imageVector = if (isVisualDiagram) Icons.Default.GridView else Icons.Default.ViewList,
+								imageVector = if (isVisualDiagram) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
 								contentDescription = "Toggle menu style",
 								tint = primary,
 								modifier = Modifier.size(14.dp),

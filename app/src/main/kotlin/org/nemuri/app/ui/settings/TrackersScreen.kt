@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Key
@@ -158,7 +157,7 @@ private fun TrackerServiceRow(
 	) {
 		Surface(
 			color = NemuriTheme.colors.surfaceElevated,
-			shape = RoundedCornerShape(10.dp),
+			shape = NemuriTheme.shape(10.dp),
 			border = BorderStroke(1.dp, NemuriTheme.colors.border),
 			modifier = Modifier.size(40.dp),
 		) {
@@ -168,7 +167,7 @@ private fun TrackerServiceRow(
 					contentDescription = serviceTitle,
 					modifier = Modifier
 						.size(40.dp)
-						.clip(RoundedCornerShape(10.dp)),
+						.clip(NemuriTheme.shape(10.dp)),
 				)
 			} else if (item.service.isBitmapIcon) {
 				Image(
@@ -223,7 +222,7 @@ private fun TrackerServiceRow(
 					containerColor = NemuriTheme.colors.tealContainer,
 					contentColor = NemuriTheme.colors.cyan,
 				),
-				shape = RoundedCornerShape(10.dp),
+				shape = NemuriTheme.shape(10.dp),
 			) {
 				Text("Connect")
 			}

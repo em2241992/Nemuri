@@ -323,7 +323,7 @@ class SourceBrowseViewModel @Inject constructor(
 			isTagsExclusionSupported = caps.isTagsExclusionSupported,
 		)
 
-		if (isDynamic && filterHost != null) {
+		if (filterHost != null && filterHost.supportsDynamicFilters) {
 			defaultDynamicFilters = runCatchingCancellable { filterHost.loadDefaultFilterList() }
 				.getOrDefault(FilterList(emptyList()))
 			workingDynamicFilters = runCatchingCancellable { filterHost.loadDefaultFilterList() }

@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.reader.ui.ReaderState
 import org.nemuri.app.core.cache.CacheQuotaTrimmer
+import org.nemuri.app.core.cache.MangaSeedCache
 import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.AppDestination
 import org.nemuri.app.navigation.AppTab
@@ -70,6 +71,7 @@ import org.nemuri.app.navigation.ExternalIntentOutcome
 import org.nemuri.app.navigation.ExternalIntentRouter
 import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.navigation.MangaTransferCache
+import org.nemuri.app.navigation.NemuriLauncherShortcuts
 import org.nemuri.app.navigation.NemuriNavController
 import org.nemuri.app.navigation.NemuriShellUiState
 import org.nemuri.app.navigation.NemuriShellViewModel
@@ -143,7 +145,25 @@ class MainActivity : FragmentActivity() {
 			LaunchedEffect(latestIntent) {
 				val incoming = latestIntent ?: return@LaunchedEffect
 				latestIntent = null
-				if (ExternalIntentRouter.isExternalFileOrWebDeepLink(incoming)) {
+				if (incoming.action == NemuriLauncherShortcuts.ACTION_OPEN_SHORTCUT) {
+					val shortcutMangaId = incoming.getLongExtra(NemuriLauncherShortcuts.EXTRA_MANGA_ID, 0L)
+					val shortcutSourceName = incoming.getStringExtra(NemuriLauncherShortcuts.EXTRA_SOURCE_NAME).orEmpty()
+					val resolvedManga = shellViewModel.resolveShortcutManga(shortcutMangaId)
+					if (resolvedManga != null) {
+						MangaTransferCache.put(resolvedManga)
+						MangaSeedCache.put(resolvedManga)
+						startActivity(
+							ReaderActivity.newIntent(
+								context = this@MainActivity,
+								manga = resolvedManga,
+							),
+						)
+					} else if (shortcutMangaId != 0L && shortcutSourceName.isNotBlank()) {
+						navController.navigate(
+							AppDestination.MangaDetails(shortcutMangaId, shortcutSourceName),
+						)
+					}
+				} else if (ExternalIntentRouter.isExternalFileOrWebDeepLink(incoming)) {
 					isResolvingExternalLink = true
 					try {
 						(applicationContext as? NemuriApp)?.ensureExtensionsInitialized()

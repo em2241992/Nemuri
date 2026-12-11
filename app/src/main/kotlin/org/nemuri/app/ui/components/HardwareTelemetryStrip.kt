@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material3.Icon
@@ -80,7 +79,7 @@ fun HardwareTelemetryStrip(
 	val ext = NemuriTheme.colors
 	Surface(
 		modifier = modifier.fillMaxWidth(),
-		shape = RoundedCornerShape(14.dp),
+		shape = NemuriTheme.shape(14.dp),
 		color = ext.surfaceElevated.copy(alpha = 0.85f),
 		border = BorderStroke(1.dp, ext.border.copy(alpha = 0.7f)),
 	) {

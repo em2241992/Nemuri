@@ -100,11 +100,13 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -117,10 +119,8 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.filled.OpenInFull
@@ -137,7 +137,6 @@ import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
@@ -509,6 +508,17 @@ private fun ReaderRootScreen(
 	var showWhereWasIDialog by rememberSaveable { mutableStateOf(false) }
 	var tempHudHiddenInFullscreen by remember { mutableStateOf(false) }
 	var visibleCrossoverTitle by remember { mutableStateOf<String?>(null) }
+	var lastObservedTapZone by remember { mutableStateOf(uiState.tapZoneMode) }
+	var previewTapZoneMode by remember { mutableStateOf<ReaderTapZoneMode?>(null) }
+
+	LaunchedEffect(uiState.tapZoneMode) {
+		if (uiState.tapZoneMode != lastObservedTapZone) {
+			lastObservedTapZone = uiState.tapZoneMode
+			previewTapZoneMode = uiState.tapZoneMode
+			kotlinx.coroutines.delay(1_500L)
+			previewTapZoneMode = null
+		}
+	}
 
 	BackHandler(enabled = showHud) {
 		showHud = false
@@ -1364,7 +1374,7 @@ private fun ReaderRootScreen(
 							horizontalArrangement = Arrangement.spacedBy(5.dp),
 						) {
 							Icon(
-								imageVector = Icons.Default.FormatListBulleted,
+								imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
 								contentDescription = "Chapters",
 								tint = NemuriTheme.colors.cyan,
 								modifier = Modifier.size(16.dp),
@@ -1498,6 +1508,15 @@ private fun ReaderRootScreen(
 					modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
 				)
 			}
+		}
+
+		if (previewTapZoneMode != null && !uiState.isTextMode) {
+			TapZoneFlashOverlay(
+				mode = previewTapZoneMode!!,
+				isRtl = uiState.readerMode == ReaderMode.REVERSED,
+				isWebtoon = uiState.readerMode == ReaderMode.WEBTOON,
+				modifier = Modifier.fillMaxSize(),
+			)
 		}
 
 		NemuriCapsuleToastHost(
@@ -1884,6 +1903,81 @@ private enum class TapZoneAction {
 	PREV,
 	NEXT,
 	TOGGLE_HUD,
+}
+
+@Composable
+private fun TapZoneFlashOverlay(
+	mode: ReaderTapZoneMode,
+	isRtl: Boolean,
+	isWebtoon: Boolean,
+	modifier: Modifier = Modifier,
+) {
+	val flip = isRtl && !isWebtoon
+	val leftLabel = if (flip) "NEXT" else "PREV"
+	val rightLabel = if (flip) "PREV" else "NEXT"
+	val prevColor = NemuriTheme.colors.cyan
+	val nextColor = MaterialTheme.colorScheme.primary
+	val menuColor = NemuriTheme.colors.surfaceElevated
+	val leftColor = if (flip) nextColor else prevColor
+	val rightColor = if (flip) prevColor else nextColor
+
+	Box(modifier = modifier) {
+		androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+			val w = size.width
+			val h = size.height
+			when (mode) {
+				ReaderTapZoneMode.DEFAULT -> {
+					drawRect(leftColor.copy(alpha = 0.24f), Offset.Zero, androidx.compose.ui.geometry.Size(w * 0.33f, h))
+					drawRect(menuColor.copy(alpha = 0.26f), Offset(w * 0.33f, 0f), androidx.compose.ui.geometry.Size(w * 0.34f, h))
+					drawRect(rightColor.copy(alpha = 0.24f), Offset(w * 0.67f, 0f), androidx.compose.ui.geometry.Size(w * 0.33f, h))
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(w * 0.33f, 0f), Offset(w * 0.33f, h), 2f)
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(w * 0.67f, 0f), Offset(w * 0.67f, h), 2f)
+				}
+				ReaderTapZoneMode.L_SHAPED -> {
+					drawRect(leftColor.copy(alpha = 0.24f), Offset.Zero, androidx.compose.ui.geometry.Size(w, h * 0.25f))
+					drawRect(rightColor.copy(alpha = 0.24f), Offset(0f, h * 0.75f), androidx.compose.ui.geometry.Size(w, h * 0.25f))
+					drawRect(leftColor.copy(alpha = 0.20f), Offset(0f, h * 0.25f), androidx.compose.ui.geometry.Size(w * 0.33f, h * 0.50f))
+					drawRect(menuColor.copy(alpha = 0.26f), Offset(w * 0.33f, h * 0.25f), androidx.compose.ui.geometry.Size(w * 0.34f, h * 0.50f))
+					drawRect(rightColor.copy(alpha = 0.20f), Offset(w * 0.67f, h * 0.25f), androidx.compose.ui.geometry.Size(w * 0.33f, h * 0.50f))
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(0f, h * 0.25f), Offset(w, h * 0.25f), 2f)
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(0f, h * 0.75f), Offset(w, h * 0.75f), 2f)
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(w * 0.33f, h * 0.25f), Offset(w * 0.33f, h * 0.75f), 2f)
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(w * 0.67f, h * 0.25f), Offset(w * 0.67f, h * 0.75f), 2f)
+				}
+				ReaderTapZoneMode.KINDLE -> {
+					drawRect(menuColor.copy(alpha = 0.28f), Offset.Zero, androidx.compose.ui.geometry.Size(w, h * 0.18f))
+					drawRect(leftColor.copy(alpha = 0.24f), Offset(0f, h * 0.18f), androidx.compose.ui.geometry.Size(w * 0.24f, h * 0.82f))
+					drawRect(rightColor.copy(alpha = 0.24f), Offset(w * 0.24f, h * 0.18f), androidx.compose.ui.geometry.Size(w * 0.76f, h * 0.82f))
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(0f, h * 0.18f), Offset(w, h * 0.18f), 2f)
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(w * 0.24f, h * 0.18f), Offset(w * 0.24f, h), 2f)
+				}
+				ReaderTapZoneMode.EDGE_ONLY -> {
+					drawRect(leftColor.copy(alpha = 0.24f), Offset.Zero, androidx.compose.ui.geometry.Size(w * 0.16f, h))
+					drawRect(menuColor.copy(alpha = 0.24f), Offset(w * 0.16f, 0f), androidx.compose.ui.geometry.Size(w * 0.68f, h))
+					drawRect(rightColor.copy(alpha = 0.24f), Offset(w * 0.84f, 0f), androidx.compose.ui.geometry.Size(w * 0.16f, h))
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(w * 0.16f, 0f), Offset(w * 0.16f, h), 2f)
+					drawLine(Color.White.copy(alpha = 0.45f), Offset(w * 0.84f, 0f), Offset(w * 0.84f, h), 2f)
+				}
+			}
+		}
+
+		Surface(
+			color = NemuriTheme.colors.dock.copy(alpha = 0.90f),
+			shape = NemuriTheme.pillShape(),
+			border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.65f)),
+			modifier = Modifier
+				.align(Alignment.Center)
+				.padding(horizontal = 20.dp),
+		) {
+			Text(
+				text = "${mode.label.uppercase()} • $leftLabel  |  MENU  |  $rightLabel",
+				style = MaterialTheme.typography.labelLarge,
+				fontWeight = FontWeight.Bold,
+				color = NemuriTheme.colors.textPrimary,
+				modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+			)
+		}
+	}
 }
 
 private fun resolveTapZoneAction(
@@ -3109,7 +3203,7 @@ private fun NovelReaderViewport(
 						horizontalArrangement = Arrangement.spacedBy(6.dp),
 					) {
 						Icon(
-							imageVector = Icons.Default.MenuBook,
+							imageVector = Icons.AutoMirrored.Filled.MenuBook,
 							contentDescription = null,
 							tint = accentColor,
 							modifier = Modifier.size(16.dp),
@@ -3299,7 +3393,7 @@ private fun ReaderNavigatorModalSheet(
 		sheetState = sheetState,
 		containerColor = NemuriTheme.colors.sheet,
 		contentColor = NemuriTheme.colors.textPrimary,
-		shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+		shape = NemuriTheme.shapes.sheetShape,
 	) {
 		val adaptiveMaxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
 		Column(
@@ -3407,7 +3501,7 @@ private fun ReaderNavigatorModalSheet(
 					val tabSpecs = listOf(
 						Triple(
 							ReaderNavigatorTab.CHAPTERS,
-							Icons.Default.FormatListBulleted,
+							Icons.AutoMirrored.Filled.FormatListBulleted,
 							"Chapters (${uiState.chapters.size})",
 						),
 						Triple(
@@ -3425,10 +3519,10 @@ private fun ReaderNavigatorModalSheet(
 						val selected = selectedTab == tab
 						Surface(
 							color = if (selected) NemuriTheme.colors.cyan else Color.Transparent,
-							shape = RoundedCornerShape(10.dp),
+							shape = NemuriTheme.shape(10.dp),
 							modifier = Modifier
 								.weight(1f)
-								.clip(RoundedCornerShape(10.dp))
+								.clip(NemuriTheme.shape(10.dp))
 								.clickable { selectedTab = tab },
 						) {
 							Row(
@@ -3580,15 +3674,15 @@ private fun ReaderNavigatorModalSheet(
 						items(displayedChapters, key = { it.chapter.id }) { item ->
 							Surface(
 								color = if (item.isCurrent) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-								shape = RoundedCornerShape(10.dp),
+								shape = NemuriTheme.shape(10.dp),
 								modifier = Modifier
 									.fillMaxWidth()
 									.border(
 										1.dp,
 										if (item.isCurrent) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-										RoundedCornerShape(10.dp),
+										NemuriTheme.shape(10.dp),
 									)
-									.clip(RoundedCornerShape(10.dp))
+									.clip(NemuriTheme.shape(10.dp))
 									.clickable {
 										viewModel.selectChapter(item.chapter.id)
 										onDismiss()
@@ -3646,14 +3740,14 @@ private fun ReaderNavigatorModalSheet(
 								}
 								Surface(
 									color = if (isCurrent) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-									shape = RoundedCornerShape(10.dp),
+									shape = NemuriTheme.shape(10.dp),
 									border = BorderStroke(
 										1.dp,
 										if (isCurrent) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 									),
 									modifier = Modifier
 										.fillMaxWidth()
-										.clip(RoundedCornerShape(10.dp))
+										.clip(NemuriTheme.shape(10.dp))
 										.clickable {
 											viewModel.jumpToNovelBlock(idx)
 											onDismiss()
@@ -3716,7 +3810,7 @@ private fun ReaderNavigatorModalSheet(
 							)
 							Surface(
 								color = NemuriTheme.colors.tealContainer,
-								shape = RoundedCornerShape(999.dp),
+								shape = NemuriTheme.pillShape(),
 								border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.5f)),
 							) {
 								Text(
@@ -3762,12 +3856,12 @@ private fun ReaderNavigatorModalSheet(
 									modifier = Modifier
 										.fillMaxWidth()
 										.aspectRatio(0.70f)
-										.clip(RoundedCornerShape(10.dp))
+										.clip(NemuriTheme.shape(10.dp))
 										.background(NemuriTheme.colors.surfaceElevated)
 										.border(
 											width = if (isCurrent) 2.dp else 1.dp,
 											color = if (isCurrent) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-											shape = RoundedCornerShape(10.dp),
+											shape = NemuriTheme.shape(10.dp),
 										)
 										.clickable {
 											viewModel.jumpToMangaPage(globalIdx)
@@ -3927,11 +4021,11 @@ private fun ReaderNavigatorModalSheet(
 									val excerpt = bm.highlightText
 									Surface(
 										color = NemuriTheme.colors.surfaceElevated,
-										shape = RoundedCornerShape(12.dp),
+										shape = NemuriTheme.shape(12.dp),
 										border = BorderStroke(1.dp, NemuriTheme.colors.border),
 										modifier = Modifier
 											.fillMaxWidth()
-											.clip(RoundedCornerShape(12.dp))
+											.clip(NemuriTheme.shape(12.dp))
 											.clickable {
 												viewModel.jumpToBookmark(bm)
 												onDismiss()
@@ -3945,7 +4039,7 @@ private fun ReaderNavigatorModalSheet(
 											Box(
 												modifier = Modifier
 													.size(width = 44.dp, height = 62.dp)
-													.clip(RoundedCornerShape(8.dp))
+													.clip(NemuriTheme.shape(8.dp))
 													.background(NemuriTheme.colors.card),
 												contentAlignment = Alignment.Center,
 											) {
@@ -4156,10 +4250,10 @@ private fun ReaderPageQuickSheet(
 				}
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated,
-					shape = RoundedCornerShape(999.dp),
+					shape = NemuriTheme.pillShape(),
 					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
 					modifier = Modifier
-						.clip(RoundedCornerShape(999.dp))
+						.clip(NemuriTheme.pillShape())
 						.clickable {
 							val next = if (isVisualDiagram) {
 								SelectionMenuStyle.COMPACT_LIST
@@ -4175,7 +4269,7 @@ private fun ReaderPageQuickSheet(
 						horizontalArrangement = Arrangement.spacedBy(4.dp),
 					) {
 						Icon(
-							imageVector = if (isVisualDiagram) Icons.Default.GridView else Icons.Default.ViewList,
+							imageVector = if (isVisualDiagram) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
 							contentDescription = "Toggle menu style",
 							tint = NemuriTheme.colors.cyan,
 							modifier = Modifier.size(13.dp),
@@ -4204,14 +4298,14 @@ private fun ReaderPageQuickSheet(
 						val selected = uiState.readerMode == mode
 						Surface(
 							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shape(12.dp),
 							border = BorderStroke(
 								width = if (selected) 1.5.dp else 1.dp,
 								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 							),
 							modifier = Modifier
 								.weight(1f)
-								.clip(RoundedCornerShape(12.dp))
+								.clip(NemuriTheme.shape(12.dp))
 								.clickable { viewModel.setReaderMode(mode) },
 						) {
 							Column(

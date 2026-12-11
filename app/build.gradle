@@ -17,11 +17,15 @@ android {
 
 	defaultConfig {
 		def ciRunNumber = System.getenv('GITHUB_RUN_NUMBER')?.toInteger() ?: 1
+		def refName = System.getenv('GITHUB_REF_NAME') ?: ''
+		def refType = System.getenv('GITHUB_REF_TYPE') ?: ''
+		def rawTag = (refType == 'tag' || (System.getenv('GITHUB_REF') ?: '').startsWith('refs/tags/')) ? refName : ''
+		def tagVersion = (rawTag.startsWith('v') && rawTag.length() > 1) ? rawTag.substring(1) : null
 		applicationId = 'org.nemuri.app'
 		minSdk = 26
 		targetSdk = 37
 		versionCode = ciRunNumber
-		versionName = "0.2.${ciRunNumber}-beta"
+		versionName = tagVersion ?: "0.2.${ciRunNumber}-beta"
 		base {
 			archivesName = "Nemuri-v${versionName}"
 		}
@@ -157,6 +161,12 @@ kotlin {
 	}
 }
 
+composeCompiler {
+	stabilityConfigurationFiles.add(
+		project.layout.projectDirectory.file("compose_stability.conf")
+	)
+}
+
 dependencies {
 	implementation project(':engine')
 
@@ -164,6 +174,7 @@ dependencies {
 
 	implementation libs.androidx.appcompat
 	implementation libs.androidx.biometric
+	implementation libs.androidx.profileinstaller
 	implementation libs.material
 
 	implementation platform(libs.androidx.compose.bom)

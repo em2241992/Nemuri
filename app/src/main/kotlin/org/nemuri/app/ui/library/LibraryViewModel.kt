@@ -41,6 +41,7 @@ import org.koitharu.kotatsu.core.ui.util.reverseAsync
 import org.koitharu.kotatsu.download.ui.worker.DownloadTask
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.favourites.domain.model.CategoriesOrder
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
@@ -436,9 +437,72 @@ class LibraryViewModel @Inject constructor(
 	fun deleteSelectedCategory() {
 		val categoryId = uiState.value.selectedCategoryId
 		if (categoryId == ALL_CATEGORIES_ID) return
+		deleteCategory(categoryId)
+	}
+
+	fun renameCategory(category: FavouriteCategory, newTitle: String) {
+		val trimmed = newTitle.trim()
+		if (trimmed.isEmpty() || trimmed == category.title) return
+		viewModelScope.launch(Dispatchers.IO) {
+			favouritesRepository.updateCategory(
+				id = category.id,
+				title = trimmed,
+				sortOrder = category.order,
+				isTrackerEnabled = category.isTrackingEnabled,
+				isNewChaptersDownloadEnabled = category.isNewChaptersDownloadEnabled,
+				isVisibleOnShelf = category.isVisibleInLibrary,
+			)
+			toastManager.show("Renamed to \"$trimmed\"")
+		}
+	}
+
+	fun setCategoryVisibleInLibrary(categoryId: Long, visible: Boolean) {
+		viewModelScope.launch(Dispatchers.IO) {
+			favouritesRepository.updateCategory(categoryId, visible)
+		}
+	}
+
+	fun setCategoryTracking(categoryId: Long, enabled: Boolean) {
+		viewModelScope.launch(Dispatchers.IO) {
+			favouritesRepository.updateCategoryTracking(categoryId, enabled)
+		}
+	}
+
+	fun setCategoryAutoDownload(category: FavouriteCategory, enabled: Boolean) {
+		viewModelScope.launch(Dispatchers.IO) {
+			favouritesRepository.updateCategory(
+				id = category.id,
+				title = category.title,
+				sortOrder = category.order,
+				isTrackerEnabled = category.isTrackingEnabled,
+				isNewChaptersDownloadEnabled = enabled,
+				isVisibleOnShelf = category.isVisibleInLibrary,
+			)
+		}
+	}
+
+	fun moveCategory(categoryId: Long, delta: Int) {
+		if (delta == 0) return
+		val current = uiState.value.categories
+		val idx = current.indexOfFirst { it.id == categoryId }
+		if (idx < 0) return
+		val targetIdx = (idx + delta).coerceIn(0, current.lastIndex)
+		if (targetIdx == idx) return
+		val mutable = current.toMutableList()
+		val moved = mutable.removeAt(idx)
+		mutable.add(targetIdx, moved)
+		viewModelScope.launch(Dispatchers.IO) {
+			settings.favouriteCategoriesOrder = CategoriesOrder.RANDOM
+			favouritesRepository.reorderCategories(mutable.map { it.id })
+		}
+	}
+
+	fun deleteCategory(categoryId: Long) {
 		viewModelScope.launch(Dispatchers.IO) {
 			favouritesRepository.removeCategories(listOf(categoryId))
-			controls.update { it.copy(categoryId = ALL_CATEGORIES_ID) }
+			if (uiState.value.selectedCategoryId == categoryId) {
+				controls.update { it.copy(categoryId = ALL_CATEGORIES_ID) }
+			}
 			toastManager.show("Category deleted")
 		}
 	}

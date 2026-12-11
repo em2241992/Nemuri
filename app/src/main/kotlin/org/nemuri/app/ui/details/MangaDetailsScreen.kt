@@ -52,6 +52,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -86,7 +87,6 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -810,7 +810,7 @@ fun MangaDetailsScreen(
 								modifier = Modifier.animateItem(),
 								enabled = !isSelectionMode && layoutPrefs.isSwipeActionsEnabled,
 								rightLabel = if (row.isRead || row.isCurrent) "Unread" else "Read",
-								rightIcon = if (row.isRead || row.isCurrent) Icons.Default.Undo else Icons.Default.DoneAll,
+								rightIcon = if (row.isRead || row.isCurrent) Icons.AutoMirrored.Filled.Undo else Icons.Default.DoneAll,
 								onSwipeRight = { viewModel.toggleChapterRead(row) },
 								leftLabel = if (row.isDownloaded) "Delete" else "Download",
 								leftIcon = if (row.isDownloaded) Icons.Default.DeleteOutline else Icons.Default.Download,
@@ -1888,7 +1888,7 @@ fun MangaDetailsScreen(
 								incomingSig.editionFlags.forEach { flag ->
 									Surface(
 										color = NemuriTheme.colors.surfaceElevated,
-										shape = RoundedCornerShape(6.dp),
+										shape = NemuriTheme.shape(6.dp),
 										border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
 									) {
 										Text(
@@ -2009,7 +2009,7 @@ fun MangaDetailsScreen(
 											if (hasEditionDiff) {
 												Surface(
 													color = NemuriTheme.colors.amber.copy(alpha = 0.15f),
-													shape = RoundedCornerShape(6.dp),
+													shape = NemuriTheme.shape(6.dp),
 												) {
 													Text(
 														text = "Edition Variant",
@@ -2276,7 +2276,7 @@ fun MangaDetailsScreen(
 									modifier = Modifier
 										.weight(1f)
 										.height((56 * frac).dp)
-										.clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+										.clip(NemuriTheme.shape(4.dp))
 										.background(NemuriTheme.colors.cyan),
 								)
 							}
@@ -2725,7 +2725,7 @@ private fun DetailsSourceIcon(
 			error = { fallbackIcon() },
 			modifier = Modifier
 				.size(size)
-				.clip(RoundedCornerShape(3.dp)),
+				.clip(NemuriTheme.shape(3.dp)),
 		)
 	}
 }
@@ -2945,12 +2945,12 @@ private fun DetailsContinueSplitButton(
 	var menuExpanded by remember { mutableStateOf(false) }
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	val leftShape = if (isSharp) {
-		RoundedCornerShape(0.dp)
+		NemuriTheme.shape(0.dp)
 	} else {
 		RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp, topEnd = 4.dp, bottomEnd = 4.dp)
 	}
 	val rightShape = if (isSharp) {
-		RoundedCornerShape(0.dp)
+		NemuriTheme.shape(0.dp)
 	} else {
 		RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 22.dp, bottomEnd = 22.dp)
 	}

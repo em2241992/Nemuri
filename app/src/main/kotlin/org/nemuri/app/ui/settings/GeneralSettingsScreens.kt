@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -941,7 +940,7 @@ private fun ThemeSwatchChip(
 private fun AppearanceLivePreview(state: SettingsUiState) {
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	val corner = if (isSharp) 2 else state.cardCornerRadiusDp.coerceIn(0, 24)
-	val shape = RoundedCornerShape(corner.dp)
+	val shape = NemuriTheme.shape(corner.dp)
 	val hInset = cornerSafeHorizontalPadding(corner)
 	val bInset = cornerSafeBottomPadding(corner)
 	val badgeInset = cornerSafeBadgeInset(corner)
@@ -963,7 +962,7 @@ private fun AppearanceLivePreview(state: SettingsUiState) {
 			val thumbCorner = if (isSharp) 2 else (corner - 2).coerceIn(4, 14)
 			Surface(
 				color = NemuriTheme.colors.surfaceElevated,
-				shape = RoundedCornerShape(rowCorner.dp),
+				shape = NemuriTheme.shape(rowCorner.dp),
 				border = BorderStroke(1.dp, NemuriTheme.colors.border),
 				modifier = Modifier.fillMaxWidth(),
 			) {
@@ -975,7 +974,7 @@ private fun AppearanceLivePreview(state: SettingsUiState) {
 					Box(
 						modifier = Modifier
 							.size(width = 50.dp, height = 70.dp)
-							.clip(RoundedCornerShape(thumbCorner.dp))
+							.clip(NemuriTheme.shape(thumbCorner.dp))
 							.background(
 								Brush.linearGradient(
 									listOf(
@@ -2239,8 +2238,9 @@ fun AboutSettingsScreen(
 						style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
 						color = NemuriTheme.colors.textPrimary,
 					)
+					val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
 					Text(
-						text = "Flavor: ${BuildConfig.FLAVOR} • Room DB Schema v${state.roomSchemaVersion}",
+						text = "Flavor: ${BuildConfig.FLAVOR} (${BuildConfig.BUILD_TYPE}) • $primaryAbi • Room DB v${state.roomSchemaVersion}",
 						style = MaterialTheme.typography.bodySmall,
 						color = NemuriTheme.colors.textMuted,
 					)

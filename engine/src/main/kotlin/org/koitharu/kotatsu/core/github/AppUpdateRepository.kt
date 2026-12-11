@@ -219,37 +219,67 @@ class AppUpdateRepository @Inject constructor(
 
 	private fun selectBestApkAsset(assets: JSONArray?): JSONObject? {
 		if (assets == null || assets.length() == 0) return null
-		val apkAssets = ArrayList<JSONObject>(assets.length())
+		val apkObjects = ArrayList<JSONObject>(assets.length())
+		val apkNames = ArrayList<String>(assets.length())
 		for (i in 0 until assets.length()) {
 			val jo = assets.optJSONObject(i) ?: continue
-			val name = jo.optString("name").lowercase()
+			val name = jo.optString("name")
 			val contentType = jo.optString("content_type")
-			val isApk = contentType == CONTENT_TYPE_APK || name.endsWith(".apk")
-			if (!isApk) continue
-			if ("fdroid" in name) continue
-			apkAssets.add(jo)
+			val isApk = contentType == CONTENT_TYPE_APK || name.lowercase().endsWith(".apk")
+			if (!isApk || name.isBlank()) continue
+			apkObjects.add(jo)
+			apkNames.add(name)
 		}
-		if (apkAssets.isEmpty()) return null
-		val supportedAbis = Build.SUPPORTED_ABIS.map { it.lowercase() }
-		// Prefer exact flavor ("github") + preferred device ABI
-		for (abi in supportedAbis) {
-			apkAssets.firstOrNull { jo ->
-				val n = jo.optString("name").lowercase()
-				"github" in n && abi in n
-			}?.let { return it }
-		}
-		// Any APK matching device ABI
-		for (abi in supportedAbis) {
-			apkAssets.firstOrNull { jo -> abi in jo.optString("name").lowercase() }?.let { return it }
-		}
-		// Universal GitHub APK or first GitHub APK
-		return apkAssets.firstOrNull { jo ->
-			val n = jo.optString("name").lowercase()
-			"github" in n && ("universal" in n || !hasSpecificAbiToken(n))
-		} ?: apkAssets.firstOrNull { "github" in it.optString("name").lowercase() }
-			?: apkAssets.first()
+		if (apkObjects.isEmpty()) return null
+		val isDebugInstall = context.packageName.endsWith(".debug") || BuildConfig.DEBUG
+		val chosenName = pickBestApkAssetName(
+			assetNames = apkNames,
+			supportedAbis = Build.SUPPORTED_ABIS.toList(),
+			isDebugInstall = isDebugInstall,
+		) ?: return null
+		return apkObjects.firstOrNull { it.optString("name") == chosenName }
 	}
 
-	private fun hasSpecificAbiToken(name: String): Boolean =
-		"arm64-v8a" in name || "armeabi-v7a" in name || "x86_64" in name || "x86" in name
+	companion object {
+		internal fun pickBestApkAssetName(
+			assetNames: List<String>,
+			supportedAbis: List<String>,
+			isDebugInstall: Boolean,
+		): String? {
+			val candidates = assetNames.filter { raw ->
+				val lower = raw.lowercase()
+				lower.endsWith(".apk") && "fdroid" !in lower
+			}
+			if (candidates.isEmpty()) return null
+
+			val buildMatched = if (isDebugInstall) {
+				candidates.filter { "-debug" in it.lowercase() || "debug.apk" in it.lowercase() }
+					.ifEmpty { candidates }
+			} else {
+				// Never feed a debug APK to a release installation (different applicationId/signing).
+				val nonDebug = candidates.filterNot { "-debug" in it.lowercase() || "debug.apk" in it.lowercase() }
+				if (nonDebug.isEmpty()) return null
+				nonDebug.filter { "-release" in it.lowercase() }.ifEmpty { nonDebug }
+			}
+
+			val abisLower = supportedAbis.map { it.lowercase() }
+			for (abi in abisLower) {
+				buildMatched.firstOrNull { name ->
+					val lower = name.lowercase()
+					"github" in lower && abi in lower
+				}?.let { return it }
+			}
+			for (abi in abisLower) {
+				buildMatched.firstOrNull { abi in it.lowercase() }?.let { return it }
+			}
+			return buildMatched.firstOrNull { name ->
+				val lower = name.lowercase()
+				"github" in lower && ("universal" in lower || !hasSpecificAbiToken(lower))
+			} ?: buildMatched.firstOrNull { "github" in it.lowercase() }
+				?: buildMatched.first()
+		}
+
+		private fun hasSpecificAbiToken(name: String): Boolean =
+			"arm64-v8a" in name || "armeabi-v7a" in name || "x86_64" in name || "x86" in name
+	}
 }

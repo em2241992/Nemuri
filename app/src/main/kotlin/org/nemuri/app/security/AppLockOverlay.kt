@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -174,7 +173,7 @@ fun AppLockShieldOverlay(
 		) {
 			Surface(
 				color = ext.card,
-				shape = RoundedCornerShape(24.dp),
+				shape = NemuriTheme.shape(24.dp),
 				border = BorderStroke(1.dp, ext.border),
 				modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth(),
 			) {
@@ -244,7 +243,7 @@ fun AppLockShieldOverlay(
 								containerColor = ext.surfaceElevated,
 								contentColor = ext.textPrimary,
 							),
-							shape = RoundedCornerShape(12.dp),
+							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier.fillMaxWidth(),
 						) {
 							Text("Unlock with App PIN")
@@ -267,7 +266,7 @@ fun AppLockShieldOverlay(
 								containerColor = ext.cyan,
 								contentColor = ext.onCyan,
 							),
-							shape = RoundedCornerShape(14.dp),
+							shape = NemuriTheme.shape(14.dp),
 							modifier = Modifier
 								.fillMaxWidth()
 								.height(48.dp),

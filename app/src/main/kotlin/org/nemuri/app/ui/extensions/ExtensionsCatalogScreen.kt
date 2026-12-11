@@ -1,4 +1,4 @@
-﻿package org.nemuri.app.ui.extensions
+package org.nemuri.app.ui.extensions
 
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,13 +36,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
@@ -1571,7 +1571,7 @@ private fun ExtensionIconBox(
 		if (iconModel == null) {
 			Box(contentAlignment = Alignment.Center) {
 				Icon(
-					imageVector = if (isNovel) Icons.Default.MenuBook else Icons.Default.Extension,
+					imageVector = if (isNovel) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Extension,
 					contentDescription = null,
 					tint = NemuriTheme.colors.cyan,
 					modifier = Modifier.size(22.dp),
@@ -1585,7 +1585,7 @@ private fun ExtensionIconBox(
 				error = {
 					Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
 						Icon(
-							imageVector = if (isNovel) Icons.Default.MenuBook else Icons.Default.Extension,
+							imageVector = if (isNovel) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Extension,
 							contentDescription = null,
 							tint = NemuriTheme.colors.cyan,
 							modifier = Modifier.size(20.dp),

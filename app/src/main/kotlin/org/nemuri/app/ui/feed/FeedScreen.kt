@@ -33,7 +33,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -1739,7 +1738,7 @@ private fun FeedGalleryStreamView(
 	val aspectRatio = layoutPrefs.coverAspectRatio.ratio
 	val outerPad = layoutPrefs.gutterDensity.outerPaddingDp.dp
 	val gridGap = layoutPrefs.gutterDensity.spacingDp.dp
-	val cardShape = RoundedCornerShape(safeCorner.dp)
+	val cardShape = NemuriTheme.shape(safeCorner.dp)
 	val badgeInset = cornerSafeBadgeInset(safeCorner)
 	val hInset = cornerSafeHorizontalPadding(safeCorner)
 	val bInset = cornerSafeBottomPadding(safeCorner)
@@ -2345,7 +2344,7 @@ private fun HubUpdatePosterCard(
 	val manga = entry.logItem.manga
 	val isNew = entry.logItem.isNew
 	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
-	val coverShape = RoundedCornerShape(safeCorner.dp)
+	val coverShape = NemuriTheme.shape(safeCorner.dp)
 	Column(
 		modifier = Modifier.width(112.dp),
 		verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -2439,7 +2438,7 @@ private fun ContinueReadingCard(
 	onOpenDetails: () -> Unit,
 ) {
 	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
-	val coverShape = RoundedCornerShape(safeCorner.dp)
+	val coverShape = NemuriTheme.shape(safeCorner.dp)
 	Column(
 		modifier = Modifier
 			.width(128.dp)
@@ -2462,14 +2461,14 @@ private fun ContinueReadingCard(
 			)
 			Surface(
 				color = NemuriTheme.colors.dock.copy(alpha = 0.90f),
-				shape = RoundedCornerShape(999.dp),
+				shape = NemuriTheme.pillShape(),
 				modifier = Modifier
 					.align(Alignment.BottomEnd)
 					.padding(
 						end = cornerSafeBadgeInset(safeCorner),
 						bottom = cornerSafeBadgeInset(safeCorner) + 6.dp,
 					)
-					.border(0.8.dp, NemuriTheme.colors.border, RoundedCornerShape(999.dp)),
+					.border(0.8.dp, NemuriTheme.colors.border, NemuriTheme.pillShape()),
 			) {
 				Row(
 					modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -2537,7 +2536,7 @@ private fun HubDiscoveryPosterCard(
 	onClick: () -> Unit,
 ) {
 	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
-	val coverShape = RoundedCornerShape(safeCorner.dp)
+	val coverShape = NemuriTheme.shape(safeCorner.dp)
 	Column(
 		modifier = Modifier
 			.width(114.dp)
@@ -2742,7 +2741,7 @@ private fun FeedEntryCard(
 				coverUrl = manga.coverUrl,
 				modifier = Modifier
 					.size(width = 52.dp, height = 74.dp)
-					.clip(RoundedCornerShape(thumbRadius))
+					.clip(NemuriTheme.shape(thumbRadius))
 					.nemuriSharedCover(sharedCoverKey, thumbRadius)
 					.clickable(onClick = onOpenDetails),
 			)

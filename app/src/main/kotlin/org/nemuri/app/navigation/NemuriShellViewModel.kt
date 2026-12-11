@@ -1,13 +1,17 @@
 package org.nemuri.app.navigation
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
@@ -15,7 +19,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ColorScheme
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
@@ -29,6 +35,7 @@ import org.koitharu.kotatsu.sync.SyncFeature
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.nemuri.app.core.cache.ChapterPageManifestCache
 import org.nemuri.app.core.cache.MangaSeedCache
+import org.nemuri.app.core.cover.CoverVaultManager
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 import javax.inject.Provider
@@ -70,8 +77,11 @@ private data class ExtensionTelemetry(
 
 @HiltViewModel
 class NemuriShellViewModel @Inject constructor(
+	@ApplicationContext private val appContext: Context,
 	private val settings: AppSettings,
 	private val databaseProvider: Provider<MangaDatabase>,
+	private val mangaDataRepository: MangaDataRepository,
+	private val coverVaultManager: CoverVaultManager,
 	trackingRepository: TrackingRepository,
 	extensionStoreManager: ExtensionStoreManager,
 	historyRepository: HistoryRepository,
@@ -228,6 +238,30 @@ class NemuriShellViewModel @Inject constructor(
 
 	fun showToast(message: String) {
 		toastManager.show(message)
+	}
+
+	suspend fun resolveShortcutManga(mangaId: Long): Manga? {
+		if (mangaId == 0L) return null
+		uiState.value.recentReads.firstOrNull { it.id == mangaId }?.let { return it }
+		return withContext(Dispatchers.IO) {
+			runCatching { mangaDataRepository.findMangaById(mangaId, withChapters = false) }.getOrNull()
+		}
+	}
+
+	init {
+		viewModelScope.launch(Dispatchers.IO) {
+			uiState
+				.map { state -> state.recentReads.take(3).map { it.id } to state.isIncognito }
+				.distinctUntilChanged()
+				.collect { (_, isIncognito) ->
+					NemuriLauncherShortcuts.syncRecentReadShortcuts(
+						context = appContext,
+						recentReads = uiState.value.recentReads,
+						isIncognito = isIncognito,
+						resolveCoverFile = { manga -> coverVaultManager.getShelfThumbFile(manga.coverUrl) },
+					)
+				}
+		}
 	}
 
 	private data class ContentTelemetry(
