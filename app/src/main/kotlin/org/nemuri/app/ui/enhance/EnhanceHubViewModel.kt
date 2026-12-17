@@ -591,31 +591,37 @@ class EnhanceHubViewModel @Inject constructor(
 	private fun refreshDiagnosticsInternal(forceDuplicateRescan: Boolean) {
 		duplicateCache.ensureScanned(forceRefresh = forceDuplicateRescan)
 		viewModelScope.launch(Dispatchers.IO) {
-			statsResultFlow.value = statsResultFlow.value.copy(isScanning = true)
-			val stats = runCatchingCancellable {
-				statsRepository.getStatsSnapshot(StatsPeriod.ALL, emptySet())
-			}.getOrNull()
-			val sampleCover = runCatchingCancellable {
-				val fromHistory = historyRepository.getLastOrNull()
-					?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
-				fromHistory ?: favouritesRepository.getLastManga(1)
-					.firstOrNull()
-					?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
-			}.getOrNull()
-			sampleCoverUrlFlow.value = sampleCover
-			runCatchingCancellable {
-				val hiatusSummary = hiatusMonitor.scanDormantLibrarySeries()
-				dormantCountsFlow.value = hiatusSummary.dormantCount to hiatusSummary.pausedCount
+			statsResultFlow.update { it.copy(isScanning = true) }
+			try {
+				val stats = runCatchingCancellable {
+					statsRepository.getStatsSnapshot(StatsPeriod.ALL, emptySet())
+				}.getOrNull()
+				val sampleCover = runCatchingCancellable {
+					val fromHistory = historyRepository.getLastOrNull()
+						?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
+					fromHistory ?: favouritesRepository.getLastManga(1)
+						.firstOrNull()
+						?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
+				}.getOrNull()
+				sampleCoverUrlFlow.value = sampleCover
+				runCatchingCancellable {
+					val hiatusSummary = hiatusMonitor.scanDormantLibrarySeries()
+					dormantCountsFlow.value = hiatusSummary.dormantCount to hiatusSummary.pausedCount
+				}
+				coverVaultManager.refreshStats()
+				cacheQuotaStateFlow.value = CacheQuotaTrimmer.inspectUsage(appContext) to false
+				lastCrashReportFlow.value = NemuriCrashLogger.readLastCrashReport(appContext)
+				statsResultFlow.value = EnhanceStatsResult(
+					isScanning = false,
+					totalReadingTimeMs = stats?.totalDuration ?: 0L,
+					currentStreakDays = stats?.currentStreak ?: 0,
+				)
+				if (forceDuplicateRescan) {
+					refreshActiveAiEngineLabel()
+				}
+			} finally {
+				statsResultFlow.update { it.copy(isScanning = false) }
 			}
-			coverVaultManager.refreshStats()
-			cacheQuotaStateFlow.value = CacheQuotaTrimmer.inspectUsage(appContext) to false
-			lastCrashReportFlow.value = NemuriCrashLogger.readLastCrashReport(appContext)
-			refreshActiveAiEngineLabel()
-			statsResultFlow.value = EnhanceStatsResult(
-				isScanning = false,
-				totalReadingTimeMs = stats?.totalDuration ?: 0L,
-				currentStreakDays = stats?.currentStreak ?: 0,
-			)
 		}
 	}
 
@@ -646,10 +652,13 @@ class EnhanceHubViewModel @Inject constructor(
 		if (isOptimizingCoversFlow.value) return
 		viewModelScope.launch(Dispatchers.IO) {
 			isOptimizingCoversFlow.value = true
-			val result = runCatchingCancellable { coverVaultManager.optimizeAndDedupeLibraryCovers() }.getOrNull()
-			isOptimizingCoversFlow.value = false
-			if (result != null) {
-				toastManager.show("Cover Vault: ${result.createdCount} built, ${result.dedupedRemovedCount} deduped")
+			try {
+				val result = runCatchingCancellable { coverVaultManager.optimizeAndDedupeLibraryCovers() }.getOrNull()
+				if (result != null) {
+					toastManager.show("Cover Vault: ${result.createdCount} built, ${result.dedupedRemovedCount} deduped")
+				}
+			} finally {
+				isOptimizingCoversFlow.value = false
 			}
 		}
 	}
@@ -658,18 +667,22 @@ class EnhanceHubViewModel @Inject constructor(
 		if (cacheQuotaStateFlow.value.second) return
 		viewModelScope.launch(Dispatchers.IO) {
 			cacheQuotaStateFlow.update { it.first to true }
-			val res = CacheQuotaTrimmer.trimNow(appContext, force = true)
-			coverVaultManager.refreshStats()
-			cacheQuotaStateFlow.value = res.usageAfter to false
-			val freedMb = res.freedBytes / (1024f * 1024f)
-			val label = if (freedMb >= 1f) {
-				"${freedMb.toInt()} MB freed"
-			} else if (res.freedBytes > 0L) {
-				String.format(Locale.US, "%.1f MB freed", freedMb)
-			} else {
-				"Caches within quota (30m active files protected)"
+			try {
+				val res = CacheQuotaTrimmer.trimNow(appContext, force = true)
+				coverVaultManager.refreshStats()
+				cacheQuotaStateFlow.value = res.usageAfter to false
+				val freedMb = res.freedBytes / (1024f * 1024f)
+				val label = if (freedMb >= 1f) {
+					"${freedMb.toInt()} MB freed"
+				} else if (res.freedBytes > 0L) {
+					String.format(Locale.US, "%.1f MB freed", freedMb)
+				} else {
+					"Caches within quota (30m active files protected)"
+				}
+				toastManager.show("Cache trim complete • $label")
+			} finally {
+				cacheQuotaStateFlow.update { it.first to false }
 			}
-			toastManager.show("Cache trim complete • $label")
 		}
 	}
 
@@ -684,25 +697,28 @@ class EnhanceHubViewModel @Inject constructor(
 		viewModelScope.launch(Dispatchers.IO) {
 			isSyncingCrosswalkFlow.value = true
 			crosswalkStatusMessageFlow.value = if (silent) "" else "Matching library titles & local tracker links…"
-			val res = runCatchingCancellable {
-				crosswalkResolver.matchLibraryTitlesInMemory()
-			}
-			isSyncingCrosswalkFlow.value = false
-			res.onSuccess { summary ->
-				settings.crosswalkLastSyncMs = System.currentTimeMillis()
-				duplicateCache.ensureScanned(forceRefresh = true)
-				crosswalkStatusMessageFlow.value = ""
-				if (!silent) {
-					toastManager.show(
-						"Linked ${summary.linkedLibraryManga} of ${summary.totalLibraryCount} library titles (${summary.crossSourceGroups} cross-source groups)",
-					)
+			try {
+				val res = runCatchingCancellable {
+					crosswalkResolver.matchLibraryTitlesInMemory()
 				}
-			}.onFailure { err ->
-				val msg = err.localizedMessage ?: "Crosswalk matching failed"
-				crosswalkStatusMessageFlow.value = if (silent) "" else msg
-				if (!silent) {
-					toastManager.show(msg)
+				res.onSuccess { summary ->
+					settings.crosswalkLastSyncMs = System.currentTimeMillis()
+					duplicateCache.ensureScanned(forceRefresh = true)
+					crosswalkStatusMessageFlow.value = ""
+					if (!silent) {
+						toastManager.show(
+							"Linked ${summary.linkedLibraryManga} of ${summary.totalLibraryCount} library titles (${summary.crossSourceGroups} cross-source groups)",
+						)
+					}
+				}.onFailure { err ->
+					val msg = err.localizedMessage ?: "Crosswalk matching failed"
+					crosswalkStatusMessageFlow.value = if (silent) "" else msg
+					if (!silent) {
+						toastManager.show(msg)
+					}
 				}
+			} finally {
+				isSyncingCrosswalkFlow.value = false
 			}
 		}
 	}
@@ -1088,48 +1104,56 @@ class EnhanceHubViewModel @Inject constructor(
 		if (aiTestStateFlow.value.isTesting) return
 		viewModelScope.launch(Dispatchers.IO) {
 			aiTestStateFlow.value = EnhanceAiTestState(isTesting = true, result = null)
-			val res = runCatchingCancellable {
-				aiRouterProvider.get().testActiveBackend()
-			}.getOrElse { err ->
-				AiConnectionTestResult(
-					ok = false,
-					engineName = AiMode.fromKey(settings.aiMode).label,
-					message = err.localizedMessage ?: "Backend health check failed",
-					latencyMs = 0L,
-				)
-			}
-			aiTestStateFlow.value = EnhanceAiTestState(isTesting = false, result = res)
-			val latestDiag = runCatchingCancellable {
-				aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = false)
-			}.getOrNull()
-			if (latestDiag != null) {
-				nanoStateFlow.update {
-					it.copy(
-						availability = latestDiag.availability,
-						detailMessage = latestDiag.detailMessage,
-						isChecking = false,
+			try {
+				val res = runCatchingCancellable {
+					aiRouterProvider.get().testActiveBackend()
+				}.getOrElse { err ->
+					AiConnectionTestResult(
+						ok = false,
+						engineName = AiMode.fromKey(settings.aiMode).label,
+						message = err.localizedMessage ?: "Backend health check failed",
+						latencyMs = 0L,
 					)
 				}
+				aiTestStateFlow.value = EnhanceAiTestState(isTesting = false, result = res)
+				val latestDiag = runCatchingCancellable {
+					aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = false)
+				}.getOrNull()
+				if (latestDiag != null) {
+					nanoStateFlow.update {
+						it.copy(
+							availability = latestDiag.availability,
+							detailMessage = latestDiag.detailMessage,
+							isChecking = false,
+						)
+					}
+				}
+				refreshActiveAiEngineLabel()
+				toastManager.show(
+					if (res.ok) "AI Ready: ${res.engineName} (${res.latencyMs}ms)" else res.message,
+				)
+			} finally {
+				aiTestStateFlow.update { it.copy(isTesting = false) }
 			}
-			refreshActiveAiEngineLabel()
-			toastManager.show(
-				if (res.ok) "AI Ready: ${res.engineName} (${res.latencyMs}ms)" else res.message,
-			)
 		}
 	}
 
 	fun refreshNanoStatus(forceRefresh: Boolean = true) {
 		viewModelScope.launch(Dispatchers.IO) {
 			nanoStateFlow.update { it.copy(isChecking = true) }
-			val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = forceRefresh)
-			nanoStateFlow.update {
-				it.copy(
-					availability = diag.availability,
-					detailMessage = diag.detailMessage,
-					isChecking = false,
-				)
+			try {
+				val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = forceRefresh)
+				nanoStateFlow.update {
+					it.copy(
+						availability = diag.availability,
+						detailMessage = diag.detailMessage,
+						isChecking = false,
+					)
+				}
+				refreshActiveAiEngineLabel()
+			} finally {
+				nanoStateFlow.update { it.copy(isChecking = false) }
 			}
-			refreshActiveAiEngineLabel()
 		}
 	}
 
@@ -1143,22 +1167,26 @@ class EnhanceHubViewModel @Inject constructor(
 					downloadedMb = 0L,
 				)
 			}
-			val result = aiRouterProvider.get().downloadNanoModel { bytes ->
-				nanoStateFlow.update { it.copy(downloadedMb = bytes / (1024L * 1024L)) }
-			}
-			val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = true)
-			nanoStateFlow.update {
-				it.copy(
-					isDownloading = false,
-					availability = diag.availability,
-					detailMessage = diag.detailMessage,
-				)
-			}
-			refreshActiveAiEngineLabel()
-			result.onSuccess {
-				toastManager.show("Gemini Nano model ready")
-			}.onFailure { err ->
-				toastManager.show(err.localizedMessage ?: "Gemini Nano download failed")
+			try {
+				val result = aiRouterProvider.get().downloadNanoModel { bytes ->
+					nanoStateFlow.update { it.copy(downloadedMb = bytes / (1024L * 1024L)) }
+				}
+				val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = true)
+				nanoStateFlow.update {
+					it.copy(
+						isDownloading = false,
+						availability = diag.availability,
+						detailMessage = diag.detailMessage,
+					)
+				}
+				refreshActiveAiEngineLabel()
+				result.onSuccess {
+					toastManager.show("Gemini Nano model ready")
+				}.onFailure { err ->
+					toastManager.show(err.localizedMessage ?: "Gemini Nano download failed")
+				}
+			} finally {
+				nanoStateFlow.update { it.copy(isDownloading = false) }
 			}
 		}
 	}

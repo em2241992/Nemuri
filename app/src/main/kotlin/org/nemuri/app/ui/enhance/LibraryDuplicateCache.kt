@@ -178,6 +178,8 @@ class LibraryDuplicateCache @Inject constructor(
 			)
 		}
 
+		var completed = false
+		try {
 		val favDao = db.getFavouritesDao()
 		val fingerprint = withContext(Dispatchers.IO) { favDao.findLibraryFingerprint() }
 		val (seeds, tagsByManga, trackerByManga, masterByManga) = withContext(Dispatchers.IO) {
@@ -215,6 +217,7 @@ class LibraryDuplicateCache @Inject constructor(
 				needsReviewCount = 0,
 				lastScanAtMs = System.currentTimeMillis(),
 			)
+			completed = true
 			return
 		}
 
@@ -588,6 +591,17 @@ class LibraryDuplicateCache @Inject constructor(
 			needsReviewCount = allReviewItems.size,
 			lastScanAtMs = System.currentTimeMillis(),
 		)
+		completed = true
+		} finally {
+			if (!completed) {
+				_snapshot.update {
+					it.copy(
+						isScanningTier1 = false,
+						isScanningTier2 = false,
+					)
+				}
+			}
+		}
 	}
 
 	private suspend fun hydrateSummariesBatch(

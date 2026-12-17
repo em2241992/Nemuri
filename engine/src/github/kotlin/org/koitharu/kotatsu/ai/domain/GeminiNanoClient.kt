@@ -34,9 +34,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Gemini Nano client (GitHub flavor) probing Google ML Kit GenAI Prompt (`Generation`),
- * ML Kit GenAI Summarization (`Summarization`), and optional `com.google.ai.edge.aicore`
- * with a non-throwing availability handshake, cold-service warmup retries, and session caching.
+ * Gemini Nano client (GitHub flavor) probing Google ML Kit GenAI Prompt (`Generation`) and
+ * ML Kit GenAI Summarization (`Summarization`) with a non-throwing availability handshake,
+ * cold-service warmup retries, and session caching.
  */
 @Singleton
 class GeminiNanoClient @Inject constructor(
@@ -57,7 +57,6 @@ class GeminiNanoClient @Inject constructor(
 	private var lastWarmedUpAtMs: Long = 0L
 	private var cachedBriefSummarizer: Summarizer? = null
 	private var cachedDetailedSummarizer: Summarizer? = null
-	private var cachedEdgeModel: Any? = null
 	@Volatile
 	private var cachedDiagnostics: NanoDiagnostics? = null
 	@Volatile
@@ -99,28 +98,22 @@ class GeminiNanoClient @Inject constructor(
 
 		val nowMs = System.currentTimeMillis()
 		val existingCached = cachedDiagnostics
-		if (!forceRefresh &&
-			existingCached != null &&
-			existingCached.availability == NanoAvailability.AVAILABLE &&
-			(nowMs - cachedDiagnosticsAtMs) < SESSION_CACHE_TTL_MS
-		) {
-			return@withContext existingCached
+		if (!forceRefresh && isDiagnosticsCacheFresh(existingCached, nowMs)) {
+			return@withContext existingCached!!
 		}
 
 		clientMutex.withLock {
 			if (!forceRefresh) {
 				val innerCached = cachedDiagnostics
-				if (innerCached != null &&
-					innerCached.availability == NanoAvailability.AVAILABLE &&
-					(System.currentTimeMillis() - cachedDiagnosticsAtMs) < SESSION_CACHE_TTL_MS
-				) {
-					return@withContext innerCached
+				if (isDiagnosticsCacheFresh(innerCached, System.currentTimeMillis())) {
+					return@withContext innerCached!!
 				}
 			}
 
 			var downloadableCandidate: Pair<NanoProfile, GenerativeModel>? = null
 			var downloadingCandidate: Pair<NanoProfile, GenerativeModel>? = null
 			var lastGenAiError: Throwable? = null
+			var lastPromptStatus: Int? = null
 
 			val order = buildList {
 				cachedProfile?.let(::add)
@@ -142,7 +135,9 @@ class GeminiNanoClient @Inject constructor(
 					if (existing == null) runCatching { model.close() }
 					continue
 				}
-				when (statusRes.getOrThrow()) {
+				val status = statusRes.getOrThrow()
+				lastPromptStatus = status
+				when (status) {
 					FeatureStatus.AVAILABLE -> {
 						val warmupRes = retryOnColdService {
 							withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { model.warmup() }
@@ -200,28 +195,7 @@ class GeminiNanoClient @Inject constructor(
 				}
 			}
 
-			// 2. Check optional reflective com.google.ai.edge.aicore.GenerativeModel
-			val edgeReady = tryPrepareEdgeAiCoreLocked()
-			if (edgeReady.isSuccess && edgeReady.getOrDefault(false)) {
-				closeNonMatching(downloadableCandidate?.second, downloadingCandidate?.second, keep = null)
-				val readyDiag = NanoDiagnostics(
-					availability = NanoAvailability.AVAILABLE,
-					detailMessage = READY_STATUS_TEXT,
-					activeProfileLabel = "Edge AICore",
-					aiCoreVersionName = versionName,
-					supportsOpenPrompt = true,
-					supportsSummarization = true,
-					isAiCorePackageInstalled = true,
-					deviceModelLabel = deviceLabel,
-				)
-				cachedDiagnostics = readyDiag
-				cachedDiagnosticsAtMs = System.currentTimeMillis()
-				return@withContext readyDiag
-			} else if (edgeReady.isFailure && lastGenAiError == null) {
-				lastGenAiError = edgeReady.exceptionOrNull()
-			}
-
-			// 3. Galaxy S25 (SM8750) fallback: probe task-specific ML Kit GenAI Summarization API
+			// 2. Galaxy S25 (SM8750) fallback: probe task-specific ML Kit GenAI Summarization API
 			val summarizer = getOrCreateSummarizerLocked(RecapDepth.DETAILED)
 			val sumStatusRes = if (summarizer != null) {
 				retryOnColdService {
@@ -341,7 +315,13 @@ class GeminiNanoClient @Inject constructor(
 			// com.google.android.aicore IS installed on the device: NEVER report "Unavailable on device".
 			val restrictedDiag = NanoDiagnostics(
 				availability = NanoAvailability.AICORE_INSTALLED_RESTRICTED,
-				detailMessage = buildRestrictedMessage(deviceLabel, lastGenAiError),
+				detailMessage = buildRestrictedMessage(
+					deviceLabel = deviceLabel,
+					err = lastGenAiError,
+					promptStatus = lastPromptStatus,
+					summarizerStatus = sumStatus,
+					aiCoreVersionName = versionName,
+				),
 				aiCoreVersionName = versionName,
 				isAiCorePackageInstalled = true,
 				deviceModelLabel = deviceLabel,
@@ -571,70 +551,7 @@ class GeminiNanoClient @Inject constructor(
 		}
 	}
 
-	private suspend fun tryPrepareEdgeAiCoreLocked(): Result<Boolean> {
-		val existing = cachedEdgeModel
-		if (existing != null) {
-			val prep = retryOnColdService {
-				val m = existing.javaClass.methods.firstOrNull { it.name == "prepareInferenceEngine" }
-				if (m != null) invokeReflectiveFutureOrSuspend(m, existing)
-			}
-			return prep.map { true }
-		}
-		val classes = runCatching {
-			Triple(
-				Class.forName("com.google.ai.edge.aicore.GenerationConfig\$Builder"),
-				Class.forName("com.google.ai.edge.aicore.GenerativeModel"),
-				Class.forName("com.google.ai.edge.aicore.GenerationConfig"),
-			)
-		}.getOrElse { err ->
-			return if (err is ClassNotFoundException) Result.success(false) else Result.failure(err)
-		}
-		return retryOnColdService {
-			val (cfgBuilderCls, edgeModelCls, cfgCls) = classes
-			val cfgBuilder = cfgBuilderCls.getConstructor(Context::class.java).newInstance(context)
-			val cfg = cfgBuilderCls.getMethod("build").invoke(cfgBuilder)
-			val edgeModel = edgeModelCls.getConstructor(cfgCls).newInstance(cfg)
-			val prepMethod = edgeModelCls.methods.firstOrNull { it.name == "prepareInferenceEngine" }
-			if (prepMethod != null) {
-				invokeReflectiveFutureOrSuspend(prepMethod, edgeModel)
-			}
-			cachedEdgeModel = edgeModel
-			true
-		}
-	}
-
-	private suspend fun invokeReflectiveFutureOrSuspend(
-		method: java.lang.reflect.Method,
-		target: Any,
-		vararg args: Any?,
-	): Any? {
-		val raw = method.invoke(target, *args) ?: return null
-		if (raw is com.google.common.util.concurrent.ListenableFuture<*>) {
-			return raw.await()
-		}
-		return raw
-	}
-
 	private suspend fun generateWithPromptLocked(prompt: String, maxOutputTokens: Int?): Result<String> = clientMutex.withLock {
-		val edgeModel = cachedEdgeModel
-		if (cachedClient == null && edgeModel != null) {
-			return try {
-				val genMethod = edgeModel.javaClass.methods.firstOrNull {
-					it.name == "generateContent" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
-				}
-				val resp = genMethod?.let { invokeReflectiveFutureOrSuspend(it, edgeModel, prompt) }
-				val text = resp?.javaClass?.methods?.firstOrNull { it.name == "getText" }?.invoke(resp)?.toString()?.trim().orEmpty()
-				if (text.isEmpty()) {
-					Result.failure(IllegalStateException("Gemini Nano (Edge AICore) returned an empty response"))
-				} else {
-					Result.success(text)
-				}
-			} catch (t: Throwable) {
-				if (t is CancellationException) throw t
-				Result.failure(t)
-			}
-		}
-
 		val profile = cachedProfile ?: PROFILES.first()
 		val model = cachedClient ?: runCatching { createPromptClient(profile) }.getOrElse {
 			return Result.failure(it)
@@ -764,26 +681,45 @@ class GeminiNanoClient @Inject constructor(
 			?: "Gemini Nano inference failed on $deviceLabel"
 	}
 
-	private fun buildRestrictedMessage(deviceLabel: String, err: Throwable?): String {
-		val suffix = formatGenAiError(err)?.let { " [$it]" }.orEmpty()
+	private fun isDiagnosticsCacheFresh(diag: NanoDiagnostics?, nowMs: Long): Boolean {
+		if (diag == null) return false
+		val ttlMs = when (diag.availability) {
+			NanoAvailability.AVAILABLE,
+			NanoAvailability.AICORE_INSTALLED_RESTRICTED,
+			NanoAvailability.UNAVAILABLE,
+			-> SESSION_CACHE_TTL_MS
+			NanoAvailability.DOWNLOADABLE -> DOWNLOADABLE_CACHE_TTL_MS
+			NanoAvailability.DOWNLOADING -> 0L
+		}
+		return ttlMs > 0L && (nowMs - cachedDiagnosticsAtMs) < ttlMs
+	}
+
+	private fun buildRestrictedMessage(
+		deviceLabel: String,
+		err: Throwable?,
+		promptStatus: Int? = null,
+		summarizerStatus: Int? = null,
+		aiCoreVersionName: String? = null,
+	): String {
+		val parts = buildList {
+			if (promptStatus != null || summarizerStatus != null) {
+				add("prompt=${featureStatusName(promptStatus)}")
+				add("sum=${featureStatusName(summarizerStatus)}")
+			}
+			aiCoreVersionName?.takeIf { it.isNotBlank() }?.let { add("aicore=$it") }
+			formatGenAiError(err)?.let { add(it) }
+		}
+		val suffix = if (parts.isNotEmpty()) " [${parts.joinToString(", ")}]" else ""
 		return "🟠 AICore Installed on $deviceLabel — Enable \"AICore Persistent\" in Android Developer Options (Auto-routing via Local LiteRT/GGUF when locked)$suffix"
 	}
 
-	private fun isKnownFlagshipAiCoreHardware(): Boolean {
-		val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-			Build.SOC_MODEL.orEmpty().uppercase(Locale.ROOT)
-		} else {
-			Build.HARDWARE.orEmpty().uppercase(Locale.ROOT)
-		}
-		val model = Build.MODEL.orEmpty().uppercase(Locale.ROOT)
-		return soc.contains("SM8750") ||
-			soc.contains("SM8650") ||
-			soc.contains("TENSOR") ||
-			model.startsWith("SM-S93") ||
-			model.startsWith("SM-S92") ||
-			model.contains("PIXEL 8") ||
-			model.contains("PIXEL 9") ||
-			model.contains("PIXEL 10")
+	private fun featureStatusName(status: Int?): String = when (status) {
+		FeatureStatus.AVAILABLE -> "AVAILABLE"
+		FeatureStatus.DOWNLOADABLE -> "DOWNLOADABLE"
+		FeatureStatus.DOWNLOADING -> "DOWNLOADING"
+		FeatureStatus.UNAVAILABLE -> "UNAVAILABLE"
+		null -> "ERR"
+		else -> status.toString()
 	}
 
 	/**
@@ -861,6 +797,7 @@ class GeminiNanoClient @Inject constructor(
 		const val AICORE_IPC_TIMEOUT_MS = 15_000L
 		const val AICORE_INFERENCE_TIMEOUT_MS = 20_000L
 		const val WARMUP_TTL_MS = 60_000L
+		const val DOWNLOADABLE_CACHE_TTL_MS = 30_000L
 		const val SESSION_CACHE_TTL_MS = 300_000L
 		const val GENAI_ERR_BUSY = 9
 		const val GENAI_ERR_REQUEST_TOO_LARGE = 12

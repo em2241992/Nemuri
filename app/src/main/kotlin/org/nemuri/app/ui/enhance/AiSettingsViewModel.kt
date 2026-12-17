@@ -255,13 +255,17 @@ class AiSettingsViewModel @Inject constructor(
 	fun refreshNanoStatus(forceRefresh: Boolean = true) {
 		viewModelScope.launch(Dispatchers.IO) {
 			dynamicState.update { it.copy(isCheckingNano = true) }
-			val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = forceRefresh)
-			dynamicState.update {
-				it.copy(
-					nanoAvailability = diag.availability,
-					nanoDiagnosticMessage = diag.detailMessage,
-					isCheckingNano = false,
-				)
+			try {
+				val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = forceRefresh)
+				dynamicState.update {
+					it.copy(
+						nanoAvailability = diag.availability,
+						nanoDiagnosticMessage = diag.detailMessage,
+						isCheckingNano = false,
+					)
+				}
+			} finally {
+				dynamicState.update { it.copy(isCheckingNano = false) }
 			}
 		}
 	}
@@ -276,22 +280,26 @@ class AiSettingsViewModel @Inject constructor(
 					nanoDownloadedMb = 0L,
 				)
 			}
-			val result = aiRouterProvider.get().downloadNanoModel { bytes ->
-				val mb = bytes / (1024L * 1024L)
-				dynamicState.update { it.copy(nanoDownloadedMb = mb) }
-			}
-			val diag = aiRouterProvider.get().checkNanoDiagnostics()
-			dynamicState.update {
-				it.copy(
-					isDownloadingNano = false,
-					nanoAvailability = diag.availability,
-					nanoDiagnosticMessage = diag.detailMessage,
-				)
-			}
-			result.onSuccess {
-				toastManager.show("Gemini Nano model downloaded")
-			}.onFailure { err ->
-				toastManager.show(err.localizedMessage ?: "Gemini Nano download failed")
+			try {
+				val result = aiRouterProvider.get().downloadNanoModel { bytes ->
+					val mb = bytes / (1024L * 1024L)
+					dynamicState.update { it.copy(nanoDownloadedMb = mb) }
+				}
+				val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = true)
+				dynamicState.update {
+					it.copy(
+						isDownloadingNano = false,
+						nanoAvailability = diag.availability,
+						nanoDiagnosticMessage = diag.detailMessage,
+					)
+				}
+				result.onSuccess {
+					toastManager.show("Gemini Nano model downloaded")
+				}.onFailure { err ->
+					toastManager.show(err.localizedMessage ?: "Gemini Nano download failed")
+				}
+			} finally {
+				dynamicState.update { it.copy(isDownloadingNano = false) }
 			}
 		}
 	}
@@ -376,17 +384,21 @@ class AiSettingsViewModel @Inject constructor(
 		if (dynamicState.value.isTestingConnection) return
 		viewModelScope.launch(Dispatchers.IO) {
 			dynamicState.update { it.copy(isTestingConnection = true, testResult = null) }
-			val res = aiRouterProvider.get().testActiveBackend()
-			val latestDiag = runCatching {
-				aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = false)
-			}.getOrNull()
-			dynamicState.update { state ->
-				state.copy(
-					isTestingConnection = false,
-					testResult = res,
-					nanoAvailability = latestDiag?.availability ?: state.nanoAvailability,
-					nanoDiagnosticMessage = latestDiag?.detailMessage ?: state.nanoDiagnosticMessage,
-				)
+			try {
+				val res = aiRouterProvider.get().testActiveBackend()
+				val latestDiag = runCatching {
+					aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = false)
+				}.getOrNull()
+				dynamicState.update { state ->
+					state.copy(
+						isTestingConnection = false,
+						testResult = res,
+						nanoAvailability = latestDiag?.availability ?: state.nanoAvailability,
+						nanoDiagnosticMessage = latestDiag?.detailMessage ?: state.nanoDiagnosticMessage,
+					)
+				}
+			} finally {
+				dynamicState.update { it.copy(isTestingConnection = false) }
 			}
 		}
 	}
