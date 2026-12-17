@@ -1,0 +1,96 @@
+name: CI Verify & Room Schema Export
+
+on:
+  pull_request:
+    branches:
+      - main
+      - master
+  push:
+    branches-ignore:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      export_room_schema:
+        description: 'Run KSP Room schema export and commit updated engine/schemas/*.json back to the current branch'
+        type: boolean
+        required: false
+        default: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify KSP, Unit Tests & F-Droid Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with recursive submodules
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Export Room schemas (KSP)
+        run: ./gradlew :engine:kspGithubDebugKotlin --max-workers=2 --no-daemon --stacktrace
+
+      - name: Commit exported Room schema JSON (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.export_room_schema == true
+        run: |
+          if [ -n "$(git status --porcelain engine/schemas)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add engine/schemas
+            git commit -m "chore(db): export Room schema JSON via KSP"
+            git push
+          else
+            echo "No Room schema JSON changes to commit."
+          fi
+
+      - name: Run unit & Room schema parity tests
+        run: ./gradlew :engine:testGithubDebugUnitTest :app:testGithubDebugUnitTest --max-workers=2 --no-daemon --stacktrace
+
+      - name: Verify F-Droid flavor compilation
+        run: ./gradlew :app:compileFdroidReleaseKotlin --max-workers=2 --no-daemon --stacktrace
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nemuri-Unit-Test-Reports
+          path: |
+            engine/build/test-results/
+            app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload exported Room schemas (if modified)
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nemuri-Exported-Room-Schemas
+          path: engine/schemas/
+          if-no-files-found: ignore
+          retention-days: 14
