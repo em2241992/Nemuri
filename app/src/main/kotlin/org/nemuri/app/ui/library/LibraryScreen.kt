@@ -525,7 +525,7 @@ fun LibraryScreen(
 						.padding(horizontal = 16.dp, vertical = 4.dp),
 				) {
 					Text(
-						text = "ã€°ï¸ Resonance Matches (${uiState.items.size})",
+						text = "〰️ Resonance Matches (${uiState.items.size})",
 						style = MaterialTheme.typography.labelSmall,
 						fontWeight = FontWeight.Bold,
 						color = NemuriTheme.colors.cyan,
@@ -868,7 +868,7 @@ fun LibraryScreen(
 								modifier = Modifier.size(14.dp),
 							)
 							Text(
-								text = if (isVisualDiagram) "Visual â†” Compact" else "Compact â†” Visual",
+								text = if (isVisualDiagram) "Visual ↔ Compact" else "Compact ↔ Visual",
 								style = MaterialTheme.typography.labelSmall,
 								fontWeight = FontWeight.SemiBold,
 								color = NemuriTheme.colors.cyan,
@@ -1191,7 +1191,7 @@ fun LibraryScreen(
 					lastEnabledQuickMode = layoutPrefs.quickScrollButtonsMode
 				}
 				LibraryBadgeToggleRow(
-					title = "Floating â–² / â–¼ Scroll Buttons",
+					title = "Floating ▲ / ▼ Scroll Buttons",
 					subtitle = "Show quick jump-to-top / bottom capsule on long lists",
 					checked = layoutPrefs.quickScrollButtonsMode != QuickScrollButtonsMode.OFF,
 					onCheckedChange = { enabled ->

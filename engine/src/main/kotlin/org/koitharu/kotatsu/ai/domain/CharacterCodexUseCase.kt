@@ -188,7 +188,7 @@ class CharacterCodexUseCase @Inject constructor(
 		altTitles: List<String> = emptyList(),
 	): List<String> = withContext(Dispatchers.IO) {
 		val candidates = (listOf(title) + altTitles)
-			.map { TitleNormalizer.toCleanQuery(it) }
+			.map { raw -> runCatching { TitleNormalizer.toCleanQuery(raw) }.getOrDefault(raw.trim()) }
 			.filter { it.length >= 2 }
 			.distinct()
 			.take(2)

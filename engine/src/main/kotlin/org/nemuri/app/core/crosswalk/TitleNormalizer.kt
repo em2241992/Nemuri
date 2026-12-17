@@ -9,7 +9,7 @@ import java.util.Locale
  */
 object TitleNormalizer {
 
-	private val BRACKETED_TAG_REGEX = Regex("""(\[[^\]\r\n]*]|\([^\)\r\n]*\)|\{[^}\r\n]*}|【[^】\r\n]*】|（[^）\r\n]*）)""")
+	private val BRACKETED_TAG_REGEX = Regex("""(\[[^\]\r\n]*\]|\([^\)\r\n]*\)|\{[^\}\r\n]*\}|【[^】\r\n]*】|（[^）\r\n]*）)""")
 	private val EDITION_QUALIFIER_REGEX = Regex(
 		"""\b(official|colored|full\s*color|uncensored|digital|remastered|webtoon|raw|hd)\b""",
 		RegexOption.IGNORE_CASE,

@@ -33,7 +33,7 @@ data class ParsedTitleSignature(
 
 object TitleSignatureParser {
 
-	private val BRACKET_SEGMENT_REGEX = Regex("""\[([^\]]+)]|\(([^)]+)\)|\{([^}]+)}|【([^】]+)】|《([^》]+)》|（([^）]+)）""")
+	private val BRACKET_SEGMENT_REGEX = Regex("""\[([^\]]+)\]|\(([^)]+)\)|\{([^\}]+)\}|【([^】]+)】|《([^》]+)》|（([^）]+)）""")
 
 	private val COLORED_REGEX = Regex(
 		"""\b(full[\s-]*colou?r(?:ed)?|digital[\s-]*colou?r(?:ed)?|fan[\s-]*colou?r(?:ed)?|official[\s-]*colou?r(?:ed)?|colou?red(?:\s+edition|\s+ver\.?)?|all[\s-]*colou?r)\b""",
@@ -56,7 +56,7 @@ object TitleSignatureParser {
 	)
 
 	private val NOVEL_TITLE_MARKER_REGEX = Regex(
-		"""(?:\b(?:light|web)\s*novel\b|\[\s*(?:ln|wn)\s*]|\(\s*(?:ln|wn)\s*\))""",
+		"""(?:\b(?:light|web)\s*novel\b|\[\s*(?:ln|wn)\s*\]|\(\s*(?:ln|wn)\s*\))""",
 		RegexOption.IGNORE_CASE,
 	)
 	private val BRACKET_YEAR_REGEX = Regex("""^(19[5-9][0-9]|20[0-4][0-9])$""")

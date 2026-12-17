@@ -1390,7 +1390,7 @@ private fun ChallengeActionView(
 
 private fun SortOrder.displayLabel(): String = when (this) {
 	SortOrder.POPULARITY -> "Popular"
-	SortOrder.POPULARITY_ASC -> "Popularity â†‘"
+	SortOrder.POPULARITY_ASC -> "Popularity ↑"
 	SortOrder.UPDATED -> "Latest"
 	SortOrder.UPDATED_ASC -> "Oldest Update"
 	SortOrder.NEWEST -> "Newest"
@@ -1400,7 +1400,7 @@ private fun SortOrder.displayLabel(): String = when (this) {
 	SortOrder.ALPHABETICAL -> "A–Z"
 	SortOrder.ALPHABETICAL_DESC -> "Z–A"
 	SortOrder.ADDED -> "Recently Added"
-	SortOrder.ADDED_ASC -> "Added â†‘"
+	SortOrder.ADDED_ASC -> "Added ↑"
 	SortOrder.RELEVANCE -> "Relevance"
 	SortOrder.POPULARITY_HOUR -> "Popular (Hour)"
 	SortOrder.POPULARITY_TODAY -> "Popular (Today)"

@@ -28,7 +28,7 @@ private const val MAX_PARALLELISM = 4
 private const val PER_SOURCE_TIMEOUT_MS = 12_000L
 private const val MATCH_THRESHOLD = 0.2f
 private const val MIN_LOOSE_LENGTH = 4
-private val BRACKETED = Regex("""\([^)]*\)|\[[^]]*]""")
+private val BRACKETED = Regex("""\([^)]*\)|\[[^\]]*\]""")
 private val NON_WORD = Regex("""[^\p{L}\p{N}]+""")
 
 /** Title and alt titles, lowercased, without bracketed notes, punctuation or a leading "the". */

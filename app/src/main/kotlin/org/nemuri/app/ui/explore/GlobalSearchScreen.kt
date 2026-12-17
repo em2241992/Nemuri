@@ -456,7 +456,7 @@ fun GlobalSearchScreen(
 								horizontalArrangement = Arrangement.SpaceBetween,
 							) {
 								Text(
-									text = "ã€°ï¸ Library Resonance Matches",
+									text = "〰️ Library Resonance Matches",
 									style = MaterialTheme.typography.titleSmall,
 									color = NemuriTheme.colors.cyan,
 								)
