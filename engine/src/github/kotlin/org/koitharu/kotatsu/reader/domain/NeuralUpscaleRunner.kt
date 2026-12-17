@@ -1484,6 +1484,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		featherY: Int = 0,
 		dstPixels: IntArray,
 	) {
+		val outTileW = min(cw * TARGET_SCALE, dstW - dstX0)
 		val outTileH = min(ch * TARGET_SCALE, dstH - dstY0)
 		if (outTileW <= 0 || outTileH <= 0) return
 		val planeG = outPlane

@@ -200,6 +200,8 @@ class AutoFixUseCase @Inject constructor(
 		send(prevValue)
 	}.lastOrNull()
 
+	class NoAlternativesException(val seed: ParcelableManga) : NoSuchElementException()
+
 	private companion object {
 		const val SEED_DETAILS_TIMEOUT_MS = 5_000L
 	}
