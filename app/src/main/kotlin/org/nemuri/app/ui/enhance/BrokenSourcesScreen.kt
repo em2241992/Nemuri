@@ -180,8 +180,8 @@ fun BrokenSourcesScreen(
 									val expanded = uiState.expandedSourceName == item.sourceName
 									val loadedTitles = uiState.titlesBySource[item.sourceName]
 									val includedCount = loadedTitles?.count { it.id !in uiState.excludedMangaIds } ?: item.mangaCount
-									val cardShape = NemuriTheme.shapes.cardShape
 									item(key = "src_${item.sourceName}") {
+										val cardShape = NemuriTheme.shapes.cardShape
 										Surface(
 											color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
 											shape = cardShape,

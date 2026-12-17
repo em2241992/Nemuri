@@ -69,6 +69,7 @@ import org.nemuri.app.core.cover.CoverVaultManager
 import org.nemuri.app.core.os.HapticStrength
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
+import org.koitharu.kotatsu.core.model.getLocale
 import org.koitharu.kotatsu.core.model.getLocalizedTitle
 import org.koitharu.kotatsu.core.model.getPreferredBranch
 import org.koitharu.kotatsu.core.model.getTitle
@@ -1987,7 +1988,7 @@ class ReaderViewModel @Inject constructor(
 			}
 			val (bmp, effectiveNormRect) = decodedPair
 			try {
-				val locale = _uiState.value.manga?.source?.getLocale()
+				val locale = _uiState.value.manga?.source?.getLocale()?.language
 				val res = pageOcrTranslationEngine.translateRegion(bmp, effectiveNormRect, sourceLocale = locale)
 				val current = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)
 				if (current?.id == page.id) {
@@ -2029,7 +2030,7 @@ class ReaderViewModel @Inject constructor(
 				return@launch
 			}
 			try {
-				val locale = _uiState.value.manga?.source?.getLocale()
+				val locale = _uiState.value.manga?.source?.getLocale()?.language
 				val res = pageOcrTranslationEngine.translateFullPage(
 					page.chapterId,
 					page.index,
