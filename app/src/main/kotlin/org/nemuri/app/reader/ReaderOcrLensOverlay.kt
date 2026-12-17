@@ -43,6 +43,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import org.koitharu.kotatsu.ai.domain.FullPageOcrResult
 import org.koitharu.kotatsu.ai.domain.NormalizedRectF
 import org.koitharu.kotatsu.ai.domain.SpotOcrTranslation
+import org.koitharu.kotatsu.reader.domain.UpscaleEffect
 import org.nemuri.app.ui.theme.NemuriTheme
 import kotlin.math.max
 import kotlin.math.min
@@ -66,6 +69,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ReaderOcrLensOverlay(
 	pageKey: Any = Unit,
+	pageId: Long? = null,
 	isSpotLensActive: Boolean,
 	isFullPageVisible: Boolean,
 	isTranslatingSpot: Boolean,
@@ -87,6 +91,7 @@ fun ReaderOcrLensOverlay(
 	var dragStart by remember(pageKey) { mutableStateOf<Offset?>(null) }
 	var dragEnd by remember(pageKey) { mutableStateOf<Offset?>(null) }
 	var lastSelectionNorm by remember(pageKey) { mutableStateOf<NormalizedRectF?>(null) }
+	var overlayPosInWindow by remember { mutableStateOf(Offset.Zero) }
 
 	androidx.compose.runtime.LaunchedEffect(pageKey, spotTranslation, isTranslatingSpot) {
 		if (spotTranslation == null && !isTranslatingSpot && dragStart == null) {
@@ -94,16 +99,27 @@ fun ReaderOcrLensOverlay(
 		}
 	}
 
-	BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+	BoxWithConstraints(
+		modifier = modifier
+			.fillMaxSize()
+			.onGloballyPositioned { coords ->
+				overlayPosInWindow = coords.positionInWindow()
+			},
+	) {
 		val density = LocalDensity.current
 		val widthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
 		val heightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+		val imgWinBounds = pageId?.let { UpscaleEffect.imageBoundsInWindow(it) }
+		val imgLeft = if (imgWinBounds != null) imgWinBounds.left - overlayPosInWindow.x else 0f
+		val imgTop = if (imgWinBounds != null) imgWinBounds.top - overlayPosInWindow.y else 0f
+		val imgWidth = if (imgWinBounds != null) (imgWinBounds.right - imgWinBounds.left).coerceAtLeast(1f) else widthPx
+		val imgHeight = if (imgWinBounds != null) (imgWinBounds.bottom - imgWinBounds.top).coerceAtLeast(1f) else heightPx
 
 		// 1. Non-destructive Full-Page Translated Pills
 		if (isFullPageVisible && fullPageResult != null) {
 			fullPageResult.blocks.forEach { block ->
-				val xPx = (block.box.left * widthPx).roundToInt().coerceIn(8, (widthPx - 120).roundToInt().coerceAtLeast(8))
-				val yPx = (block.box.top * heightPx).roundToInt().coerceIn(8, (heightPx - 64).roundToInt().coerceAtLeast(8))
+				val xPx = (imgLeft + block.box.left * imgWidth).roundToInt().coerceIn(8, (widthPx - 120).roundToInt().coerceAtLeast(8))
+				val yPx = (imgTop + block.box.top * imgHeight).roundToInt().coerceIn(8, (heightPx - 64).roundToInt().coerceAtLeast(8))
 				Surface(
 					color = Color.Black.copy(alpha = 0.84f),
 					shape = NemuriTheme.shape(8.dp),
@@ -132,7 +148,7 @@ fun ReaderOcrLensOverlay(
 				modifier = Modifier
 					.fillMaxSize()
 					.background(Color.Black.copy(alpha = 0.16f))
-					.pointerInput(widthPx, heightPx) {
+					.pointerInput(imgLeft, imgTop, imgWidth, imgHeight) {
 						detectDragGestures(
 							onDragStart = { start ->
 								dragStart = start
@@ -149,10 +165,10 @@ fun ReaderOcrLensOverlay(
 								dragStart = null
 								dragEnd = null
 								if (s != null && e != null) {
-									val left = (min(s.x, e.x) / widthPx).coerceIn(0f, 1f)
-									val top = (min(s.y, e.y) / heightPx).coerceIn(0f, 1f)
-									val right = (max(s.x, e.x) / widthPx).coerceIn(0f, 1f)
-									val bottom = (max(s.y, e.y) / heightPx).coerceIn(0f, 1f)
+									val left = ((min(s.x, e.x) - imgLeft) / imgWidth).coerceIn(0f, 1f)
+									val top = ((min(s.y, e.y) - imgTop) / imgHeight).coerceIn(0f, 1f)
+									val right = ((max(s.x, e.x) - imgLeft) / imgWidth).coerceIn(0f, 1f)
+									val bottom = ((max(s.y, e.y) - imgTop) / imgHeight).coerceIn(0f, 1f)
 									if ((right - left) >= 0.03f && (bottom - top) >= 0.02f) {
 										val norm = NormalizedRectF(left, top, right, bottom)
 										lastSelectionNorm = norm
@@ -173,19 +189,19 @@ fun ReaderOcrLensOverlay(
 						val s = dragStart!!
 						val e = dragEnd!!
 						NormalizedRectF(
-							left = (min(s.x, e.x) / size.width).coerceIn(0f, 1f),
-							top = (min(s.y, e.y) / size.height).coerceIn(0f, 1f),
-							right = (max(s.x, e.x) / size.width).coerceIn(0f, 1f),
-							bottom = (max(s.y, e.y) / size.height).coerceIn(0f, 1f),
+							left = ((min(s.x, e.x) - imgLeft) / imgWidth).coerceIn(0f, 1f),
+							top = ((min(s.y, e.y) - imgTop) / imgHeight).coerceIn(0f, 1f),
+							right = ((max(s.x, e.x) - imgLeft) / imgWidth).coerceIn(0f, 1f),
+							bottom = ((max(s.y, e.y) - imgTop) / imgHeight).coerceIn(0f, 1f),
 						)
 					} else {
 						lastSelectionNorm
 					}
 					if (activeNorm != null) {
-						val tl = Offset(activeNorm.left * size.width, activeNorm.top * size.height)
+						val tl = Offset(imgLeft + activeNorm.left * imgWidth, imgTop + activeNorm.top * imgHeight)
 						val rectSize = Size(
-							(activeNorm.right - activeNorm.left) * size.width,
-							(activeNorm.bottom - activeNorm.top) * size.height,
+							(activeNorm.right - activeNorm.left) * imgWidth,
+							(activeNorm.bottom - activeNorm.top) * imgHeight,
 						)
 						drawRect(
 							color = cyan.copy(alpha = 0.18f),

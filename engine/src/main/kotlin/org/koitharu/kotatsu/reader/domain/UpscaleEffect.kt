@@ -89,6 +89,23 @@ object UpscaleEffect {
 		return Viewport(ssiv.scale, center.x, center.y)
 	}
 
+	fun imageBoundsInWindow(pageId: Long): android.graphics.RectF? {
+		val ssiv = views[pageId]?.get() ?: return null
+		if (!ssiv.isReady || !ssiv.isShown || ssiv.sWidth <= 0 || ssiv.sHeight <= 0) {
+			return null
+		}
+		val tl = ssiv.sourceToViewCoord(0f, 0f) ?: return null
+		val br = ssiv.sourceToViewCoord(ssiv.sWidth.toFloat(), ssiv.sHeight.toFloat()) ?: return null
+		val loc = IntArray(2)
+		ssiv.getLocationInWindow(loc)
+		val left = loc[0] + minOf(tl.x, br.x)
+		val top = loc[1] + minOf(tl.y, br.y)
+		val right = loc[0] + maxOf(tl.x, br.x)
+		val bottom = loc[1] + maxOf(tl.y, br.y)
+		if (right - left < 1f || bottom - top < 1f) return null
+		return android.graphics.RectF(left, top, right, bottom)
+	}
+
 	@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 	fun create(scale: Float): RenderEffect? = create(
 		scale = scale,
@@ -144,11 +161,7 @@ object UpscaleEffect {
 		when (config.preset) {
 			ReaderShaderPreset.OFF -> Unit
 			ReaderShaderPreset.ANIME4K -> {
-				val passes = when {
-					scale >= 3f -> 4
-					scale >= 2f -> 3
-					else -> 2
-				}
+				val passes = if (scale >= 3f) 3 else 2
 				repeat(passes) {
 					appendPass(ANIME4K_AGSL) {
 						setFloatUniform("strength", strength)
@@ -241,6 +254,11 @@ object UpscaleEffect {
 			float l41 = lum(fc + float2(-px, 2.0 * px));
 			float l42 = lum(fc + float2(0.0, 2.0 * px));
 			float l43 = lum(fc + float2(px, 2.0 * px));
+
+			// Protect thin 1px dark ink strokes & kanji stems from erosion
+			if (l22 < 0.35 && l22 + 0.12 < min(l12, l32) && l22 + 0.12 < min(l21, l23)) {
+				return half4(cmc);
+			}
 
 			float atl = 1.0 - clamp(abs(l12 - l10) + abs(l21 - l01), 0.0, 1.0);
 			float atc = 1.0 - clamp(abs(l13 - l11) + abs(l22 - l02), 0.0, 1.0);
@@ -362,9 +380,9 @@ object UpscaleEffect {
 			float minL = min(min(lb, lh), min(ld, lf));
 			float maxL = max(max(lb, lh), max(ld, lf));
 
-			// Compute halo-free negative lobe limit per RCAS
+			// Compute halo-free negative lobe limit per AMD RCAS
 			float hitMin = min(minL, le) / max(4.0 * maxL, 0.0001);
-			float hitMax = (1.0 - max(maxL, le)) / max(4.0 * minL - 4.0, -0.0001);
+			float hitMax = (1.0 - max(maxL, le)) / min(4.0 * minL - 4.0, -0.0001);
 			float lobe = max(-hitMin, hitMax);
 			float weight = max(-0.1875 * clamp(sharpness, 0.0, 1.0), min(lobe, 0.0)) * 0.9;
 
@@ -402,28 +420,36 @@ object UpscaleEffect {
 			float3 c7 = float4(src.eval(fc + float2(0.0, px))).rgb;
 			float3 c8 = float4(src.eval(fc + float2(px, px))).rgb;
 
-			// Smooth mid-tone screentones while locking hard edges via luma range weights
-			float sigma = 0.28;
-			float w1 = exp(-pow((luma(c1) - lc) / sigma, 2.0));
-			float w2 = exp(-pow((luma(c2) - lc) / sigma, 2.0));
-			float w3 = exp(-pow((luma(c3) - lc) / sigma, 2.0));
-			float w4 = exp(-pow((luma(c4) - lc) / sigma, 2.0));
-			float w5 = exp(-pow((luma(c5) - lc) / sigma, 2.0));
-			float w6 = exp(-pow((luma(c6) - lc) / sigma, 2.0));
-			float w7 = exp(-pow((luma(c7) - lc) / sigma, 2.0));
-			float w8 = exp(-pow((luma(c8) - lc) / sigma, 2.0));
+			// Smooth oscillatory halftone dot grids & block haze while locking continuous ink strokes
+			float l1 = luma(c1); float l2 = luma(c2); float l3 = luma(c3);
+			float l4 = luma(c4); float l5 = luma(c5);
+			float l6 = luma(c6); float l7 = luma(c7); float l8 = luma(c8);
+			float sigma = 0.34;
+			float w1 = exp(-pow((l1 - lc) / sigma, 2.0));
+			float w2 = exp(-pow((l2 - lc) / sigma, 2.0));
+			float w3 = exp(-pow((l3 - lc) / sigma, 2.0));
+			float w4 = exp(-pow((l4 - lc) / sigma, 2.0));
+			float w5 = exp(-pow((l5 - lc) / sigma, 2.0));
+			float w6 = exp(-pow((l6 - lc) / sigma, 2.0));
+			float w7 = exp(-pow((l7 - lc) / sigma, 2.0));
+			float w8 = exp(-pow((l8 - lc) / sigma, 2.0));
 
 			float wSum = 1.0 + w1 + w2 + w3 + w4 + w5 + w6 + w7 + w8;
 			float3 blurred = (center + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4 + c5 * w5 + c6 * w6 + c7 * w7 + c8 * w8) / wSum;
 
-			// Reduce descreen effect on deep black ink lines so fine linework stays razor sharp
-			float inkProtect = smoothstep(0.12, 0.36, lc);
-			float3 outColor = mix(center, blurred, strength * inkProtect);
+			// Suppress smoothing along strong directional ink borders; emphasize isotropic dot oscillation
+			float gx = abs(l5 - l4);
+			float gy = abs(l7 - l2);
+			float aniso = abs(gx - gy) / (gx + gy + 0.02);
+			float osc = abs((l2 + l4 + l5 + l7) * 0.25 - lc);
+			float halftoneBias = mix(0.45, 1.0, smoothstep(0.03, 0.20, osc) * (1.0 - aniso * 0.55));
+			float inkProtect = smoothstep(0.18, 0.42, lc);
+			float3 outColor = mix(center, blurred, clamp(strength * inkProtect * halftoneBias, 0.0, 1.0));
 			return half4(outColor, 1.0);
 		}
 	""".trimIndent()
 
-	// Crisp Ink & Paper Levels (deepens washed-out gray ink and brightens muddy scan backgrounds)
+	// Crisp Ink & Paper Scan Cleaner (deepens faded ink, cleans gray/yellowed paper, suppresses bubble noise)
 	private val INK_LEVELS_AGSL = """
 		uniform shader src;
 		uniform float strength;
@@ -431,15 +457,28 @@ object UpscaleEffect {
 		half4 main(float2 fc) {
 			float3 c = float4(src.eval(fc)).rgb;
 			float lum = max(dot(c, float3(0.299, 0.587, 0.114)), 0.0001);
+			float maxC = max(c.r, max(c.g, c.b));
+			float minC = min(c.r, min(c.g, c.b));
+			float sat = maxC - minC;
 
-			float blackPoint = mix(0.0, 0.075, strength);
-			float whitePoint = mix(1.0, 0.925, strength);
+			// Safer black/white stretch preserves delicate 5%-85% screentones while cleaning scan haze
+			float blackPoint = mix(0.0, 0.055, strength);
+			float whitePoint = mix(1.0, 0.935, strength);
 			float stretched = clamp((lum - blackPoint) / max(whitePoint - blackPoint, 0.1), 0.0, 1.0);
 
-			// Gentle S-curve in shadows & paper highlights
-			float curved = mix(stretched, stretched * stretched * (3.0 - 2.0 * stretched), strength * 0.45);
-			float ratio = curved / lum;
+			// Subtle S-curve + highlight mosquito-noise cleanup near paper white
+			float curved = mix(stretched, stretched * stretched * (3.0 - 2.0 * stretched), strength * 0.42);
+			float bubbleClean = smoothstep(0.92, 0.985, curved) * strength * 0.45;
+			curved = mix(curved, 1.0, bubbleClean);
+
+			// Prevent RGB channel clipping hue-shifts on saturated webtoon panels
+			float maxRatio = 1.0 / max(maxC, 0.0001);
+			float ratio = min(curved / lum, mix(maxRatio, 4.0, 1.0 - smoothstep(0.06, 0.22, sat)));
 			float3 outColor = clamp(c * ratio, 0.0, 1.0);
+
+			// De-yellow warm/aged scan paper only on near-white low-saturation pixels
+			float paperNeutralize = smoothstep(0.76, 0.92, lum) * (1.0 - smoothstep(0.03, 0.14, sat)) * strength * 0.85;
+			outColor = mix(outColor, float3(curved), paperNeutralize);
 			return half4(outColor, 1.0);
 		}
 	""".trimIndent()
@@ -469,13 +508,26 @@ object UpscaleEffect {
 			float lw  = luma(w);                     float le  = luma(e);
 			float lsw = luma(sw); float ls = luma(s); float lse = luma(se);
 
-			// Sobel gradients & 2D structure tensor for dominant stroke tangent
-			float gx = (lne + 2.0 * le + lse) - (lnw + 2.0 * lw + lsw);
-			float gy = (lsw + 2.0 * ls + lse) - (lnw + 2.0 * ln + lne);
-			float mag = sqrt(gx * gx + gy * gy);
-			float coherence = clamp(mag * 1.4, 0.0, 1.0);
+			// 2D structure tensor over 3x3 cross to separate continuous lines from isotropic halftone dots
+			float gxC = (lne + 2.0 * le + lse) - (lnw + 2.0 * lw + lsw);
+			float gyC = (lsw + 2.0 * ls + lse) - (lnw + 2.0 * ln + lne);
+			float gxN = (lne - lnw); float gyN = (luma(c) - ln) * 2.0;
+			float gxS = (lse - lsw); float gyS = (ls - luma(c)) * 2.0;
+			float gxW = (luma(c) - lw) * 2.0; float gyW = (lsw - lnw);
+			float gxE = (le - luma(c)) * 2.0; float gyE = (lse - lne);
 
-			float2 tangent = float2(-gy, gx);
+			float jxx = gxC * gxC * 2.0 + gxN * gxN + gxS * gxS + gxW * gxW + gxE * gxE;
+			float jyy = gyC * gyC * 2.0 + gyN * gyN + gyS * gyS + gyW * gyW + gyE * gyE;
+			float jxy = gxC * gyC * 2.0 + gxN * gyN + gxS * gyS + gxW * gyW + gxE * gyE;
+			float trace = jxx + jyy + 0.0001;
+			float diff = jxx - jyy;
+			float anisotropy = clamp(sqrt(diff * diff + 4.0 * jxy * jxy) / trace, 0.0, 1.0);
+			float dotProtect = smoothstep(0.28, 0.72, anisotropy);
+
+			float mag = sqrt(gxC * gxC + gyC * gyC);
+			float coherence = clamp(mag * 1.4, 0.0, 1.0) * dotProtect;
+
+			float2 tangent = float2(-gyC, gxC);
 			float tLen = max(length(tangent), 0.0001);
 			tangent /= tLen;
 
@@ -534,8 +586,10 @@ object UpscaleEffect {
 			float3 mx = max(max(n, s), max(w, e));
 			mx = max(mx, c);
 
-			// Strict local min/max clamp keeps screentones & fine text free of overshoot halos
-			float3 refined = clamp(c + residual * gain, mn, mx);
+			// Allow controlled dark-stroke overshoot so faded 1-2px ink centers darken cleanly without halos
+			float darkAllow = (1.0 - smoothstep(0.0, 0.55, lc)) * 0.08 * strength;
+			float lightAllow = smoothstep(0.75, 0.96, lc) * 0.04 * strength;
+			float3 refined = clamp(c + residual * gain, max(mn - darkAllow, 0.0), min(mx + lightAllow, 1.0));
 			return half4(refined, 1.0);
 		}
 	""".trimIndent()

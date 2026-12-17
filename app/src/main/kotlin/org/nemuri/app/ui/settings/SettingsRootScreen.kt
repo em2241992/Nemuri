@@ -4,7 +4,6 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -69,7 +68,7 @@ fun SettingsRootScreen(
 			if (isBetaBuild) {
 				Surface(
 					color = NemuriTheme.colors.amber.copy(alpha = 0.16f),
-					shape = RoundedCornerShape(999.dp),
+					shape = NemuriTheme.shapes.pillOrSquare,
 					border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.6f)),
 					modifier = Modifier.padding(end = 8.dp),
 				) {

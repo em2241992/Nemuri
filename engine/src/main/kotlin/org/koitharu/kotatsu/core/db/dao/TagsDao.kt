@@ -85,4 +85,7 @@ abstract class TagsDao {
 
 	@Upsert
 	abstract suspend fun upsert(tags: Iterable<TagEntity>)
+
+	@Query("DELETE FROM tags WHERE NOT EXISTS(SELECT 1 FROM manga_tags WHERE manga_tags.tag_id = tags.tag_id)")
+	abstract suspend fun gc(): Int
 }

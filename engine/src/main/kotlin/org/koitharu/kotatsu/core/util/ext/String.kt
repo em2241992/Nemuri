@@ -1,10 +1,12 @@
 package org.koitharu.kotatsu.core.util.ext
 
 import android.content.Context
-import androidx.collection.arraySetOf
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.parsers.util.ellipsize
 import java.util.UUID
+
+private val FILE_NAME_UNSAFE_REGEX = Regex("[^a-z0-9_\\-]", RegexOption.IGNORE_CASE)
+private val FILE_NAME_WHITESPACE_REGEX = Regex("\\s+")
 
 
 fun String.toUUIDOrNull(): UUID? = try {
@@ -40,8 +42,8 @@ fun String.transliterate(skipMissing: Boolean): String {
 }
 
 fun String.toFileNameSafe(): String = this.transliterate(false)
-	.replace(Regex("[^a-z0-9_\\-]", arraySetOf(RegexOption.IGNORE_CASE)), " ")
-	.replace(Regex("\\s+"), "_")
+	.replace(FILE_NAME_UNSAFE_REGEX, " ")
+	.replace(FILE_NAME_WHITESPACE_REGEX, "_")
 
 fun CharSequence.sanitize(): CharSequence {
 	return filterNot { c -> c.isReplacement() }

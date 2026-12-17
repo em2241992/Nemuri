@@ -7,6 +7,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -68,22 +70,22 @@ fun Modifier.yorhaVisorHudCanvas(
 	val scanlineColor = baseVisorInk.copy(alpha = 0.03f)
 	val reticleColor = baseVisorInk.copy(alpha = if (isDark) 0.26f else 0.24f)
 
-	onDrawBehind {
-		val w = size.width
-		val h = size.height
-		if (w <= 0f || h <= 0f) return@onDrawBehind
+	val w = size.width
+	val h = size.height
+	val minorGridPath = Path()
+	val majorGridPath = Path()
+	val ticksPath = Path()
+	val scanlinePath = Path()
+	val reticlePath = Path()
 
+	if (w > 0f && h > 0f) {
 		// 1. 24.dp minor coordinate hairlines + 96.dp (every 4th cell) major grid lines
 		var col = 0
 		var x = gridStepPx * 0.5f
 		while (x < w) {
-			val isMajorCol = col % 4 == 0
-			drawLine(
-				color = if (isMajorCol) majorGridColor else minorGridColor,
-				start = Offset(x, 0f),
-				end = Offset(x, h),
-				strokeWidth = hairlinePx,
-			)
+			val target = if (col % 4 == 0) majorGridPath else minorGridPath
+			target.moveTo(x, 0f)
+			target.lineTo(x, h)
 			x += gridStepPx
 			col++
 		}
@@ -92,30 +94,18 @@ fun Modifier.yorhaVisorHudCanvas(
 		var y = gridStepPx * 0.5f
 		while (y < h) {
 			val isMajorRow = row % 4 == 0
-			drawLine(
-				color = if (isMajorRow) majorGridColor else minorGridColor,
-				start = Offset(0f, y),
-				end = Offset(w, y),
-				strokeWidth = hairlinePx,
-			)
-			// + Crosshair reticles at every 96.dp major intersection
+			val target = if (isMajorRow) majorGridPath else minorGridPath
+			target.moveTo(0f, y)
+			target.lineTo(w, y)
 			if (isMajorRow) {
 				var tickCol = 0
 				var tx = gridStepPx * 0.5f
 				while (tx < w) {
 					if (tickCol % 4 == 0) {
-						drawLine(
-							color = tickColor,
-							start = Offset(tx - tickHalfPx, y),
-							end = Offset(tx + tickHalfPx, y),
-							strokeWidth = crosshairStrokePx,
-						)
-						drawLine(
-							color = tickColor,
-							start = Offset(tx, y - tickHalfPx),
-							end = Offset(tx, y + tickHalfPx),
-							strokeWidth = crosshairStrokePx,
-						)
+						ticksPath.moveTo(tx - tickHalfPx, y)
+						ticksPath.lineTo(tx + tickHalfPx, y)
+						ticksPath.moveTo(tx, y - tickHalfPx)
+						ticksPath.lineTo(tx, y + tickHalfPx)
 					}
 					tx += gridStepPx
 					tickCol++
@@ -128,12 +118,8 @@ fun Modifier.yorhaVisorHudCanvas(
 		// 2. Faint horizontal visor scanlines (3% alpha every 3.dp)
 		var sy = 0f
 		while (sy < h) {
-			drawLine(
-				color = scanlineColor,
-				start = Offset(0f, sy),
-				end = Offset(w, sy),
-				strokeWidth = 1f,
-			)
+			scanlinePath.moveTo(0f, sy)
+			scanlinePath.lineTo(w, sy)
 			sy += scanlineStepPx
 		}
 
@@ -144,18 +130,36 @@ fun Modifier.yorhaVisorHudCanvas(
 		val bottom = (h - reticleInsetBottom).coerceAtLeast(top)
 		if (right - left > reticleArmPx * 2.5f && bottom - top > reticleArmPx * 2.5f) {
 			// Top-Left [
-			drawLine(reticleColor, Offset(left, top), Offset(left + reticleArmPx, top), reticleStrokePx)
-			drawLine(reticleColor, Offset(left, top), Offset(left, top + reticleArmPx), reticleStrokePx)
+			reticlePath.moveTo(left + reticleArmPx, top)
+			reticlePath.lineTo(left, top)
+			reticlePath.lineTo(left, top + reticleArmPx)
 			// Top-Right ]
-			drawLine(reticleColor, Offset(right - reticleArmPx, top), Offset(right, top), reticleStrokePx)
-			drawLine(reticleColor, Offset(right, top), Offset(right, top + reticleArmPx), reticleStrokePx)
+			reticlePath.moveTo(right - reticleArmPx, top)
+			reticlePath.lineTo(right, top)
+			reticlePath.lineTo(right, top + reticleArmPx)
 			// Bottom-Left [
-			drawLine(reticleColor, Offset(left, bottom - reticleArmPx), Offset(left, bottom), reticleStrokePx)
-			drawLine(reticleColor, Offset(left, bottom), Offset(left + reticleArmPx, bottom), reticleStrokePx)
+			reticlePath.moveTo(left, bottom - reticleArmPx)
+			reticlePath.lineTo(left, bottom)
+			reticlePath.lineTo(left + reticleArmPx, bottom)
 			// Bottom-Right ]
-			drawLine(reticleColor, Offset(right, bottom - reticleArmPx), Offset(right, bottom), reticleStrokePx)
-			drawLine(reticleColor, Offset(right - reticleArmPx, bottom), Offset(right, bottom), reticleStrokePx)
+			reticlePath.moveTo(right, bottom - reticleArmPx)
+			reticlePath.lineTo(right, bottom)
+			reticlePath.lineTo(right - reticleArmPx, bottom)
 		}
+	}
+
+	val minorStroke = Stroke(width = hairlinePx)
+	val crosshairStroke = Stroke(width = crosshairStrokePx)
+	val scanlineStroke = Stroke(width = 1f)
+	val reticleStroke = Stroke(width = reticleStrokePx)
+
+	onDrawBehind {
+		if (w <= 0f || h <= 0f) return@onDrawBehind
+		drawPath(minorGridPath, color = minorGridColor, style = minorStroke)
+		drawPath(majorGridPath, color = majorGridColor, style = minorStroke)
+		drawPath(ticksPath, color = tickColor, style = crosshairStroke)
+		drawPath(scanlinePath, color = scanlineColor, style = scanlineStroke)
+		drawPath(reticlePath, color = reticleColor, style = reticleStroke)
 	}
 }
 

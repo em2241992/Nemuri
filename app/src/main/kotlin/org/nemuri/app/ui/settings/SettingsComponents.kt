@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -57,11 +59,11 @@ fun SettingsScaffold(
 	actions: @Composable RowScope.() -> Unit = {},
 	content: @Composable (PaddingValues) -> Unit,
 ) {
+	val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 	Column(
 		modifier = Modifier
 			.fillMaxSize()
-			.statusBarsPadding()
-			.navigationBarsPadding(),
+			.statusBarsPadding(),
 	) {
 		Row(
 			modifier = Modifier
@@ -98,7 +100,14 @@ fun SettingsScaffold(
 		}
 		HorizontalDivider(color = NemuriTheme.colors.border)
 		Box(modifier = Modifier.fillMaxSize()) {
-			content(PaddingValues(horizontal = 16.dp, vertical = 14.dp))
+			content(
+				PaddingValues(
+					start = 16.dp,
+					end = 16.dp,
+					top = 14.dp,
+					bottom = 14.dp + navBottomPadding,
+				),
+			)
 		}
 	}
 }
@@ -112,6 +121,7 @@ fun SettingsLazyPage(
 	actions: @Composable RowScope.() -> Unit = {},
 	content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
+	val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 	SettingsScaffold(
 		title = title,
 		onBack = onBack,
@@ -124,7 +134,7 @@ fun SettingsLazyPage(
 				start = 16.dp,
 				end = 16.dp,
 				top = innerPadding.calculateTopPadding(),
-				bottom = bottomPadding,
+				bottom = bottomPadding + navBottom,
 			),
 			verticalArrangement = Arrangement.spacedBy(16.dp),
 			content = content,

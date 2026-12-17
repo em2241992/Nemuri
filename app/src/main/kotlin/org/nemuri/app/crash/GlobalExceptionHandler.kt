@@ -6,6 +6,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import org.nemuri.app.BuildConfig
+import org.nemuri.app.core.diagnostics.NemuriCrashLogger
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
@@ -37,6 +40,22 @@ object GlobalExceptionHandler {
 					throwable = throwable,
 					activeDelegateHint = activeDelegateHint,
 				)
+				runCatching {
+					val ver = buildString {
+						append(BuildConfig.VERSION_NAME.ifBlank { "1.0" })
+						if (BuildConfig.BUILD_TYPE.isNotBlank()) {
+							append(" (")
+							append(BuildConfig.BUILD_TYPE)
+							append(')')
+						}
+					}
+					NemuriCrashLogger.writeReport(
+						targetFile = File(appContext.filesDir, NemuriCrashLogger.LOG_FILE_NAME),
+						threadName = thread.name,
+						throwable = throwable,
+						versionLabel = ver,
+					)
+				}
 				val canShowRecoveryUi = CrashLogStore.recordCrashAndShouldLaunchUi(appContext, elapsed)
 				if (canShowRecoveryUi) {
 					val recoveryIntent = Intent(appContext, CrashReportActivity::class.java).apply {

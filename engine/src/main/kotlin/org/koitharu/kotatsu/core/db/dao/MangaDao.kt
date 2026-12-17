@@ -27,6 +27,10 @@ abstract class MangaDao {
 	@Query("SELECT * FROM manga WHERE manga_id = :id")
 	abstract suspend fun find(id: Long): MangaWithTags?
 
+	@Transaction
+	@Query("SELECT * FROM manga WHERE manga_id IN (:ids)")
+	abstract suspend fun findByIds(ids: Collection<Long>): List<MangaWithTags>
+
 	@Query("SELECT EXISTS(SELECT * FROM manga WHERE manga_id = :id)")
 	abstract suspend operator fun contains(id: Long): Boolean
 
@@ -192,6 +196,11 @@ abstract class MangaDao {
 			AND NOT EXISTS(SELECT * FROM suggestions WHERE suggestions.manga_id == manga.manga_id)
 			AND NOT EXISTS(SELECT * FROM scrobblings WHERE scrobblings.manga_id == manga.manga_id)
 			AND NOT EXISTS(SELECT * FROM local_index WHERE local_index.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM preferences WHERE preferences.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM tracks WHERE tracks.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM track_logs WHERE track_logs.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM manga_ai_recaps WHERE manga_ai_recaps.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM bridge_source_manga WHERE bridge_source_manga.manga_id == manga.manga_id AND bridge_source_manga.is_orphaned = 0)
 			AND manga.manga_id NOT IN (:idsToKeep)
 		""",
 	)

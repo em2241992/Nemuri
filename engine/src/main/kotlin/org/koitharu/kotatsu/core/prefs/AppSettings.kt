@@ -374,6 +374,12 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		ignoredDuplicatePairs = ignoredDuplicatePairs + key
 	}
 
+	fun unignoreDuplicatePair(idA: Long, idB: Long) {
+		if (idA == 0L || idB == 0L || idA == idB) return
+		val key = "${minOf(idA, idB)}:${maxOf(idA, idB)}"
+		ignoredDuplicatePairs = ignoredDuplicatePairs - key
+	}
+
 	fun isDuplicatePairIgnored(idA: Long, idB: Long): Boolean {
 		if (idA == 0L || idB == 0L || idA == idB) return false
 		val key = "${minOf(idA, idB)}:${maxOf(idA, idB)}"
@@ -1417,7 +1423,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_READER_TTS_FAB, value) }
 
 	val is32BitColorsEnabled: Boolean
-		get() = prefs.getBoolean(KEY_32BIT_COLOR, false)
+		get() = prefs.getBoolean(KEY_32BIT_COLOR, true)
 
 	val isDiscordRpcEnabled: Boolean
 		get() = prefs.getBoolean(KEY_DISCORD_RPC, false)
@@ -1724,8 +1730,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_AI_REMOTE_ENABLED, value) }
 
 	var aiRemoteModel: String
-		get() = prefs.getString(KEY_AI_REMOTE_MODEL, "llama3.2")?.trim().orEmpty()
-			.ifEmpty { "llama3.2" }
+		get() = prefs.getString(KEY_AI_REMOTE_MODEL, "qwen3:4b")?.trim().orEmpty()
+			.ifEmpty { "qwen3:4b" }
 		set(value) = prefs.edit { putString(KEY_AI_REMOTE_MODEL, value.trim()) }
 
 	var aiGeminiModel: String
@@ -1746,8 +1752,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putString(KEY_AI_RECAP_DEPTH, value) }
 
 	var aiLocalModelId: String
-		get() = prefs.getString(KEY_AI_LOCAL_MODEL_ID, "qwen2_5_coder_1_5b_int4")?.takeIf { it.isNotBlank() }
-			?: "qwen2_5_coder_1_5b_int4"
+		get() = prefs.getString(KEY_AI_LOCAL_MODEL_ID, "qwen3_1_7b_int4")?.takeIf { it.isNotBlank() }
+			?: "qwen3_1_7b_int4"
 		set(value) = prefs.edit { putString(KEY_AI_LOCAL_MODEL_ID, value) }
 
 	var aiLocalAccelerator: String
@@ -1773,8 +1779,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_NEURAL_UPSCALE_ENABLED, value) }
 
 	var neuralUpscaleModelId: String
-		get() = prefs.getString(KEY_NEURAL_UPSCALE_MODEL_ID, "span_2x_manga")?.takeIf { it.isNotBlank() }
-			?: "span_2x_manga"
+		get() = prefs.getString(KEY_NEURAL_UPSCALE_MODEL_ID, "real_cugan_2x_conservative")?.takeIf { it.isNotBlank() }
+			?: "real_cugan_2x_conservative"
 		set(value) = prefs.edit { putString(KEY_NEURAL_UPSCALE_MODEL_ID, value) }
 
 	var neuralUpscaleAccelerator: String
@@ -1825,7 +1831,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_GEMINI_ZERO_THINKING, value) }
 
 	var npuUpscaleLookaheadPages: Int
-		get() = prefs.getInt(KEY_NPU_LOOKAHEAD_PAGES, 0).coerceIn(0, 3)
+		get() = prefs.getInt(KEY_NPU_LOOKAHEAD_PAGES, 1).coerceIn(0, 3)
 		set(value) = prefs.edit { putInt(KEY_NPU_LOOKAHEAD_PAGES, value.coerceIn(0, 3)) }
 
 	var npuHiResPolicyKey: String
@@ -1850,13 +1856,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putString(KEY_WHERE_WAS_I_PREFETCH_MODE, value) }
 
 	var neuralMangaDefaultModelId: String
-		get() = prefs.getString(KEY_NEURAL_MANGA_MODEL_ID, "span_2x_manga")?.takeIf { it.isNotBlank() }
-			?: "span_2x_manga"
+		get() = prefs.getString(KEY_NEURAL_MANGA_MODEL_ID, "real_cugan_2x_conservative")
+			?.takeIf { it.isNotBlank() } ?: "real_cugan_2x_conservative"
 		set(value) = prefs.edit { putString(KEY_NEURAL_MANGA_MODEL_ID, value) }
 
 	var neuralWebtoonDefaultModelId: String
-		get() = prefs.getString(KEY_NEURAL_WEBTOON_MODEL_ID, "real_cugan_2x_conservative")
-			?.takeIf { it.isNotBlank() } ?: "real_cugan_2x_conservative"
+		get() = prefs.getString(KEY_NEURAL_WEBTOON_MODEL_ID, "span_2x_manga")
+			?.takeIf { it.isNotBlank() } ?: "span_2x_manga"
 		set(value) = prefs.edit { putString(KEY_NEURAL_WEBTOON_MODEL_ID, value) }
 
 	var readerColorWarmth: Float

@@ -38,6 +38,7 @@ data class NemuriExtendedColors(
 	val secondary: Color = teal,
 	val secondaryContainer: Color = tealContainer,
 	val outlineVariant: Color = border.copy(alpha = 0.65f),
+	val onToast: Color = if (isDark) Color(0xFFF1F5F9) else Color(0xFFF8FAFC),
 ) {
 	/** Deprecated alias kept binary/source-compatible; resolves dynamically to the active theme's primary accent. */
 	val mergePurple: Color
@@ -1227,6 +1228,7 @@ fun buildMaterialColorScheme(
 			dock = adjustedMaterial.surfaceContainerHighest,
 			sheet = adjustedMaterial.surfaceContainerLow,
 			toast = adjustedMaterial.inverseSurface,
+			onToast = adjustedMaterial.inverseOnSurface,
 			border = adjustedMaterial.outlineVariant,
 			cyan = adjustedMaterial.primary,
 			teal = adjustedMaterial.secondary,

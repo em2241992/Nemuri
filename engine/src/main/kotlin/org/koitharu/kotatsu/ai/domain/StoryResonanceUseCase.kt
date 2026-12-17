@@ -14,6 +14,7 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.core.ai.AiPromptVault
 import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import java.util.Collections
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Provider
@@ -64,7 +65,15 @@ class StoryResonanceUseCase @Inject constructor(
 	private val historyRepository: HistoryRepository,
 	private val crosswalkResolver: CrosswalkResolver,
 	private val aiRouter: NemuriAiRouter,
+	private val localEmbeddingClient: LocalEmbeddingClient,
 ) {
+
+	private val candidateCache = Collections.synchronizedMap(
+		object : LinkedHashMap<String, ResonanceCandidate>(256, 0.75f, true) {
+			override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ResonanceCandidate>?): Boolean =
+				size > MAX_CACHED_CANDIDATES
+		},
+	)
 
 	suspend fun analyzeResonance(
 		targetManga: Manga,
@@ -134,10 +143,10 @@ class StoryResonanceUseCase @Inject constructor(
 		}
 		if (candidates.isEmpty()) return@withContext emptyList()
 
-		// Optional fast LLM trope keyword expansion when AI is available; degrades cleanly offline.
+		// Only run LLM trope keyword expansion when a fast/warm backend is ready (never cold-start local LLM on keystrokes).
 		var expandedQuery = query
-		if (aiRouter.isAiEnabled() && query.contains(' ')) {
-			val expanded = withTimeoutOrNull(1_600L) {
+		if (query.contains(' ') && aiRouter.isFastTextBackendAvailable()) {
+			val expanded = withTimeoutOrNull(3_500L) {
 				runCatchingCancellable {
 					aiRouter.generate(
 						systemPrompt = "Extract 4 to 6 manga genre/trope keywords matching the user's vibe query. Reply with ONLY comma-separated single keywords.",
@@ -150,7 +159,53 @@ class StoryResonanceUseCase @Inject constructor(
 				expandedQuery = "$query $expanded"
 			}
 		}
-		rankLibraryByNaturalQuery(expandedQuery, candidates, limit = 24)
+		val lexicalHits = rankLibraryByNaturalQuery(expandedQuery, candidates, limit = 36)
+		if (!localEmbeddingClient.isReady()) {
+			return@withContext lexicalHits.take(24)
+		}
+		val queryVec = localEmbeddingClient.embedQuery(query) ?: return@withContext lexicalHits.take(24)
+		val pool = LinkedHashMap<Long, Pair<ResonanceCandidate, LibraryResonanceHit?>>(candidates.size)
+		val lexById = lexicalHits.associateBy { it.manga.id }
+		// Embed top lexical hits plus up to 64 shelf candidates to keep live search snappy
+		for (hit in lexicalHits) {
+			val cand = candidates.firstOrNull { it.manga.id == hit.manga.id } ?: continue
+			pool[cand.manga.id] = cand to hit
+		}
+		for (cand in candidates.take(64)) {
+			if (cand.manga.id !in pool) {
+				pool[cand.manga.id] = cand to lexById[cand.manga.id]
+			}
+		}
+		val blended = ArrayList<LibraryResonanceHit>(pool.size)
+		for ((_, pair) in pool) {
+			val (cand, lexHit) = pair
+			val docSummary = buildString {
+				append(cand.manga.title)
+				if (cand.normalizedTags.isNotEmpty()) {
+					append(" | ")
+					append(cand.normalizedTags.joinToString(", "))
+				}
+				val plainDesc = stripHtml(cand.manga.description.orEmpty()).take(280)
+				if (plainDesc.isNotBlank()) {
+					append(" | ")
+					append(plainDesc)
+				}
+			}
+			val docVec = localEmbeddingClient.embedDocument(docSummary) ?: continue
+			val cosSim = LocalEmbeddingClient.cosineSimilarity(queryVec, docVec).coerceIn(0f, 1f)
+			val lexNorm = (lexHit?.matchPercent ?: 0) / 100f
+			val score = 0.55f * cosSim + 0.45f * lexNorm
+			if (score < 0.24f && lexHit == null) continue
+			val pct = (score * 100f).roundToInt().coerceIn(14, 99)
+			val reasons = lexHit?.matchedReasons?.takeIf { it.isNotEmpty() }
+				?: cand.manga.tags.take(3).map { it.title }.ifEmpty { listOf("Semantic Match") }
+			blended += LibraryResonanceHit(
+				manga = cand.manga,
+				matchPercent = pct,
+				matchedReasons = reasons,
+			)
+		}
+		if (blended.isEmpty()) lexicalHits.take(24) else blended.sortedByDescending { it.matchPercent }.take(24)
 	}
 
 	private suspend fun loadLibraryCandidates(): List<ResonanceCandidate> {
@@ -174,14 +229,27 @@ class StoryResonanceUseCase @Inject constructor(
 				.associate { it.manga.id to it.history.percent.coerceIn(0f, 1f) }
 		}.getOrDefault(emptyMap())
 
-		val dao = databaseProvider.get().getMangaDao()
-		return libraryManga.map { item ->
-			val stored = if (item.tags.isEmpty() || item.description.isNullOrBlank()) {
-				runCatching { dao.find(item.id)?.toManga() }.getOrNull() ?: item
-			} else {
-				item
+		val missingIds = libraryManga
+			.filter { it.tags.isEmpty() || it.description.isNullOrBlank() }
+			.map { it.id }
+			.distinct()
+		val hydratedById = HashMap<Long, Manga>(missingIds.size)
+		if (missingIds.isNotEmpty()) {
+			val dao = databaseProvider.get().getMangaDao()
+			for (chunk in missingIds.chunked(500)) {
+				val rows = runCatching { dao.findByIds(chunk) }.getOrDefault(emptyList())
+				for (row in rows) {
+					hydratedById[row.manga.id] = row.toManga()
+				}
 			}
+		}
+
+		return libraryManga.map { item ->
+			val stored = hydratedById[item.id] ?: item
 			val pct = historyMap[stored.id] ?: 0f
+			val weightKey = "${stored.id}:${stored.tags.size}:${stored.description?.hashCode() ?: 0}:${(pct * 20).toInt()}"
+			candidateCache[weightKey]?.let { return@map it }
+
 			val ratingBoost = if (stored.rating > 0f) stored.rating * 0.6f else 0.25f
 			val weight = (1f + pct * 0.8f + ratingBoost).coerceIn(0.8f, 2.5f)
 			val tagTokens = stored.tags.mapTo(LinkedHashSet()) { it.title.trim().lowercase(Locale.ROOT) }
@@ -193,7 +261,7 @@ class StoryResonanceUseCase @Inject constructor(
 				normalizedTags = tagTokens,
 				synopsisTokens = synopsisTokens,
 				tasteWeight = weight,
-			)
+			).also { candidateCache[weightKey] = it }
 		}
 	}
 
@@ -219,6 +287,9 @@ class StoryResonanceUseCase @Inject constructor(
 
 	companion object {
 
+		private const val MAX_CACHED_CANDIDATES = 1_000
+		private val FEATURE_TOKEN_SPLIT_REGEX = Regex("""[^\p{L}\p{Nd}]+""")
+
 		private val STOP_WORDS = setOf(
 			"the", "and", "for", "with", "that", "this", "from", "into", "when", "where", "who",
 			"what", "about", "after", "before", "their", "there", "have", "been", "they", "them",
@@ -226,23 +297,74 @@ class StoryResonanceUseCase @Inject constructor(
 		)
 
 		private val TROPE_SYNONYMS: Map<String, Set<String>> = mapOf(
-			"cozy" to setOf("slice", "life", "iyashikei", "relaxing", "warm", "wholesome", "healing", "calm", "gentle"),
-			"cooking" to setOf("food", "gourmet", "culinary", "kitchen", "recipe", "restaurant", "chef", "bake", "meal"),
-			"gag" to setOf("comedy", "parody", "absurd", "humor", "funny", "deadpan", "slapstick"),
-			"comedy" to setOf("gag", "humor", "funny", "parody", "deadpan", "romcom"),
+			"cozy" to setOf("slice", "life", "iyashikei", "relaxing", "warm", "wholesome", "healing", "calm", "gentle", "comfy"),
+			"wholesome" to setOf("cozy", "healing", "warm", "sweet", "heartwarming", "fluff", "slice", "iyashikei"),
+			"healing" to setOf("cozy", "iyashikei", "wholesome", "gentle", "relaxing", "peaceful"),
+			"cooking" to setOf("food", "gourmet", "culinary", "kitchen", "recipe", "restaurant", "chef", "bake", "meal", "cafe"),
+			"food" to setOf("cooking", "gourmet", "culinary", "kitchen", "recipe", "meal", "baking"),
+			"gag" to setOf("comedy", "parody", "absurd", "humor", "funny", "deadpan", "slapstick", "hilarious"),
+			"comedy" to setOf("gag", "humor", "funny", "parody", "deadpan", "romcom", "hilarious"),
 			"deadpan" to setOf("comedy", "gag", "stoic", "dry", "absurd", "quirky"),
 			"high" to setOf("school", "academy", "student", "classroom", "campus"),
-			"school" to setOf("high", "academy", "student", "club", "campus", "youth"),
-			"fantasy" to setOf("magic", "dungeon", "adventure", "isekai", "kingdom", "monster", "guild", "sword"),
-			"dark" to setOf("tragedy", "psychological", "horror", "gritty", "thriller", "seinen", "mystery"),
-			"romance" to setOf("love", "couple", "shoujo", "crush", "sweet", "relationship"),
-			"mystery" to setOf("detective", "investigation", "secret", "crime", "suspense", "thriller"),
+			"school" to setOf("high", "academy", "student", "club", "campus", "youth", "classroom"),
+			"academy" to setOf("school", "magic", "student", "training", "dorm", "campus"),
+			"fantasy" to setOf("magic", "dungeon", "adventure", "isekai", "kingdom", "monster", "guild", "sword", "sorcery"),
+			"isekai" to setOf("reincarnation", "reincarnated", "transported", "summoned", "fantasy", "cheat", "villainess", "another"),
+			"reincarnation" to setOf("isekai", "reborn", "regression", "second", "past", "villainess"),
+			"regression" to setOf("regressor", "rewind", "time", "loop", "second", "returner", "reset"),
+			"time" to setOf("loop", "regression", "rewind", "chronicle", "future", "past"),
+			"loop" to setOf("time", "regression", "repeat", "rewind"),
+			"murim" to setOf("martial", "arts", "wuxia", "xianxia", "cultivation", "sect", "qi", "sword"),
+			"martial" to setOf("murim", "arts", "wuxia", "fighting", "cultivation", "combat", "tournament"),
+			"cultivation" to setOf("xianxia", "murim", "immortal", "sect", "qi", "martial"),
+			"villainess" to setOf("otome", "isekai", "noble", "royalty", "revenge", "prince", "engagement"),
+			"otome" to setOf("villainess", "romance", "noble", "duke", "royal", "josei", "shoujo"),
+			"tower" to setOf("hunter", "climber", "floor", "dungeon", "system", "player", "gate"),
+			"dungeon" to setOf("hunter", "gate", "tower", "guild", "raid", "boss", "system", "monster"),
+			"hunter" to setOf("dungeon", "gate", "awakened", "guild", "monster", "necromancer", "rank"),
+			"system" to setOf("leveling", "status", "window", "skill", "hunter", "litrpg", "player"),
+			"necromancer" to setOf("undead", "shadow", "hunter", "dungeon", "summon", "dark"),
+			"overpowered" to setOf("strongest", "cheat", "broken", "op", "genius", "invincible"),
+			"revenge" to setOf("betrayal", "vengeance", "payback", "edgy", "dark", "banished"),
+			"dark" to setOf("tragedy", "psychological", "horror", "gritty", "thriller", "seinen", "mystery", "bleak"),
+			"noir" to setOf("detective", "crime", "mystery", "gritty", "cyberpunk", "mafia", "thriller"),
+			"psychological" to setOf("mind", "thriller", "mystery", "trauma", "dark", "manipulative", "seinen"),
+			"horror" to setOf("gore", "supernatural", "ghost", "cursed", "survival", "scary", "monster", "thriller"),
+			"survival" to setOf("apocalypse", "zombie", "death", "game", "despair", "island", "pandemic"),
+			"apocalypse" to setOf("post", "survival", "zombie", "ruins", "wasteland", "end"),
+			"cyberpunk" to setOf("scifi", "android", "hacker", "neon", "dystopia", "augment", "future"),
+			"mecha" to setOf("robot", "mech", "pilot", "gundam", "scifi", "colony", "kaiju"),
+			"romance" to setOf("love", "couple", "shoujo", "crush", "sweet", "relationship", "romcom"),
+			"romcom" to setOf("romance", "comedy", "crush", "school", "fluff", "dating"),
+			"yuri" to setOf("gl", "girls", "romance", "shoujo", "ai"),
+			"bl" to setOf("yaoi", "boys", "romance", "shounen", "ai"),
+			"harem" to setOf("polygamy", "romance", "fantasy", "ecchi"),
+			"mystery" to setOf("detective", "investigation", "secret", "crime", "suspense", "thriller", "clue"),
+			"sports" to setOf("team", "tournament", "championship", "coach", "match", "athlete", "basketball", "soccer"),
+			"music" to setOf("band", "idol", "guitar", "concert", "song", "orchestra"),
+			"historical" to setOf("samurai", "kingdom", "dynasty", "war", "medieval", "period", "ancient"),
+			"samurai" to setOf("katana", "historical", "sword", "edo", "ronin", "action"),
+			"vampire" to setOf("blood", "immortal", "gothic", "supernatural", "night"),
+			"demon" to setOf("devil", "maou", "monster", "magic", "exorcist", "supernatural"),
+			"exorcist" to setOf("spirit", "curse", "ghost", "demon", "supernatural", "shrine"),
+			"craft" to setOf("smith", "blacksmith", "alchemy", "merchant", "atelier", "building"),
+			"merchant" to setOf("trade", "economy", "guild", "money", "travel", "caravan"),
+			"seinen" to setOf("mature", "dark", "psychological", "drama", "adult"),
+			"drama" to setOf("emotional", "tragedy", "conflict", "family", "coming"),
+			"action" to setOf("battle", "fight", "combat", "martial", "shounen", "adventure"),
+			"adventure" to setOf("journey", "quest", "travel", "explore", "fantasy", "world"),
+			"slice" to setOf("cozy", "everyday", "iyashikei", "daily", "life", "relaxing"),
+			"life" to setOf("slice", "everyday", "daily", "cozy", "iyashikei", "workplace"),
+			"office" to setOf("workplace", "adult", "coworker", "salaryman", "romance"),
+			"medical" to setOf("doctor", "surgeon", "clinic", "hospital", "apothecary", "healing"),
+			"apothecary" to setOf("herbalist", "poison", "medicine", "mystery", "palace", "alchemy"),
+			"villain" to setOf("antihero", "antagonist", "evil", "dark", "mastermind"),
 		)
 
 		fun extractFeatureTokens(text: String): Set<String> {
 			if (text.isBlank()) return emptySet()
 			val rawWords = text.lowercase(Locale.ROOT)
-				.split(Regex("""[^\p{L}\p{Nd}]+"""))
+				.split(FEATURE_TOKEN_SPLIT_REGEX)
 				.filter { it.length >= 3 && it !in STOP_WORDS }
 			val out = LinkedHashSet<String>(rawWords.size * 2)
 			for (w in rawWords) {
@@ -331,7 +453,7 @@ class StoryResonanceUseCase @Inject constructor(
 			val qTokens = extractFeatureTokens(naturalQuery)
 			if (qTokens.isEmpty() || libraryCandidates.isEmpty()) return emptyList()
 			val rawQueryWords = naturalQuery.lowercase(Locale.ROOT)
-				.split(Regex("""[^\p{L}\p{Nd}]+"""))
+				.split(FEATURE_TOKEN_SPLIT_REGEX)
 				.filter { it.length >= 3 && it !in STOP_WORDS }
 				.toSet()
 

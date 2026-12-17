@@ -128,9 +128,10 @@ val MangaSource.isNovelSource: Boolean
 		is LnMangaSource -> true
 		is MihonMangaSource -> source.isNovel
 		// Extension not loaded yet (or uninstalled): fall back to the remembered novel source ids.
-		is MissingMangaSource -> source.name.startsWith("MIHON_") &&
-			source.name.removePrefix("MIHON_").substringBefore(':').toLongOrNull()
-				?.let { MihonExtensionManager.isNovelSourceId(it) } == true
+		is MissingMangaSource -> source.name.startsWith("LN_", ignoreCase = true) ||
+			(source.name.startsWith("MIHON_") &&
+				source.name.removePrefix("MIHON_").substringBefore(':').toLongOrNull()
+					?.let { MihonExtensionManager.isNovelSourceId(it) } == true)
 
 		else -> false
 	}
@@ -158,7 +159,16 @@ tailrec fun MangaSource.unwrap(): MangaSource = if (this is MangaSourceInfo) {
 	this
 }
 
-fun MangaSource.getLocale(): Locale? = null
+fun MangaSource.getLocale(): Locale? {
+	val raw = when (val source = unwrap()) {
+		is MihonMangaSource -> source.language
+		is LnMangaSource -> source.plugin.lang
+		else -> null
+	}?.trim()?.takeIf {
+		it.isNotEmpty() && !it.equals("all", ignoreCase = true) && !it.equals("other", ignoreCase = true)
+	} ?: return null
+	return Locale.forLanguageTag(raw.replace('_', '-')).takeIf { it.language.isNotBlank() }
+}
 
 fun MangaSource.getSummary(context: Context): String? = when (val source = unwrap()) {
 	// Same info the extension manager shows under each extension: language • version • repo.

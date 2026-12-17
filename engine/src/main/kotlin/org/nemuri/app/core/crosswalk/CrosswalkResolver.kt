@@ -1,6 +1,7 @@
 package org.nemuri.app.core.crosswalk
 
 import android.util.Log
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -174,6 +175,43 @@ class CrosswalkResolver @Inject constructor(
 			if (masterId <= 0L) return@runCatchingCancellable
 
 			if (existingDiscardBridge != null && existingDiscardBridge.masterWorkId != masterId) {
+				val survivingMaster = crosswalkDao.findByMasterId(masterId)
+				val discardMaster = crosswalkDao.findByMasterId(existingDiscardBridge.masterWorkId)
+				if (survivingMaster != null && discardMaster != null) {
+					val combinedAliases = TitleNormalizer.toSearchableAliases(
+						listOfNotNull(
+							survivingMaster.titleCanonical,
+							survivingMaster.titleEnglish,
+							survivingMaster.titleRomaji,
+							survivingMaster.titleNative,
+							discardMaster.titleCanonical,
+							discardMaster.titleEnglish,
+							discardMaster.titleRomaji,
+							discardMaster.titleNative,
+						),
+					)
+					val mergedAliases = listOf(
+						survivingMaster.normalizedAliasesFts,
+						discardMaster.normalizedAliasesFts,
+						combinedAliases,
+					).filter { it.isNotBlank() }.joinToString(" ").split(' ').filter { it.isNotBlank() }.distinct().joinToString(" ")
+					safeUpsertMaster(
+						db,
+						crosswalkDao,
+						survivingMaster.copy(
+							anilistId = survivingMaster.anilistId ?: discardMaster.anilistId,
+							malId = survivingMaster.malId ?: discardMaster.malId,
+							mangaUpdatesId = survivingMaster.mangaUpdatesId ?: discardMaster.mangaUpdatesId,
+							kitsuId = survivingMaster.kitsuId ?: discardMaster.kitsuId,
+							mangadexUuid = survivingMaster.mangadexUuid ?: discardMaster.mangadexUuid,
+							titleEnglish = survivingMaster.titleEnglish ?: discardMaster.titleEnglish,
+							titleRomaji = survivingMaster.titleRomaji ?: discardMaster.titleRomaji,
+							titleNative = survivingMaster.titleNative ?: discardMaster.titleNative,
+							normalizedAliasesFts = mergedAliases,
+							updatedAt = System.currentTimeMillis(),
+						),
+					)
+				}
 				val discardMasterBridges = crosswalkDao.findBridgesForMaster(existingDiscardBridge.masterWorkId)
 				for (b in discardMasterBridges) {
 					crosswalkDao.upsertBridge(
@@ -185,7 +223,6 @@ class CrosswalkResolver @Inject constructor(
 					)
 				}
 				crosswalkDao.deleteBridgesForMaster(existingDiscardBridge.masterWorkId)
-				runCatching { crosswalkDao.deleteFtsForMaster(existingDiscardBridge.masterWorkId) }
 				crosswalkDao.deleteMaster(existingDiscardBridge.masterWorkId)
 			}
 
@@ -287,16 +324,13 @@ class CrosswalkResolver @Inject constructor(
 	): Pair<CrosswalkSyncResult, Int> {
 		val crosswalkDao = db.getCrosswalkDao()
 
-		// Step 1: Self-heal FTS4 index and clear orphaned master ghost rows that lack any bridge link.
-		rebuildFtsSafely(db)
-		runCatching { crosswalkDao.deleteOrphanedMasterRows() }
-			.onFailure { Log.w(TAG, "Pre-prune orphaned masters failed cleanly", it) }
-
 		val seeds = runCatchingCancellable {
 			db.getFavouritesDao().findDuplicateSeeds()
 		}.getOrDefault(emptyList())
 		if (seeds.isEmpty()) {
-			rebuildFtsSafely(db)
+			runCatching {
+				crosswalkDao.deleteOrphanedMasterRows()
+			}
 			return CrosswalkSyncResult(
 				totalIndexedSeries = runCatching { crosswalkDao.countMasters() }.getOrDefault(0),
 				linkedLibraryManga = runCatching { crosswalkDao.countLinkedManga() }.getOrDefault(0),
@@ -336,7 +370,7 @@ class CrosswalkResolver @Inject constructor(
 		val byKitsu = HashMap<Long, MasterCrosswalkEntity>(existingMasters.size)
 		val byMdUuid = HashMap<String, MasterCrosswalkEntity>(existingMasters.size)
 		val bySlug = HashMap<String, MasterCrosswalkEntity>(existingMasters.size * 2)
-		val indexedMasters = ArrayList<IndexedMaster>(existingMasters.size)
+		val indexedById = LinkedHashMap<Long, IndexedMaster>(existingMasters.size)
 
 		fun indexMaster(entity: MasterCrosswalkEntity) {
 			entity.anilistId?.let { byAnilist[it] = entity }
@@ -346,7 +380,7 @@ class CrosswalkResolver @Inject constructor(
 			if (entity.titleSlug.isNotBlank()) {
 				bySlug[entity.titleSlug] = entity
 			}
-			val tokenSets = ArrayList<Set<String>>(4)
+			val tokenSets = ArrayList<Pair<Set<String>, List<String>>>(4)
 			listOfNotNull(
 				entity.titleCanonical,
 				entity.titleEnglish,
@@ -359,11 +393,10 @@ class CrosswalkResolver @Inject constructor(
 				}
 				val tokens = TitleNormalizer.toNormalizedTokens(title)
 				if (tokens.size >= 2) {
-					tokenSets += tokens
+					tokenSets += tokens to tokens.filter { tok -> tok.any(Char::isDigit) }
 				}
 			}
-			indexedMasters.removeAll { it.entity.masterWorkId == entity.masterWorkId }
-			indexedMasters += IndexedMaster(entity = entity, tokenSets = tokenSets)
+			indexedById[entity.masterWorkId] = IndexedMaster(entity = entity, tokenSets = tokenSets)
 		}
 
 		existingMasters.forEach(::indexMaster)
@@ -372,48 +405,53 @@ class CrosswalkResolver @Inject constructor(
 		var newlyLinked = 0
 		val nowMs = System.currentTimeMillis()
 
-		for (cluster in clusterSummary.clusters) {
-			runCatchingCancellable {
-				val clusterSeeds = cluster.members.mapNotNull { seedByMangaId[it.mangaId] }
-				if (clusterSeeds.isEmpty()) return@runCatchingCancellable
-				var alId: Long? = null
-				var malId: Long? = null
-				var ktId: Long? = null
-				var mdUuid: String? = null
-				val clusterTokenSets = ArrayList<Set<String>>(4)
+		db.withTransaction {
+			for (cluster in clusterSummary.clusters) {
+				runCatchingCancellable {
+					val clusterSeeds = cluster.members.mapNotNull { seedByMangaId[it.mangaId] }
+					if (clusterSeeds.isEmpty()) return@runCatchingCancellable
+					var alId: Long? = null
+					var malId: Long? = null
+					var ktId: Long? = null
+					var mdUuid: String? = null
+					val clusterTokenSets = ArrayList<Pair<Set<String>, List<String>>>(4)
 
-				for (seed in clusterSeeds) {
-					val linkedIds = scrobbleByManga[seed.mangaId].orEmpty()
-					if (linkedIds.isNotEmpty()) trackerSeeded++
-					if (alId == null) alId = linkedIds[ScrobblerService.ANILIST]
-					if (malId == null) malId = linkedIds[ScrobblerService.MAL]
-					if (ktId == null) ktId = linkedIds[ScrobblerService.KITSU]
-					if (mdUuid == null) mdUuid = extractMangaDexUuid(seed.source, seed.url)
-					TitleNormalizer.toNormalizedTokens(seed.title).takeIf { it.size >= 2 }?.let(clusterTokenSets::add)
-					TitleNormalizer.extractAltTitles(seed.altTitle).forEach { alt ->
-						TitleNormalizer.toNormalizedTokens(alt).takeIf { it.size >= 2 }?.let(clusterTokenSets::add)
+					for (seed in clusterSeeds) {
+						val linkedIds = scrobbleByManga[seed.mangaId].orEmpty()
+						if (linkedIds.isNotEmpty()) trackerSeeded++
+						if (alId == null) alId = linkedIds[ScrobblerService.ANILIST]
+						if (malId == null) malId = linkedIds[ScrobblerService.MAL]
+						if (ktId == null) ktId = linkedIds[ScrobblerService.KITSU]
+						if (mdUuid == null) mdUuid = extractMangaDexUuid(seed.source, seed.url)
+						TitleNormalizer.toNormalizedTokens(seed.title).takeIf { it.size >= 2 }?.let { toks ->
+							clusterTokenSets += toks to toks.filter { tok -> tok.any(Char::isDigit) }
+						}
+						TitleNormalizer.extractAltTitles(seed.altTitle).forEach { alt ->
+							TitleNormalizer.toNormalizedTokens(alt).takeIf { it.size >= 2 }?.let { toks ->
+								clusterTokenSets += toks to toks.filter { tok -> tok.any(Char::isDigit) }
+							}
+						}
 					}
-				}
 
-				val matched = clusterSeeds.firstNotNullOfOrNull { s ->
-					existingBridgesByManga[s.mangaId]?.masterWorkId?.let { mid ->
-						indexedMasters.firstOrNull { it.entity.masterWorkId == mid }?.entity
-					}
-				} ?: findMasterInMemory(
-					alId = alId,
-					malId = malId,
-					ktId = ktId,
-					mdUuid = mdUuid,
-					primarySlug = cluster.canonicalSlug,
-					altSlugs = cluster.mergedSlugs.toList(),
-					seedTokenSets = clusterTokenSets,
-					byAnilist = byAnilist,
-					byMal = byMal,
-					byKitsu = byKitsu,
-					byMdUuid = byMdUuid,
-					bySlug = bySlug,
-					indexedMasters = indexedMasters,
-				)
+					val matched = clusterSeeds.firstNotNullOfOrNull { s ->
+						existingBridgesByManga[s.mangaId]?.masterWorkId?.let { mid ->
+							indexedById[mid]?.entity
+						}
+					} ?: findMasterInMemory(
+						alId = alId,
+						malId = malId,
+						ktId = ktId,
+						mdUuid = mdUuid,
+						primarySlug = cluster.canonicalSlug,
+						altSlugs = cluster.mergedSlugs.toList(),
+						seedTokenSets = clusterTokenSets,
+						byAnilist = byAnilist,
+						byMal = byMal,
+						byKitsu = byKitsu,
+						byMdUuid = byMdUuid,
+						bySlug = bySlug,
+						indexedMasters = indexedById.values,
+					)
 
 				val aliasPool = LinkedHashSet<String>().apply {
 					clusterSeeds.forEach { s ->
@@ -517,9 +555,10 @@ class CrosswalkResolver @Inject constructor(
 			}
 		}
 
-		runCatching { crosswalkDao.deleteOrphanedMasterRows() }
-			.onFailure { Log.w(TAG, "Post-prune orphaned masters failed cleanly", it) }
-		rebuildFtsSafely(db)
+		runCatching {
+			crosswalkDao.deleteOrphanedMasterRows()
+		}.onFailure { Log.w(TAG, "Post-prune orphaned masters failed cleanly", it) }
+		} // end db.withTransaction
 
 		return CrosswalkSyncResult(
 			totalIndexedSeries = runCatching { crosswalkDao.countMasters() }.getOrDefault(0),
@@ -537,13 +576,13 @@ class CrosswalkResolver @Inject constructor(
 		mdUuid: String?,
 		primarySlug: String,
 		altSlugs: List<String>,
-		seedTokenSets: List<Set<String>>,
+		seedTokenSets: List<Pair<Set<String>, List<String>>>,
 		byAnilist: Map<Long, MasterCrosswalkEntity>,
 		byMal: Map<Long, MasterCrosswalkEntity>,
 		byKitsu: Map<Long, MasterCrosswalkEntity>,
 		byMdUuid: Map<String, MasterCrosswalkEntity>,
 		bySlug: Map<String, MasterCrosswalkEntity>,
-		indexedMasters: List<IndexedMaster>,
+		indexedMasters: Collection<IndexedMaster>,
 	): MasterCrosswalkEntity? {
 		if (alId != null) byAnilist[alId]?.let { return it }
 		if (malId != null) byMal[malId]?.let { return it }
@@ -558,9 +597,9 @@ class CrosswalkResolver @Inject constructor(
 		var bestMatch: MasterCrosswalkEntity? = null
 		var bestScore = JACCARD_MATCH_THRESHOLD
 		for (candidate in indexedMasters) {
-			for (seedTokens in seedTokenSets) {
-				for (candTokens in candidate.tokenSets) {
-					if (!hasCompatibleNumericTokens(seedTokens, candTokens)) continue
+			for ((seedTokens, seedNums) in seedTokenSets) {
+				for ((candTokens, candNums) in candidate.tokenSets) {
+					if (seedNums != candNums) continue
 					val sim = TitleNormalizer.jaccardSimilarity(seedTokens, candTokens)
 					if (sim >= bestScore) {
 						bestScore = sim
@@ -570,12 +609,6 @@ class CrosswalkResolver @Inject constructor(
 			}
 		}
 		return bestMatch
-	}
-
-	private fun hasCompatibleNumericTokens(a: Set<String>, b: Set<String>): Boolean {
-		val numsA = a.filter { tok -> tok.any(Char::isDigit) }
-		val numsB = b.filter { tok -> tok.any(Char::isDigit) }
-		return numsA == numsB
 	}
 
 	private suspend fun safeUpsertMaster(
@@ -798,7 +831,7 @@ class CrosswalkResolver @Inject constructor(
 
 	private data class IndexedMaster(
 		val entity: MasterCrosswalkEntity,
-		val tokenSets: List<Set<String>>,
+		val tokenSets: List<Pair<Set<String>, List<String>>>,
 	)
 
 	internal companion object {

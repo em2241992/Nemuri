@@ -2,19 +2,28 @@ package org.koitharu.kotatsu.mihon
 
 import android.content.Context
 import androidx.core.content.edit
+import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import eu.kanade.tachiyomi.util.lang.Hash
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import org.koitharu.kotatsu.core.db.MangaDatabase
+import org.koitharu.kotatsu.mihon.data.MihonChapterMemoEntity
+import javax.inject.Inject
+import javax.inject.Singleton
 
 /**
  * Kotatsu's Manga model has no fields for Mihon's memo/update strategy/initialized state.
- * Persist them out-of-band so recreating a repository/source does not silently erase extension
- * state that Mihon stores in its manga table.
+ * Persist manga-level flags in SharedPreferences and chapter-level memos in Room so unbounded
+ * per-chapter JSON entries never bloat a single XML prefs file in RAM.
  */
-internal class MihonSourceMetadataStore(context: Context) {
+@Singleton
+class MihonSourceMetadataStore @Inject constructor(
+	@ApplicationContext context: Context,
+	private val database: MangaDatabase,
+) {
 
 	private val preferences = context.getSharedPreferences(STORAGE_NAME, Context.MODE_PRIVATE)
 	private val json = Json
@@ -34,9 +43,6 @@ internal class MihonSourceMetadataStore(context: Context) {
 	 * Persist only the memos of a listing page (used at browse/search time). New-API extensions carry
 	 * the manga id in SManga.memo and need it back inside getMangaUpdate; a full [save] here would
 	 * also overwrite update_strategy/initialized with pre-details defaults.
-	 *
-	 * Every edit rewrites the whole (ever-growing) prefs file, so write once per page and only what
-	 * changed - one edit per list item used to queue a full rewrite for each of them.
 	 */
 	fun saveMemos(sourceId: Long, mangas: List<SManga>) {
 		val changed = mangas.mapNotNull { manga ->
@@ -71,14 +77,50 @@ internal class MihonSourceMetadataStore(context: Context) {
 	}
 
 	/**
-	 * New-API extensions (KeiSource/Iken) store the chapter id in SChapter.memo and throw
-	 * "Refresh Chapter List" in getPageList when it is missing. Kotatsu's chapter model cannot
-	 * carry it, so persist it per (source, manga url, chapter url) - Mihon keeps it on the chapter
-	 * row of its manga. A chapter url alone is not unique: AllAnime's is the bare chapter number,
-	 * so every manga's chapter 12 used to share one memo and opened whichever manga saved it last.
+	 * Batch-loads all persisted chapter memos for a manga in one Room query so chapter-list mapping
+	 * never hits an N+1 query bottleneck on 1,000+ chapter series.
 	 */
-	fun restoreChapterMemo(sourceId: Long, mangaUrl: String, chapterUrl: String): JsonObject? =
-		readMemo(chapterMemoKey(sourceId, mangaUrl, chapterUrl))
+	suspend fun restoreChapterMemosBatch(sourceId: Long, mangaUrl: String): Map<String, JsonObject> {
+		val rows = runCatching {
+			database.getMihonChapterMemoDao().findByManga(sourceId, mangaUrl)
+		}.getOrDefault(emptyList())
+		if (rows.isEmpty()) return emptyMap()
+		val result = HashMap<String, JsonObject>(rows.size)
+		for (row in rows) {
+			parseMemo(row.memoJson)?.let { result[row.chapterUrl] = it }
+		}
+		return result
+	}
+
+	/**
+	 * New-API extensions (KeiSource/Iken) store the chapter id in SChapter.memo and throw
+	 * "Refresh Chapter List" in getPageList when it is missing. Reads Room first and lazily migrates
+	 * any legacy SharedPreferences entry on miss.
+	 */
+	suspend fun restoreChapterMemo(sourceId: Long, mangaUrl: String, chapterUrl: String): JsonObject? {
+		val fromDb = runCatching {
+			database.getMihonChapterMemoDao().findOne(sourceId, mangaUrl, chapterUrl)
+		}.getOrNull()?.let(::parseMemo)
+		if (fromDb != null) return fromDb
+
+		val legacyKey = chapterMemoKey(sourceId, mangaUrl, chapterUrl)
+		val legacyObj = readMemo(legacyKey) ?: return null
+		runCatching {
+			database.getMihonChapterMemoDao().upsertAll(
+				listOf(
+					MihonChapterMemoEntity(
+						sourceId = sourceId,
+						mangaUrl = mangaUrl,
+						chapterUrl = chapterUrl,
+						memoJson = legacyObj.toString(),
+						updatedAt = System.currentTimeMillis(),
+					),
+				),
+			)
+			preferences.edit { remove(legacyKey) }
+		}
+		return legacyObj
+	}
 
 	/**
 	 * A memo saved before they were scoped to their manga. Correct for most sources, but for one
@@ -87,21 +129,45 @@ internal class MihonSourceMetadataStore(context: Context) {
 	fun restoreLegacyChapterMemo(sourceId: Long, chapterUrl: String): JsonObject? =
 		readMemo(keyPrefix(sourceId, chapterUrl) + KEY_MEMO)
 
-	private fun readMemo(key: String): JsonObject? = preferences.getString(key, null)?.let { encoded ->
-		runCatching { json.parseToJsonElement(encoded).jsonObject }.getOrNull()
-	}
+	private fun readMemo(key: String): JsonObject? = preferences.getString(key, null)?.let(::parseMemo)
 
-	// ponytail: one prefs entry per chapter, unbounded growth; move to a Room table if the
-	// prefs file ever gets noticeably large.
-	fun saveChapterMemos(sourceId: Long, mangaUrl: String, memos: Map<String, JsonObject>) {
-		val changed = memos.mapNotNull { (chapterUrl, memo) ->
-			val key = chapterMemoKey(sourceId, mangaUrl, chapterUrl)
-			val value = memo.toString()
-			if (preferences.getString(key, null) == value) null else key to value
+	private fun parseMemo(encoded: String): JsonObject? =
+		runCatching { json.parseToJsonElement(encoded).jsonObject }.getOrNull()
+
+	suspend fun saveChapterMemos(sourceId: Long, mangaUrl: String, memos: Map<String, JsonObject>) {
+		if (memos.isEmpty()) return
+		val dao = database.getMihonChapterMemoDao()
+		val existingByUrl = runCatching {
+			dao.findByManga(sourceId, mangaUrl).associate { it.chapterUrl to it.memoJson }
+		}.getOrDefault(emptyMap())
+		val now = System.currentTimeMillis()
+		val toUpsert = ArrayList<MihonChapterMemoEntity>(memos.size)
+		val legacyKeysToRemove = ArrayList<String>()
+		for ((chapterUrl, memo) in memos) {
+			val encoded = memo.toString()
+			if (existingByUrl[chapterUrl] != encoded) {
+				toUpsert += MihonChapterMemoEntity(
+					sourceId = sourceId,
+					mangaUrl = mangaUrl,
+					chapterUrl = chapterUrl,
+					memoJson = encoded,
+					updatedAt = now,
+				)
+			}
+			val legacyKey = chapterMemoKey(sourceId, mangaUrl, chapterUrl)
+			if (preferences.contains(legacyKey)) {
+				legacyKeysToRemove += legacyKey
+			}
 		}
-		if (changed.isEmpty()) return
-		preferences.edit {
-			for ((key, value) in changed) putString(key, value)
+		if (toUpsert.isNotEmpty()) {
+			toUpsert.chunked(200).forEach { chunk ->
+				dao.upsertAll(chunk)
+			}
+		}
+		if (legacyKeysToRemove.isNotEmpty()) {
+			preferences.edit {
+				for (key in legacyKeysToRemove) remove(key)
+			}
 		}
 	}
 

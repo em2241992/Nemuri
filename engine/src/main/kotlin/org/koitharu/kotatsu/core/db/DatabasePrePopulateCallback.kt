@@ -5,8 +5,8 @@ import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.parsers.model.SortOrder
+import org.koitharu.kotatsu.sync.SyncFeature
 import org.koitharu.kotatsu.sync.data.db.SyncTriggers
-import org.nemuri.app.core.config.NemuriTuningDefaults
 
 class DatabasePrePopulateCallback(private val resources: Resources) : RoomDatabase.Callback() {
 
@@ -29,13 +29,10 @@ class DatabasePrePopulateCallback(private val resources: Resources) : RoomDataba
 	// After onCreate on purpose: the pre-populated category stays untracked (version 0), so on a fresh
 	// install it never outranks the same category coming from another device.
 	override fun onOpen(db: SupportSQLiteDatabase) {
-		runCatching {
-			db.query("PRAGMA mmap_size = ${NemuriTuningDefaults.SQLITE_MMAP_SIZE_BYTES}").close()
+		if (SyncFeature.IS_AVAILABLE) {
+			SyncTriggers.create(db)
+		} else {
+			SyncTriggers.drop(db)
 		}
-		runCatching { db.query("PRAGMA synchronous = NORMAL").close() }
-		runCatching { db.query("PRAGMA cache_size = -16000").close() }
-		runCatching { db.query("PRAGMA temp_store = MEMORY").close() }
-		runCatching { db.query("PRAGMA busy_timeout = 5000").close() }
-		SyncTriggers.create(db)
 	}
 }

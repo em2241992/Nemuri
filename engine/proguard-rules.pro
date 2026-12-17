@@ -209,7 +209,6 @@
 -keep class org.koitharu.kotatsu.core.db.** { *; }
 -keep class org.koitharu.kotatsu.scrobbling.** { *; }
 -keep interface org.koitharu.kotatsu.scrobbling.** { *; }
--keep class org.nemuri.app.** { *; }
 -keep class com.whl.quickjs.** { *; }
 -keep interface com.whl.quickjs.** { *; }
 -dontwarn com.whl.quickjs.**

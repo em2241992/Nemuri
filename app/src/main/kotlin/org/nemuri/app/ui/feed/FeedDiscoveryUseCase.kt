@@ -58,6 +58,10 @@ data class DiscoveryFeedResult(
 	val activeSourceCount: Int = 0,
 )
 
+private val KEYWORD_SPLIT_REGEX = Regex("[^A-Za-z0-9']+")
+private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
+private val NORMALIZED_TITLE_STRIP_REGEX = Regex("[^a-z0-9]+")
+
 private val TITLE_STOP_WORDS = setOf(
 	"the", "and", "for", "with", "from", "that", "this", "into", "over", "after",
 	"manga", "novel", "chapter", "vol", "volume", "story", "tales", "chronicles",
@@ -622,7 +626,7 @@ class FeedDiscoveryUseCase @Inject constructor(
 
 	private fun extractSingleMangaKeyword(manga: Manga): String? {
 		return manga.title
-			.split(Regex("[^A-Za-z0-9']+"))
+			.split(KEYWORD_SPLIT_REGEX)
 			.map { it.trim('\'') }
 			.firstOrNull { word ->
 				word.length >= 5 && word.lowercase(Locale.ROOT) !in TITLE_STOP_WORDS
@@ -630,7 +634,7 @@ class FeedDiscoveryUseCase @Inject constructor(
 	}
 
 	private fun shortenSeriesTitle(rawTitle: String): String {
-		val cleaned = rawTitle.trim().replace(Regex("\\s+"), " ")
+		val cleaned = rawTitle.trim().replace(WHITESPACE_COLLAPSE_REGEX, " ")
 		if (cleaned.length <= 30) return cleaned
 		val cut = cleaned.take(29)
 		val lastSpace = cut.lastIndexOf(' ')
@@ -655,5 +659,5 @@ class FeedDiscoveryUseCase @Inject constructor(
 	}
 
 	private fun normalizeTitleKey(title: String): String =
-		title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+		title.lowercase(Locale.ROOT).replace(NORMALIZED_TITLE_STRIP_REGEX, "")
 }

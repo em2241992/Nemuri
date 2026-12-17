@@ -6,6 +6,9 @@ import androidx.room.InvalidationTracker
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +16,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.ai.data.MangaAiRecapDao
 import org.koitharu.kotatsu.ai.data.MangaAiRecapEntity
+import org.koitharu.kotatsu.mihon.data.MihonChapterMemoDao
+import org.koitharu.kotatsu.mihon.data.MihonChapterMemoEntity
 import org.koitharu.kotatsu.bookmarks.data.BookmarkEntity
 import org.koitharu.kotatsu.bookmarks.data.BookmarksDao
 import org.koitharu.kotatsu.core.db.dao.ChaptersDao
@@ -60,6 +65,7 @@ import org.koitharu.kotatsu.core.db.migrations.Migration38To39
 import org.koitharu.kotatsu.core.db.migrations.Migration39To40
 import org.koitharu.kotatsu.core.db.migrations.Migration40To41
 import org.koitharu.kotatsu.core.db.migrations.Migration41To42
+import org.koitharu.kotatsu.core.db.migrations.Migration42To43
 import org.koitharu.kotatsu.core.db.migrations.Migration2To3
 import org.koitharu.kotatsu.core.db.migrations.Migration3To4
 import org.koitharu.kotatsu.core.db.migrations.Migration4To5
@@ -90,12 +96,13 @@ import org.koitharu.kotatsu.sync.data.db.SyncRowEntity
 import org.koitharu.kotatsu.tracker.data.TrackEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.data.TracksDao
+import org.nemuri.app.core.config.NemuriTuningDefaults
 import org.nemuri.app.core.crosswalk.BridgeSourceMangaEntity
 import org.nemuri.app.core.crosswalk.CrosswalkDao
 import org.nemuri.app.core.crosswalk.MasterCrosswalkEntity
 import org.nemuri.app.core.crosswalk.MasterCrosswalkFtsEntity
 
-const val DATABASE_VERSION = 42
+const val DATABASE_VERSION = 43
 
 @Database(
 	entities = [
@@ -105,6 +112,7 @@ const val DATABASE_VERSION = 42
 		MangaSourceEntity::class, StatsEntity::class, LocalMangaIndexEntity::class,
 		SyncRowEntity::class, SyncPrefEntity::class, SyncRemoteEntity::class, MangaAiRecapEntity::class,
 		MasterCrosswalkEntity::class, MasterCrosswalkFtsEntity::class, BridgeSourceMangaEntity::class,
+		MihonChapterMemoEntity::class,
 	],
 	version = DATABASE_VERSION,
 )
@@ -145,6 +153,8 @@ abstract class MangaDatabase : RoomDatabase() {
 	abstract fun getMangaAiRecapDao(): MangaAiRecapDao
 
 	abstract fun getCrosswalkDao(): CrosswalkDao
+
+	abstract fun getMihonChapterMemoDao(): MihonChapterMemoDao
 }
 
 fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
@@ -189,14 +199,60 @@ fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
 	Migration39To40(),
 	Migration40To41(),
 	Migration41To42(),
+	Migration42To43(),
 )
 
 fun MangaDatabase(context: Context): MangaDatabase = Room
 	.databaseBuilder(context, MangaDatabase::class.java, "kotatsu-db")
+	.openHelperFactory(NemuriSqliteOpenHelperFactory())
 	.addMigrations(*getDatabaseMigrations(context))
 	.setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
 	.addCallback(DatabasePrePopulateCallback(context.resources))
 	.build()
+
+/**
+ * Applies SQLite PRAGMAs on connection configuration so every pooled WAL connection (and migration)
+ * receives consistent memory-mapping, page cache, and busy-timeout behavior after delegating to
+ * Room's own [SupportSQLiteOpenHelper.Callback.onConfigure].
+ */
+private class NemuriSqliteOpenHelperFactory(
+	private val delegate: SupportSQLiteOpenHelper.Factory = FrameworkSQLiteOpenHelperFactory(),
+) : SupportSQLiteOpenHelper.Factory {
+
+	override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
+		val origCallback = configuration.callback
+		val wrappedCallback = object : SupportSQLiteOpenHelper.Callback(origCallback.version) {
+			override fun onConfigure(db: SupportSQLiteDatabase) {
+				origCallback.onConfigure(db)
+				runCatching { db.query("PRAGMA busy_timeout = 5000").use { it.moveToFirst() } }
+				runCatching { db.query("PRAGMA cache_size = -16000").use { it.moveToFirst() } }
+				runCatching { db.query("PRAGMA temp_store = MEMORY").use { it.moveToFirst() } }
+				runCatching {
+					db.query("PRAGMA mmap_size = ${NemuriTuningDefaults.SQLITE_MMAP_SIZE_BYTES}")
+						.use { it.moveToFirst() }
+				}
+				runCatching { db.query("PRAGMA synchronous = NORMAL").use { it.moveToFirst() } }
+			}
+
+			override fun onCreate(db: SupportSQLiteDatabase) = origCallback.onCreate(db)
+
+			override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) =
+				origCallback.onUpgrade(db, oldVersion, newVersion)
+
+			override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) =
+				origCallback.onDowngrade(db, oldVersion, newVersion)
+
+			override fun onOpen(db: SupportSQLiteDatabase) = origCallback.onOpen(db)
+		}
+		val wrappedConfig = SupportSQLiteOpenHelper.Configuration.builder(configuration.context)
+			.name(configuration.name)
+			.callback(wrappedCallback)
+			.noBackupDirectory(configuration.useNoBackupDirectory)
+			.allowDataLossOnRecovery(configuration.allowDataLossOnRecovery)
+			.build()
+		return delegate.create(wrappedConfig)
+	}
+}
 
 @OptIn(DelicateCoroutinesApi::class)
 fun InvalidationTracker.removeObserverAsync(observer: InvalidationTracker.Observer) {

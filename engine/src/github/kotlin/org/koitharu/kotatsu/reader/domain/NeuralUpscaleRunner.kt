@@ -1,8 +1,10 @@
 package org.koitharu.kotatsu.reader.domain
 
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import ai.onnxruntime.TensorInfo
 import ai.onnxruntime.providers.NNAPIFlags
 import android.app.ActivityManager
 import android.content.ComponentCallbacks2
@@ -35,6 +37,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.nio.ShortBuffer
 import java.util.Collections
 import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
@@ -128,6 +131,7 @@ class NeuralUpscaleRunner @Inject constructor(
 	private var cachedOrtEnv: OrtEnvironment? = null
 	private var cachedOrtSession: OrtSession? = null
 	private var cachedOrtUsingHw: Boolean = false
+	private var cachedOrtTileSize: Int = 0
 
 	// LiteRT state
 	private var cachedLitertModel: CompiledModel? = null
@@ -144,9 +148,13 @@ class NeuralUpscaleRunner @Inject constructor(
 	// Reusable scratch pool (guarded by sessionMutex)
 	private var poolInputByteBuffer: ByteBuffer? = null
 	private var poolInputFloatBuffer: FloatBuffer? = null
+	private var poolInputShortByteBuffer: ByteBuffer? = null
+	private var poolInputShortBuffer: ShortBuffer? = null
 	private var poolInFloatArray: FloatArray? = null
+	private var poolInShortArray: ShortArray? = null
 	private var poolInByteArray: ByteArray? = null
 	private var poolOutFloatArray: FloatArray? = null
+	private var poolOutShortArray: ShortArray? = null
 	private var poolOutByteArray: ByteArray? = null
 
 	// Thread-safe per-page pixel array pools (allocated outside sessionMutex for decode/extract overlap)
@@ -183,6 +191,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		accelerator: NeuralAccelerator,
 		priority: UpscalePriority = UpscalePriority.VISIBLE_NOW,
 		ramResidency: NpuRamResidency = NpuRamResidency.READER_OPEN,
+		expectedScale: Int = 2,
 	): Bitmap = withContext(Dispatchers.Default) {
 		val argb = if (source.config == Bitmap.Config.ARGB_8888) {
 			source
@@ -241,6 +250,7 @@ class NeuralUpscaleRunner @Inject constructor(
 								accelerator = accelerator,
 								priority = priority,
 								expectedEpoch = expectedEpoch,
+								expectedScale = expectedScale,
 							)
 						}
 					} finally {
@@ -303,7 +313,11 @@ class NeuralUpscaleRunner @Inject constructor(
 		upscaleEpoch.incrementAndGet()
 	}
 
-	suspend fun warmSession(modelFile: File, accelerator: NeuralAccelerator) {
+	suspend fun warmSession(
+		modelFile: File,
+		accelerator: NeuralAccelerator,
+		expectedScale: Int = 2,
+	) {
 		if (!modelFile.isFile) return
 		withContext(Dispatchers.IO) {
 			sessionMutex.withLock {
@@ -313,7 +327,14 @@ class NeuralUpscaleRunner @Inject constructor(
 					getOrCreateLitertLocked(modelFile, accelerator)
 				} else {
 					val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
-					getOrCreateOrtSessionLocked(env, modelFile, accelerator, forceCpu = false)
+					val scaleHint = inferOnnxScale(null, modelFile, expectedScale)
+					getOrCreateOrtSessionLocked(
+						env = env,
+						modelFile = modelFile,
+						accelerator = accelerator,
+						forceCpu = false,
+						tileSize = preferredTileSize(scaleHint),
+					)
 				}
 			}
 		}
@@ -341,17 +362,23 @@ class NeuralUpscaleRunner @Inject constructor(
 		accelerator: NeuralAccelerator,
 		priority: UpscalePriority,
 		expectedEpoch: Int,
+		expectedScale: Int = 2,
 	) {
 		val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
-		var session = getOrCreateOrtSessionLocked(env, modelFile, accelerator, forceCpu = false)
+		val initialScale = inferOnnxScale(null, modelFile, expectedScale)
+		val initialTileSize = preferredTileSize(initialScale)
+		var session = getOrCreateOrtSessionLocked(env, modelFile, accelerator, forceCpu = false, tileSize = initialTileSize)
 		var inputName = session.inputNames.firstOrNull() ?: "input"
+		val sessionScale = inferOnnxScale(session, modelFile, initialScale)
+		val desiredTile = preferredTileSize(sessionScale)
+		val inTensorType = (session.inputInfo[inputName]?.info as? TensorInfo)?.type ?: OnnxJavaType.FLOAT
+		val isInputFp16 = inTensorType == OnnxJavaType.FLOAT16
 
-		val desiredTile = preferredTileSize()
 		val pad = DEFAULT_PAD
 		val coreTile = (desiredTile - pad * 2).coerceAtLeast(128)
 		val planeSize = desiredTile * desiredTile
-		val floatBuf = obtainDirectFloatBuffer(planeSize * 3)
-		val inArr = obtainInFloatArray(planeSize * 3)
+		val floatBuf = if (!isInputFp16) obtainDirectFloatBuffer(planeSize * 3) else null
+		val shortBuf = if (isInputFp16) obtainDirectShortBuffer(planeSize * 3) else null
 		val shape = longArrayOf(1L, 3L, desiredTile.toLong(), desiredTile.toLong())
 
 		val tilesX = (srcW + coreTile - 1) / coreTile
@@ -386,45 +413,88 @@ class NeuralUpscaleRunner @Inject constructor(
 					continue
 				}
 
-				// Populate fixed desiredTile x desiredTile NCHW planar RGB buffer (zero edge recompilation)
-				floatBuf.clear()
-				val byteBuf = poolInputByteBuffer
-				val packedNative = byteBuf != null && NativeTileOps.packArgbToNchwFloat(
-					srcPixels = srcPixels,
-					srcW = srcW,
-					srcH = srcH,
-					x0 = x0,
-					y0 = y0,
-					pad = pad,
-					tileSize = desiredTile,
-					outDirectByteBuffer = byteBuf,
-				)
-				if (!packedNative) {
-					var idx = 0
-					val planeG = planeSize
-					val planeB = planeSize * 2
-					for (py in 0 until desiredTile) {
-						val sy = reflectCoord(y0 - pad + py, srcH)
-						val rowOffset = sy * srcW
-						for (px in 0 until desiredTile) {
-							val sx = reflectCoord(x0 - pad + px, srcW)
-							val pixel = srcPixels[rowOffset + sx]
-							inArr[idx] = ((pixel ushr 16) and 0xFF) * INV_255
-							inArr[planeG + idx] = ((pixel ushr 8) and 0xFF) * INV_255
-							inArr[planeB + idx] = (pixel and 0xFF) * INV_255
-							idx++
+				// Populate fixed desiredTile x desiredTile NCHW planar buffer (FP16 or FP32)
+				if (isInputFp16) {
+					val sBuf = shortBuf!!
+					sBuf.clear()
+					val sByteBuf = poolInputShortByteBuffer
+					val packedNative = sByteBuf != null && NativeTileOps.packArgbToNchwHalf(
+						srcPixels = srcPixels,
+						srcW = srcW,
+						srcH = srcH,
+						x0 = x0,
+						y0 = y0,
+						pad = pad,
+						tileSize = desiredTile,
+						outDirectByteBuffer = sByteBuf,
+					)
+					if (!packedNative) {
+						val inArr = obtainInShortArray(planeSize * 3)
+						var idx = 0
+						val planeG = planeSize
+						val planeB = planeSize * 2
+						val lut = BYTE_TO_HALF_LUT
+						for (py in 0 until desiredTile) {
+							val sy = reflectCoord(y0 - pad + py, srcH)
+							val rowOffset = sy * srcW
+							for (px in 0 until desiredTile) {
+								val sx = reflectCoord(x0 - pad + px, srcW)
+								val pixel = srcPixels[rowOffset + sx]
+								inArr[idx] = lut[(pixel ushr 16) and 0xFF]
+								inArr[planeG + idx] = lut[(pixel ushr 8) and 0xFF]
+								inArr[planeB + idx] = lut[pixel and 0xFF]
+								idx++
+							}
 						}
+						sBuf.put(inArr, 0, planeSize * 3)
 					}
-					floatBuf.put(inArr, 0, planeSize * 3)
+					sBuf.limit(planeSize * 3)
+					sBuf.rewind()
 				} else {
-					floatBuf.limit(planeSize * 3)
+					val fBuf = floatBuf!!
+					fBuf.clear()
+					val byteBuf = poolInputByteBuffer
+					val packedNative = byteBuf != null && NativeTileOps.packArgbToNchwFloat(
+						srcPixels = srcPixels,
+						srcW = srcW,
+						srcH = srcH,
+						x0 = x0,
+						y0 = y0,
+						pad = pad,
+						tileSize = desiredTile,
+						outDirectByteBuffer = byteBuf,
+					)
+					if (!packedNative) {
+						val inArr = obtainInFloatArray(planeSize * 3)
+						var idx = 0
+						val planeG = planeSize
+						val planeB = planeSize * 2
+						for (py in 0 until desiredTile) {
+							val sy = reflectCoord(y0 - pad + py, srcH)
+							val rowOffset = sy * srcW
+							for (px in 0 until desiredTile) {
+								val sx = reflectCoord(x0 - pad + px, srcW)
+								val pixel = srcPixels[rowOffset + sx]
+								inArr[idx] = ((pixel ushr 16) and 0xFF) * INV_255
+								inArr[planeG + idx] = ((pixel ushr 8) and 0xFF) * INV_255
+								inArr[planeB + idx] = (pixel and 0xFF) * INV_255
+								idx++
+							}
+						}
+						fBuf.put(inArr, 0, planeSize * 3)
+					}
+					fBuf.limit(planeSize * 3)
+					fBuf.rewind()
 				}
-				floatBuf.rewind()
 
 				var tileDone = false
 				var retriedCpu = false
 				while (!tileDone) {
-					val inputTensor = OnnxTensor.createTensor(env, floatBuf, shape)
+					val inputTensor = if (isInputFp16) {
+						OnnxTensor.createTensor(env, shortBuf!!, shape, OnnxJavaType.FLOAT16)
+					} else {
+						OnnxTensor.createTensor(env, floatBuf!!, shape)
+					}
 					try {
 						session.run(Collections.singletonMap(inputName, inputTensor)).use { results ->
 							val outTensor = results.iterator().next().value as? OnnxTensor
@@ -439,37 +509,122 @@ class NeuralUpscaleRunner @Inject constructor(
 							val coreStartY = (pad * modelScale - cropY).coerceAtLeast(0)
 
 							val outPlane = outW * outH
-							val outFloat = obtainOutFloatArray(outPlane * 3)
-							outTensor.floatBuffer.apply {
-								rewind()
-								get(outFloat, 0, outPlane * 3)
+							val scaleDiv = (modelScale / TARGET_SCALE).coerceAtLeast(1)
+							val supportsFeather = modelScale == TARGET_SCALE || modelScale == TARGET_SCALE * 2
+							val featherX = if (tx > 0 && supportsFeather) {
+								FEATHER_OUT_PX.coerceAtMost(coreStartX / scaleDiv)
+							} else {
+								0
 							}
-
-							writeNchwTileIntoDestination(
-								outFloat = outFloat,
-								outW = outW,
-								outH = outH,
-								outPlane = outPlane,
-								modelScale = modelScale,
-								coreStartX = coreStartX,
-								coreStartY = coreStartY,
-								cw = cw,
-								ch = ch,
-								dstX0 = x0 * TARGET_SCALE,
-								dstY0 = y0 * TARGET_SCALE,
-								dstW = dstW,
-								dstPixels = dstPixels,
-							)
+							val featherY = if (ty > 0 && supportsFeather) {
+								FEATHER_OUT_PX.coerceAtMost(coreStartY / scaleDiv)
+							} else {
+								0
+							}
+							if (outTensor.info.type == OnnxJavaType.FLOAT16) {
+								val directHalfOut = outTensor.shortBuffer
+								val unpackedDirect = directHalfOut.isDirect && NativeTileOps.unpackNchwDirectHalfToArgb(
+									outDirectShortBuffer = directHalfOut,
+									outW = outW,
+									outH = outH,
+									outPlane = outPlane,
+									modelScale = modelScale,
+									coreStartX = coreStartX,
+									coreStartY = coreStartY,
+									cw = cw,
+									ch = ch,
+									dstX0 = x0 * TARGET_SCALE,
+									dstY0 = y0 * TARGET_SCALE,
+									dstW = dstW,
+									dstH = dstH,
+									targetScale = TARGET_SCALE,
+									featherX = featherX,
+									featherY = featherY,
+									dstPixels = dstPixels,
+								)
+								if (!unpackedDirect) {
+									val outHalf = obtainOutShortArray(outPlane * 3)
+									directHalfOut.apply {
+										rewind()
+										get(outHalf, 0, outPlane * 3)
+									}
+									writeNchwHalfTileIntoDestination(
+										outHalf = outHalf,
+										outW = outW,
+										outH = outH,
+										outPlane = outPlane,
+										modelScale = modelScale,
+										coreStartX = coreStartX,
+										coreStartY = coreStartY,
+										cw = cw,
+										ch = ch,
+										dstX0 = x0 * TARGET_SCALE,
+										dstY0 = y0 * TARGET_SCALE,
+										dstW = dstW,
+										dstH = dstH,
+										featherX = featherX,
+										featherY = featherY,
+										dstPixels = dstPixels,
+									)
+								}
+							} else {
+								val directOut = outTensor.floatBuffer
+								val unpackedDirect = directOut.isDirect && NativeTileOps.unpackNchwDirectFloatToArgb(
+									outDirectFloatBuffer = directOut,
+									outW = outW,
+									outH = outH,
+									outPlane = outPlane,
+									modelScale = modelScale,
+									coreStartX = coreStartX,
+									coreStartY = coreStartY,
+									cw = cw,
+									ch = ch,
+									dstX0 = x0 * TARGET_SCALE,
+									dstY0 = y0 * TARGET_SCALE,
+									dstW = dstW,
+									dstH = dstH,
+									targetScale = TARGET_SCALE,
+									featherX = featherX,
+									featherY = featherY,
+									dstPixels = dstPixels,
+								)
+								if (!unpackedDirect) {
+									val outFloat = obtainOutFloatArray(outPlane * 3)
+									directOut.apply {
+										rewind()
+										get(outFloat, 0, outPlane * 3)
+									}
+									writeNchwTileIntoDestination(
+										outFloat = outFloat,
+										outW = outW,
+										outH = outH,
+										outPlane = outPlane,
+										modelScale = modelScale,
+										coreStartX = coreStartX,
+										coreStartY = coreStartY,
+										cw = cw,
+										ch = ch,
+										dstX0 = x0 * TARGET_SCALE,
+										dstY0 = y0 * TARGET_SCALE,
+										dstW = dstW,
+										dstH = dstH,
+										featherX = featherX,
+										featherY = featherY,
+										dstPixels = dstPixels,
+									)
+								}
+							}
 						}
 						tileDone = true
 					} catch (t: Throwable) {
 						if (!retriedCpu && cachedOrtUsingHw) {
 							retriedCpu = true
 							closeSessionLocked()
-							session = getOrCreateOrtSessionLocked(env, modelFile, accelerator, forceCpu = true)
+							session = getOrCreateOrtSessionLocked(env, modelFile, accelerator, forceCpu = true, tileSize = desiredTile)
 							inputName = session.inputNames.firstOrNull() ?: "input"
 							_activeDelegateLabel.value = "Active: CPU (XNNPACK • Fallback)"
-							floatBuf.rewind()
+							shortBuf?.rewind()
+							floatBuf?.rewind()
 						} else {
 							throw t
 						}
@@ -486,6 +641,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		modelFile: File,
 		accelerator: NeuralAccelerator,
 		forceCpu: Boolean,
+		tileSize: Int = preferredTileSize(),
 	): OrtSession {
 		val mod = modelFile.lastModified()
 		val existing = cachedOrtSession
@@ -493,6 +649,7 @@ class NeuralUpscaleRunner @Inject constructor(
 			cachedModelPath == modelFile.absolutePath &&
 			cachedModelModified == mod &&
 			cachedAccel == accelerator &&
+			cachedOrtTileSize == tileSize &&
 			(!forceCpu || !cachedOrtUsingHw)
 		) {
 			return existing
@@ -510,22 +667,19 @@ class NeuralUpscaleRunner @Inject constructor(
 				val htpLib = File(context.applicationInfo.nativeLibraryDir.orEmpty(), "libQnnHtp.so")
 				if (htpLib.isFile) {
 					val ctxCacheDir = File(context.cacheDir, "qnn_ctx_cache").apply { mkdirs() }
-					val ctxFile = File(ctxCacheDir, "${modelFile.nameWithoutExtension}_${mod}_${preferredTileSize()}.onnx")
+					val ctxFile = File(ctxCacheDir, "${modelFile.nameWithoutExtension}_${mod}_${tileSize}.onnx")
 					val qnnProviderOpts = mapOf(
 						"backend_path" to htpLib.absolutePath,
 						"htp_performance_mode" to "burst",
 						"htp_graph_finalization_optimization_mode" to "3",
 						"enable_htp_fp16_precision" to "1",
 					)
-					val addQnnMethod = runCatching {
-						OrtSession.SessionOptions::class.java.getMethod("addQnn", Map::class.java)
-					}.getOrNull()
 					fun createQnnSession(useContextBinary: Boolean): OrtSession? = runCatching {
 						val opts = OrtSession.SessionOptions().apply {
 							setIntraOpNumThreads(threads)
 							setInterOpNumThreads(1)
 							setMemoryPatternOptimization(true)
-							addQnnMethod?.invoke(this, qnnProviderOpts) ?: error("addQnn unavailable")
+							addQnn(qnnProviderOpts)
 							if (useContextBinary) {
 								addConfigEntry("ep.context_enable", "1")
 								addConfigEntry("ep.context_file_path", ctxFile.absolutePath)
@@ -582,6 +736,7 @@ class NeuralUpscaleRunner @Inject constructor(
 
 		cachedOrtSession = session
 		cachedOrtUsingHw = usedHw
+		cachedOrtTileSize = tileSize
 		cachedModelPath = modelFile.absolutePath
 		cachedModelModified = mod
 		cachedAccel = accelerator
@@ -737,6 +892,13 @@ class NeuralUpscaleRunner @Inject constructor(
 					outFloat = outBuffer.readFloat()
 				}
 
+				val coreStartX = pad * spec.scaleFactor
+				val coreStartY = pad * spec.scaleFactor
+				val scaleDiv = (spec.scaleFactor / TARGET_SCALE).coerceAtLeast(1)
+				val supportsFeather = spec.scaleFactor == TARGET_SCALE || spec.scaleFactor == TARGET_SCALE * 2
+				val featherX = if (tx > 0 && supportsFeather) FEATHER_OUT_PX.coerceAtMost(coreStartX / scaleDiv) else 0
+				val featherY = if (ty > 0 && supportsFeather) FEATHER_OUT_PX.coerceAtMost(coreStartY / scaleDiv) else 0
+
 				if (spec.isNchw) {
 					val resolvedNchwFloat = if (outFloat != null && outFloat.size >= outElements) {
 						outFloat
@@ -759,13 +921,16 @@ class NeuralUpscaleRunner @Inject constructor(
 						outH = outH,
 						outPlane = outW * outH,
 						modelScale = spec.scaleFactor,
-						coreStartX = pad * spec.scaleFactor,
-						coreStartY = pad * spec.scaleFactor,
+						coreStartX = coreStartX,
+						coreStartY = coreStartY,
 						cw = cw,
 						ch = ch,
 						dstX0 = x0 * TARGET_SCALE,
 						dstY0 = y0 * TARGET_SCALE,
 						dstW = dstW,
+						dstH = dstH,
+						featherX = featherX,
+						featherY = featherY,
 						dstPixels = outPixels,
 					)
 				} else {
@@ -776,14 +941,16 @@ class NeuralUpscaleRunner @Inject constructor(
 						outW = outW,
 						outH = outH,
 						modelScale = spec.scaleFactor,
-						coreStartX = pad * spec.scaleFactor,
-						coreStartY = pad * spec.scaleFactor,
+						coreStartX = coreStartX,
+						coreStartY = coreStartY,
 						cw = cw,
 						ch = ch,
 						dstX0 = x0 * TARGET_SCALE,
 						dstY0 = y0 * TARGET_SCALE,
 						dstW = dstW,
 						dstH = dstH,
+						featherX = featherX,
+						featherY = featherY,
 						dstPixels = outPixels,
 					)
 				}
@@ -938,7 +1105,13 @@ class NeuralUpscaleRunner @Inject constructor(
 			val rawW = if (isNchw) inShape.getOrElse(3) { -1 } else inShape.getOrElse(2) { -1 }
 			val sig = inTensor.shapeSignature()
 			val dynamic = rawH <= 0 || rawW <= 0 || sig.any { it <= 0 }
-			val preferred = preferredTileSize()
+			val tentativeScale = if (!dynamic && rawH > 0) {
+				val outHStatic = if (isNchw) outShape.getOrElse(2) { rawH * 2 } else outShape.getOrElse(1) { rawH * 2 }
+				detectScale(rawH, outHStatic)
+			} else {
+				2
+			}
+			val preferred = preferredTileSize(tentativeScale)
 			val fixedH = if (rawH > 16 && !dynamic) rawH else preferred
 			val fixedW = if (rawW > 16 && !dynamic) rawW else preferred
 			val rawOutH = if (isNchw) outShape.getOrElse(2) { fixedH * 2 } else outShape.getOrElse(1) { fixedH * 2 }
@@ -967,6 +1140,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		runCatching { cachedOrtSession?.close() }
 		cachedOrtSession = null
 		cachedOrtUsingHw = false
+		cachedOrtTileSize = 0
 
 		cachedLitertInputs?.forEach { runCatching { it.close() } }
 		cachedLitertOutputs?.forEach { runCatching { it.close() } }
@@ -982,9 +1156,13 @@ class NeuralUpscaleRunner @Inject constructor(
 
 		poolInputFloatBuffer = null
 		poolInputByteBuffer = null
+		poolInputShortBuffer = null
+		poolInputShortByteBuffer = null
 		poolInFloatArray = null
+		poolInShortArray = null
 		poolInByteArray = null
 		poolOutFloatArray = null
+		poolOutShortArray = null
 		poolOutByteArray = null
 		srcPixelPool.clear()
 		dstPixelPool.clear()
@@ -1031,7 +1209,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		var maxB = 0
 		for (py in minY until maxY) {
 			val rowOffset = py * srcW
-			var px = minX + (py and 3)
+			var px = minX + (py and 1)
 			while (px < maxX) {
 				val p = srcPixels[rowOffset + px]
 				val r = (p ushr 16) and 0xFF
@@ -1053,10 +1231,10 @@ class NeuralUpscaleRunner @Inject constructor(
 				) {
 					return false
 				}
-				px += 4
+				px += 2
 			}
 		}
-		return true
+		return minLuma >= 246 || maxLuma <= 12
 	}
 
 	private fun fillSolid2xTile(
@@ -1080,8 +1258,26 @@ class NeuralUpscaleRunner @Inject constructor(
 
 	// --- Reusable Direct & Typed Buffer Pool ---
 
-	private fun preferredTileSize(): Int =
-		if (deviceHasHighRam) HIGH_RAM_TILE_SIZE else LOW_RAM_TILE_SIZE
+	private fun preferredTileSize(expectedScale: Int = 2): Int =
+		preferredTileSizeForScale(highRam = deviceHasHighRam, expectedScale = expectedScale)
+
+	private fun inferOnnxScale(session: OrtSession?, modelFile: File, expectedScale: Int): Int {
+		if (expectedScale >= 4) return 4
+		if (session != null) {
+			val inShape = (session.inputInfo.values.firstOrNull()?.info as? TensorInfo)?.shape
+			val outShape = (session.outputInfo.values.firstOrNull()?.info as? TensorInfo)?.shape
+			val inH = inShape?.getOrNull(2)?.toInt() ?: -1
+			val outH = outShape?.getOrNull(2)?.toInt() ?: -1
+			if (inH > 0 && outH > 0) {
+				return detectScale(inH, outH)
+			}
+		}
+		val lower = modelFile.name.lowercase()
+		if ("4x" in lower || "x4" in lower || "up4x" in lower || "animevideov3" in lower) {
+			return 4
+		}
+		return expectedScale.coerceAtLeast(2)
+	}
 
 	private fun obtainDirectFloatBuffer(floatCount: Int): FloatBuffer {
 		val neededBytes = floatCount * 4
@@ -1098,10 +1294,31 @@ class NeuralUpscaleRunner @Inject constructor(
 		return fBuf
 	}
 
+	private fun obtainDirectShortBuffer(shortCount: Int): ShortBuffer {
+		val neededBytes = shortCount * 2
+		val existingByteBuf = poolInputShortByteBuffer
+		val existingShortBuf = poolInputShortBuffer
+		if (existingByteBuf != null && existingShortBuf != null && existingByteBuf.capacity() >= neededBytes) {
+			existingShortBuf.clear()
+			return existingShortBuf
+		}
+		val byteBuf = ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.nativeOrder())
+		val sBuf = byteBuf.asShortBuffer()
+		poolInputShortByteBuffer = byteBuf
+		poolInputShortBuffer = sBuf
+		return sBuf
+	}
+
 	private fun obtainInFloatArray(size: Int): FloatArray {
 		val cur = poolInFloatArray
 		if (cur != null && cur.size == size) return cur
 		return FloatArray(size).also { poolInFloatArray = it }
+	}
+
+	private fun obtainInShortArray(size: Int): ShortArray {
+		val cur = poolInShortArray
+		if (cur != null && cur.size == size) return cur
+		return ShortArray(size).also { poolInShortArray = it }
 	}
 
 	private fun obtainInByteArray(size: Int): ByteArray {
@@ -1114,6 +1331,12 @@ class NeuralUpscaleRunner @Inject constructor(
 		val cur = poolOutFloatArray
 		if (cur != null && cur.size >= minSize) return cur
 		return FloatArray(minSize).also { poolOutFloatArray = it }
+	}
+
+	private fun obtainOutShortArray(minSize: Int): ShortArray {
+		val cur = poolOutShortArray
+		if (cur != null && cur.size >= minSize) return cur
+		return ShortArray(minSize).also { poolOutShortArray = it }
 	}
 
 	private fun buildQuantLut(type: DataType, scale: Float, zeroPoint: Int): ByteArray =
@@ -1135,6 +1358,9 @@ class NeuralUpscaleRunner @Inject constructor(
 		dstX0: Int,
 		dstY0: Int,
 		dstW: Int,
+		dstH: Int,
+		featherX: Int = 0,
+		featherY: Int = 0,
 		dstPixels: IntArray,
 	) {
 		if (NativeTileOps.unpackNchwFloatToArgb(
@@ -1150,14 +1376,116 @@ class NeuralUpscaleRunner @Inject constructor(
 				dstX0 = dstX0,
 				dstY0 = dstY0,
 				dstW = dstW,
+				dstH = dstH,
 				targetScale = TARGET_SCALE,
+				featherX = featherX,
+				featherY = featherY,
 				dstPixels = dstPixels,
 			)
 		) {
 			return
 		}
-		val outTileW = cw * TARGET_SCALE
-		val outTileH = ch * TARGET_SCALE
+		writeNchwTileIntoDestinationCompat(
+			outFloat = outFloat,
+			outW = outW,
+			outH = outH,
+			outPlane = outPlane,
+			modelScale = modelScale,
+			coreStartX = coreStartX,
+			coreStartY = coreStartY,
+			cw = cw,
+			ch = ch,
+			dstX0 = dstX0,
+			dstY0 = dstY0,
+			dstW = dstW,
+			dstH = dstH,
+			featherX = featherX,
+			featherY = featherY,
+			dstPixels = dstPixels,
+		)
+	}
+
+	private fun writeNchwHalfTileIntoDestination(
+		outHalf: ShortArray,
+		outW: Int,
+		outH: Int,
+		outPlane: Int,
+		modelScale: Int,
+		coreStartX: Int,
+		coreStartY: Int,
+		cw: Int,
+		ch: Int,
+		dstX0: Int,
+		dstY0: Int,
+		dstW: Int,
+		dstH: Int,
+		featherX: Int = 0,
+		featherY: Int = 0,
+		dstPixels: IntArray,
+	) {
+		if (NativeTileOps.unpackNchwHalfToArgb(
+				outHalf = outHalf,
+				outW = outW,
+				outH = outH,
+				outPlane = outPlane,
+				modelScale = modelScale,
+				coreStartX = coreStartX,
+				coreStartY = coreStartY,
+				cw = cw,
+				ch = ch,
+				dstX0 = dstX0,
+				dstY0 = dstY0,
+				dstW = dstW,
+				dstH = dstH,
+				targetScale = TARGET_SCALE,
+				featherX = featherX,
+				featherY = featherY,
+				dstPixels = dstPixels,
+			)
+		) {
+			return
+		}
+		writeNchwHalfTileCompat(
+			outHalf = outHalf,
+			outW = outW,
+			outH = outH,
+			outPlane = outPlane,
+			modelScale = modelScale,
+			coreStartX = coreStartX,
+			coreStartY = coreStartY,
+			cw = cw,
+			ch = ch,
+			dstX0 = dstX0,
+			dstY0 = dstY0,
+			dstW = dstW,
+			dstH = dstH,
+			targetScale = TARGET_SCALE,
+			dstPixels = dstPixels,
+			featherX = featherX,
+			featherY = featherY,
+		)
+	}
+
+	private fun writeNchwTileIntoDestinationCompat(
+		outFloat: FloatArray,
+		outW: Int,
+		outH: Int,
+		outPlane: Int,
+		modelScale: Int,
+		coreStartX: Int,
+		coreStartY: Int,
+		cw: Int,
+		ch: Int,
+		dstX0: Int,
+		dstY0: Int,
+		dstW: Int,
+		dstH: Int,
+		featherX: Int = 0,
+		featherY: Int = 0,
+		dstPixels: IntArray,
+	) {
+		val outTileH = min(ch * TARGET_SCALE, dstH - dstY0)
+		if (outTileW <= 0 || outTileH <= 0) return
 		val planeG = outPlane
 		val planeB = outPlane * 2
 
@@ -1176,6 +1504,10 @@ class NeuralUpscaleRunner @Inject constructor(
 						dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 					}
 				}
+				featherNchwTileFallback(
+					outFloat, outW, outH, planeG, planeB, scaleStep = 1,
+					coreStartX, coreStartY, outTileW, outTileH, dstX0, dstY0, dstW, featherX, featherY, dstPixels,
+				)
 			}
 
 			4 -> {
@@ -1200,6 +1532,10 @@ class NeuralUpscaleRunner @Inject constructor(
 						dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 					}
 				}
+				featherNchwTileFallback(
+					outFloat, outW, outH, planeG, planeB, scaleStep = 2,
+					coreStartX, coreStartY, outTileW, outTileH, dstX0, dstY0, dstW, featherX, featherY, dstPixels,
+				)
 			}
 
 			else -> {
@@ -1220,6 +1556,77 @@ class NeuralUpscaleRunner @Inject constructor(
 		}
 	}
 
+	private fun featherNchwTileFallback(
+		outFloat: FloatArray,
+		outW: Int,
+		outH: Int,
+		planeG: Int,
+		planeB: Int,
+		scaleStep: Int,
+		coreStartX: Int,
+		coreStartY: Int,
+		outTileW: Int,
+		outTileH: Int,
+		dstX0: Int,
+		dstY0: Int,
+		dstW: Int,
+		featherX: Int,
+		featherY: Int,
+		dstPixels: IntArray,
+	) {
+		val fx = if (dstX0 > 0 && coreStartX >= scaleStep) min(featherX, min(dstX0, coreStartX / scaleStep)) else 0
+		val fy = if (dstY0 > 0 && coreStartY >= scaleStep) min(featherY, min(dstY0, coreStartY / scaleStep)) else 0
+		fun sampleChannel(ox: Int, oy: Int): Triple<Int, Int, Int> = if (scaleStep == 2) {
+			val sy0 = (coreStartY + oy * 2).coerceIn(0, outH - 1)
+			val sy1 = (sy0 + 1).coerceIn(0, outH - 1)
+			val sx0 = (coreStartX + ox * 2).coerceIn(0, outW - 1)
+			val sx1 = (sx0 + 1).coerceIn(0, outW - 1)
+			val i00 = sy0 * outW + sx0
+			val i01 = sy0 * outW + sx1
+			val i10 = sy1 * outW + sx0
+			val i11 = sy1 * outW + sx1
+			Triple(
+				((outFloat[i00] + outFloat[i01] + outFloat[i10] + outFloat[i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+				((outFloat[planeG + i00] + outFloat[planeG + i01] + outFloat[planeG + i10] + outFloat[planeG + i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+				((outFloat[planeB + i00] + outFloat[planeB + i01] + outFloat[planeB + i10] + outFloat[planeB + i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+			)
+		} else {
+			val sy = (coreStartY + oy).coerceIn(0, outH - 1)
+			val sx = (coreStartX + ox).coerceIn(0, outW - 1)
+			val idx = sy * outW + sx
+			Triple(
+				(outFloat[idx] * 255f + 0.5f).toInt().coerceIn(0, 255),
+				(outFloat[planeG + idx] * 255f + 0.5f).toInt().coerceIn(0, 255),
+				(outFloat[planeB + idx] * 255f + 0.5f).toInt().coerceIn(0, 255),
+			)
+		}
+
+		if (fx > 0) {
+			val denomX = (fx + 1).toFloat()
+			for (oy in 0 until outTileH) {
+				val dstRow = (dstY0 + oy) * dstW
+				for (ox in -fx until 0) {
+					val (r, g, b) = sampleChannel(ox, oy)
+					val w = (ox + fx + 1) / denomX
+					dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, w)
+				}
+			}
+		}
+		if (fy > 0) {
+			val denomY = (fy + 1).toFloat()
+			val denomX = (fx + 1).toFloat()
+			for (oy in -fy until 0) {
+				val dstRow = (dstY0 + oy) * dstW
+				val wy = (oy + fy + 1) / denomY
+				for (ox in -fx until outTileW) {
+					val (r, g, b) = sampleChannel(ox, oy)
+					val wx = if (ox < 0 && fx > 0) (ox + fx + 1) / denomX else 1f
+					dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, wy * wx)
+				}
+			}
+		}
+	}
+
 	private fun writeNhwcTileIntoDestination(
 		outFloat: FloatArray?,
 		outBytes: ByteArray?,
@@ -1235,6 +1642,8 @@ class NeuralUpscaleRunner @Inject constructor(
 		dstY0: Int,
 		dstW: Int,
 		dstH: Int,
+		featherX: Int = 0,
+		featherY: Int = 0,
 		dstPixels: IntArray,
 	) {
 		if (outFloat != null &&
@@ -1252,6 +1661,8 @@ class NeuralUpscaleRunner @Inject constructor(
 				dstW = dstW,
 				dstH = dstH,
 				targetScale = TARGET_SCALE,
+				featherX = featherX,
+				featherY = featherY,
 				dstPixels = dstPixels,
 			)
 		) {
@@ -1273,6 +1684,8 @@ class NeuralUpscaleRunner @Inject constructor(
 			dstW = dstW,
 			dstH = dstH,
 			targetScale = TARGET_SCALE,
+			featherX = featherX,
+			featherY = featherY,
 			dstPixels = dstPixels,
 		)
 	}
@@ -1300,11 +1713,240 @@ class NeuralUpscaleRunner @Inject constructor(
 		private const val HIGH_RAM_TILE_SIZE = 512
 		private const val LOW_RAM_TILE_SIZE = 256
 		private const val HIGH_RAM_THRESHOLD_BYTES = 7_500L * 1024L * 1024L
-		private const val DEFAULT_PAD = 16
+		private const val DEFAULT_PAD = 24
+		private const val FEATHER_OUT_PX = 8
 		private const val TARGET_SCALE = 2
 		private const val INV_255 = 1f / 255f
 		private const val IDLE_SESSION_CLOSE_MS = 180_000L
 		private const val TTL_5_MIN_SESSION_CLOSE_MS = 300_000L
+
+		/**
+		 * Pure-Kotlin fallback helper for tile sizing when running 4x models (`256px` cap saves 4x output RAM).
+		 */
+		fun preferredTileSizeForScale(highRam: Boolean, expectedScale: Int): Int =
+			if (expectedScale >= 4) LOW_RAM_TILE_SIZE else if (highRam) HIGH_RAM_TILE_SIZE else LOW_RAM_TILE_SIZE
+
+		private val BYTE_TO_HALF_LUT: ShortArray by lazy {
+			ShortArray(256) { floatToHalfBits(it * INV_255) }
+		}
+
+		fun floatToHalfBits(value: Float): Short {
+			val fBits = java.lang.Float.floatToRawIntBits(value)
+			val sign = (fBits ushr 16) and 0x8000
+			var mant = fBits and 0x007FFFFF
+			val exp = (fBits ushr 23) and 0xFF
+			if (exp == 0xFF) {
+				return (sign or 0x7C00 or if (mant != 0) 0x0200 else 0).toShort()
+			}
+			var halfExp = exp - 127 + 15
+			if (halfExp >= 31) {
+				return (sign or 0x7C00).toShort()
+			}
+			if (halfExp <= 0) {
+				if (halfExp < -10) return sign.toShort()
+				mant = mant or 0x00800000
+				val shift = 14 - halfExp
+				var sub = mant ushr shift
+				if (((mant ushr (shift - 1)) and 1) != 0) sub += 1
+				return (sign or sub).toShort()
+			}
+			var halfMant = mant ushr 13
+			if ((mant and 0x00001000) != 0) {
+				halfMant += 1
+				if ((halfMant and 0x0400) != 0) {
+					halfMant = 0
+					halfExp += 1
+					if (halfExp >= 31) return (sign or 0x7C00).toShort()
+				}
+			}
+			return (sign or (halfExp shl 10) or (halfMant and 0x03FF)).toShort()
+		}
+
+		fun halfBitsToFloat(bits: Short): Float {
+			val h = bits.toInt() and 0xFFFF
+			val sign = (h and 0x8000) shl 16
+			val exp = (h ushr 10) and 0x1F
+			val mant = h and 0x03FF
+			val fBits = when (exp) {
+				0 -> if (mant == 0) {
+					sign
+				} else {
+					var m = mant
+					var e = 127 - 15 + 1
+					while ((m and 0x0400) == 0) {
+						m = m shl 1
+						e--
+					}
+					m = m and 0x03FF
+					sign or (e shl 23) or (m shl 13)
+				}
+				31 -> sign or 0x7F800000 or (mant shl 13)
+				else -> sign or ((exp - 15 + 127) shl 23) or (mant shl 13)
+			}
+			return java.lang.Float.intBitsToFloat(fBits)
+		}
+
+		/**
+		 * Pure Kotlin NCHW FP16 tile unpacker supporting both 2x native models and 4x -> 2x box-averaging.
+		 */
+		fun writeNchwHalfTileCompat(
+			outHalf: ShortArray,
+			outW: Int,
+			outH: Int,
+			outPlane: Int,
+			modelScale: Int,
+			coreStartX: Int,
+			coreStartY: Int,
+			cw: Int,
+			ch: Int,
+			dstX0: Int,
+			dstY0: Int,
+			dstW: Int,
+			dstH: Int,
+			targetScale: Int,
+			dstPixels: IntArray,
+			featherX: Int = 0,
+			featherY: Int = 0,
+		) {
+			val outTileW = min(cw * targetScale, dstW - dstX0)
+			val outTileH = min(ch * targetScale, dstH - dstY0)
+			if (outTileW <= 0 || outTileH <= 0) return
+			val planeG = outPlane
+			val planeB = outPlane * 2
+
+			when (modelScale) {
+				2 -> {
+					for (oy in 0 until outTileH) {
+						val sy = (coreStartY + oy).coerceIn(0, outH - 1)
+						val outRow = sy * outW
+						val dstRow = (dstY0 + oy) * dstW + dstX0
+						for (ox in 0 until outTileW) {
+							val sx = (coreStartX + ox).coerceIn(0, outW - 1)
+							val idx = outRow + sx
+							val r = (halfBitsToFloat(outHalf[idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+							val g = (halfBitsToFloat(outHalf[planeG + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+							val b = (halfBitsToFloat(outHalf[planeB + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+							dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+						}
+					}
+					featherNchwHalfCompat(
+						outHalf, outW, outH, planeG, planeB, scaleStep = 1,
+						coreStartX, coreStartY, outTileW, outTileH, dstX0, dstY0, dstW, featherX, featherY, dstPixels,
+					)
+				}
+				4 -> {
+					for (oy in 0 until outTileH) {
+						val sy0 = (coreStartY + oy * 2).coerceIn(0, outH - 1)
+						val sy1 = (sy0 + 1).coerceIn(0, outH - 1)
+						val dstRow = (dstY0 + oy) * dstW + dstX0
+						for (ox in 0 until outTileW) {
+							val sx0 = (coreStartX + ox * 2).coerceIn(0, outW - 1)
+							val sx1 = (sx0 + 1).coerceIn(0, outW - 1)
+							val i00 = sy0 * outW + sx0
+							val i01 = sy0 * outW + sx1
+							val i10 = sy1 * outW + sx0
+							val i11 = sy1 * outW + sx1
+							val r = ((halfBitsToFloat(outHalf[i00]) + halfBitsToFloat(outHalf[i01]) + halfBitsToFloat(outHalf[i10]) + halfBitsToFloat(outHalf[i11])) * 63.75f + 0.5f)
+								.toInt().coerceIn(0, 255)
+							val g = ((halfBitsToFloat(outHalf[planeG + i00]) + halfBitsToFloat(outHalf[planeG + i01]) + halfBitsToFloat(outHalf[planeG + i10]) + halfBitsToFloat(outHalf[planeG + i11])) * 63.75f + 0.5f)
+								.toInt().coerceIn(0, 255)
+							val b = ((halfBitsToFloat(outHalf[planeB + i00]) + halfBitsToFloat(outHalf[planeB + i01]) + halfBitsToFloat(outHalf[planeB + i10]) + halfBitsToFloat(outHalf[planeB + i11])) * 63.75f + 0.5f)
+								.toInt().coerceIn(0, 255)
+							dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+						}
+					}
+					featherNchwHalfCompat(
+						outHalf, outW, outH, planeG, planeB, scaleStep = 2,
+						coreStartX, coreStartY, outTileW, outTileH, dstX0, dstY0, dstW, featherX, featherY, dstPixels,
+					)
+				}
+				else -> {
+					for (oy in 0 until outTileH) {
+						val sy = (coreStartY + oy / targetScale).coerceIn(0, outH - 1)
+						val outRow = sy * outW
+						val dstRow = (dstY0 + oy) * dstW + dstX0
+						for (ox in 0 until outTileW) {
+							val sx = (coreStartX + ox / targetScale).coerceIn(0, outW - 1)
+							val idx = outRow + sx
+							val r = (halfBitsToFloat(outHalf[idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+							val g = (halfBitsToFloat(outHalf[planeG + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+							val b = (halfBitsToFloat(outHalf[planeB + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+							dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+						}
+					}
+				}
+			}
+		}
+
+		private fun featherNchwHalfCompat(
+			outHalf: ShortArray,
+			outW: Int,
+			outH: Int,
+			planeG: Int,
+			planeB: Int,
+			scaleStep: Int,
+			coreStartX: Int,
+			coreStartY: Int,
+			outTileW: Int,
+			outTileH: Int,
+			dstX0: Int,
+			dstY0: Int,
+			dstW: Int,
+			featherX: Int,
+			featherY: Int,
+			dstPixels: IntArray,
+		) {
+			val fx = if (dstX0 > 0 && coreStartX >= scaleStep) min(featherX, min(dstX0, coreStartX / scaleStep)) else 0
+			val fy = if (dstY0 > 0 && coreStartY >= scaleStep) min(featherY, min(dstY0, coreStartY / scaleStep)) else 0
+			fun sampleChannel(ox: Int, oy: Int): Triple<Int, Int, Int> = if (scaleStep == 2) {
+				val sy0 = (coreStartY + oy * 2).coerceIn(0, outH - 1)
+				val sy1 = (sy0 + 1).coerceIn(0, outH - 1)
+				val sx0 = (coreStartX + ox * 2).coerceIn(0, outW - 1)
+				val sx1 = (sx0 + 1).coerceIn(0, outW - 1)
+				val i00 = sy0 * outW + sx0
+				val i01 = sy0 * outW + sx1
+				val i10 = sy1 * outW + sx0
+				val i11 = sy1 * outW + sx1
+				Triple(
+					((halfBitsToFloat(outHalf[i00]) + halfBitsToFloat(outHalf[i01]) + halfBitsToFloat(outHalf[i10]) + halfBitsToFloat(outHalf[i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+					((halfBitsToFloat(outHalf[planeG + i00]) + halfBitsToFloat(outHalf[planeG + i01]) + halfBitsToFloat(outHalf[planeG + i10]) + halfBitsToFloat(outHalf[planeG + i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+					((halfBitsToFloat(outHalf[planeB + i00]) + halfBitsToFloat(outHalf[planeB + i01]) + halfBitsToFloat(outHalf[planeB + i10]) + halfBitsToFloat(outHalf[planeB + i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+				)
+			} else {
+				val sy = (coreStartY + oy).coerceIn(0, outH - 1)
+				val sx = (coreStartX + ox).coerceIn(0, outW - 1)
+				val idx = sy * outW + sx
+				Triple(
+					(halfBitsToFloat(outHalf[idx]) * 255f + 0.5f).toInt().coerceIn(0, 255),
+					(halfBitsToFloat(outHalf[planeG + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255),
+					(halfBitsToFloat(outHalf[planeB + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255),
+				)
+			}
+			if (fx > 0) {
+				val denomX = (fx + 1).toFloat()
+				for (oy in 0 until outTileH) {
+					val dstRow = (dstY0 + oy) * dstW
+					for (ox in -fx until 0) {
+						val (r, g, b) = sampleChannel(ox, oy)
+						val w = (ox + fx + 1) / denomX
+						dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, w)
+					}
+				}
+			}
+			if (fy > 0) {
+				val denomY = (fy + 1).toFloat()
+				val denomX = (fx + 1).toFloat()
+				for (oy in -fy until 0) {
+					val dstRow = (dstY0 + oy) * dstW
+					val wy = (oy + fy + 1) / denomY
+					for (ox in -fx until outTileW) {
+						val (r, g, b) = sampleChannel(ox, oy)
+						val wx = if (ox < 0 && fx > 0) (ox + fx + 1) / denomX else 1f
+						dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, wy * wx)
+					}
+				}
+			}
+		}
 
 		/**
 		 * Builds a 256-entry input quantization LUT mapping `[0..255]` pixel channels to UINT8/INT8 bytes.
@@ -1331,6 +1973,17 @@ class NeuralUpscaleRunner @Inject constructor(
 			return lut
 		}
 
+		private fun blendArgbCompat(existing: Int, r: Int, g: Int, b: Int, weightNew: Float): Int {
+			val wOld = 1f - weightNew
+			val er = (existing ushr 16) and 0xFF
+			val eg = (existing ushr 8) and 0xFF
+			val eb = existing and 0xFF
+			val mr = (er * wOld + r * weightNew + 0.5f).toInt().coerceIn(0, 255)
+			val mg = (eg * wOld + g * weightNew + 0.5f).toInt().coerceIn(0, 255)
+			val mb = (eb * wOld + b * weightNew + 0.5f).toInt().coerceIn(0, 255)
+			return (0xFF shl 24) or (mr shl 16) or (mg shl 8) or mb
+		}
+
 		/**
 		 * Pure Kotlin NHWC tile writer with 2x2 box-averaging when downsampling 4x models to 2x.
 		 */
@@ -1351,6 +2004,8 @@ class NeuralUpscaleRunner @Inject constructor(
 			dstH: Int,
 			targetScale: Int,
 			dstPixels: IntArray,
+			featherX: Int = 0,
+			featherY: Int = 0,
 		) {
 			val outTileW = min(cw * targetScale, dstW - dstX0)
 			val outTileH = min(ch * targetScale, dstH - dstY0)
@@ -1413,6 +2068,79 @@ class NeuralUpscaleRunner @Inject constructor(
 							b = (lut[bArr[base + 2].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255)
 						}
 						dstPixels[dstRow + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+					}
+				}
+			}
+
+			val step = if (modelScale == 4) 2 else 1
+			val fx = if (dstX0 > 0 && coreStartX >= step) min(featherX, min(dstX0, coreStartX / step)) else 0
+			val fy = if (dstY0 > 0 && coreStartY >= step) min(featherY, min(dstY0, coreStartY / step)) else 0
+			fun sampleNhwcRgb(ox: Int, oy: Int): Triple<Int, Int, Int> = if (modelScale == 4) {
+				val sy0 = (coreStartY + oy * 2).coerceIn(0, outH - 1)
+				val sy1 = (sy0 + 1).coerceIn(0, outH - 1)
+				val sx0 = (coreStartX + ox * 2).coerceIn(0, outW - 1)
+				val sx1 = (sx0 + 1).coerceIn(0, outW - 1)
+				val b00 = (sy0 * outW + sx0) * 3
+				val b01 = (sy0 * outW + sx1) * 3
+				val b10 = (sy1 * outW + sx0) * 3
+				val b11 = (sy1 * outW + sx1) * 3
+				if (outFloat != null) {
+					Triple(
+						((outFloat[b00] + outFloat[b01] + outFloat[b10] + outFloat[b11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+						((outFloat[b00 + 1] + outFloat[b01 + 1] + outFloat[b10 + 1] + outFloat[b11 + 1]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+						((outFloat[b00 + 2] + outFloat[b01 + 2] + outFloat[b10 + 2] + outFloat[b11 + 2]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+					)
+				} else {
+					val bArr = outBytes!!
+					val lut = outDequantLut!!
+					Triple(
+						((lut[bArr[b00].toInt() and 0xFF] + lut[bArr[b01].toInt() and 0xFF] + lut[bArr[b10].toInt() and 0xFF] + lut[bArr[b11].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+						((lut[bArr[b00 + 1].toInt() and 0xFF] + lut[bArr[b01 + 1].toInt() and 0xFF] + lut[bArr[b10 + 1].toInt() and 0xFF] + lut[bArr[b11 + 1].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+						((lut[bArr[b00 + 2].toInt() and 0xFF] + lut[bArr[b01 + 2].toInt() and 0xFF] + lut[bArr[b10 + 2].toInt() and 0xFF] + lut[bArr[b11 + 2].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
+					)
+				}
+			} else {
+				val sy = (coreStartY + oy).coerceIn(0, outH - 1)
+				val sx = (coreStartX + ox).coerceIn(0, outW - 1)
+				val base = (sy * outW + sx) * 3
+				if (outFloat != null) {
+					Triple(
+						(outFloat[base] * 255f + 0.5f).toInt().coerceIn(0, 255),
+						(outFloat[base + 1] * 255f + 0.5f).toInt().coerceIn(0, 255),
+						(outFloat[base + 2] * 255f + 0.5f).toInt().coerceIn(0, 255),
+					)
+				} else {
+					val bArr = outBytes!!
+					val lut = outDequantLut!!
+					Triple(
+						(lut[bArr[base].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255),
+						(lut[bArr[base + 1].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255),
+						(lut[bArr[base + 2].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255),
+					)
+				}
+			}
+
+			if (fx > 0) {
+				val denomX = (fx + 1).toFloat()
+				for (oy in 0 until outTileH) {
+					val dstRow = (dstY0 + oy) * dstW
+					for (ox in -fx until 0) {
+						val (r, g, b) = sampleNhwcRgb(ox, oy)
+						val w = (ox + fx + 1) / denomX
+						dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, w)
+					}
+				}
+			}
+			if (fy > 0) {
+				val denomY = (fy + 1).toFloat()
+				val denomX = (fx + 1).toFloat()
+				for (oy in -fy until 0) {
+					val dstRow = (dstY0 + oy) * dstW
+					val wy = (oy + fy + 1) / denomY
+					for (ox in -fx until outTileW) {
+						val (r, g, b) = sampleNhwcRgb(ox, oy)
+						val wx = if (ox < 0 && fx > 0) (ox + fx + 1) / denomX else 1f
+						dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, wy * wx)
 					}
 				}
 			}

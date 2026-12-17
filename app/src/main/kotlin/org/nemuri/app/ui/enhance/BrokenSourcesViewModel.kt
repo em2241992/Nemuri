@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -25,20 +26,26 @@ import org.koitharu.kotatsu.ai.domain.SemanticTitleMatcher
 import org.koitharu.kotatsu.alternatives.domain.AutoFixUseCase
 import org.koitharu.kotatsu.alternatives.domain.MigrateUseCase
 import org.koitharu.kotatsu.alternatives.domain.MigrationOptions
+import org.koitharu.kotatsu.alternatives.domain.SourceCircuitBreaker
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.toManga
 import org.koitharu.kotatsu.core.model.FavouriteCategory
 import org.koitharu.kotatsu.core.model.chaptersCount
+import org.koitharu.kotatsu.core.model.getLocale
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isNovelSource
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
+import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.util.almostEquals
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
+import org.nemuri.app.core.crosswalk.TitleNormalizer
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 import javax.inject.Provider
@@ -53,6 +60,7 @@ enum class BrokenWizardStep {
 enum class ReSourceScopeMode {
 	BY_SOURCE,
 	BY_CATEGORY,
+	PRESELECTED,
 }
 
 enum class ReSourceReviewFilter(val label: String) {
@@ -60,6 +68,7 @@ enum class ReSourceReviewFilter(val label: String) {
 	READY("Ready"),
 	DOWNGRADE("Downgrade"),
 	NO_MATCH("No Match"),
+	FAILED("Failed"),
 	APPLIED("Done"),
 }
 
@@ -115,6 +124,8 @@ data class BrokenSourcesUiState(
 	val isScanning: Boolean = false,
 	val scanDone: Int = 0,
 	val scanTotal: Int = 0,
+	val currentScanTitle: String = "",
+	val rateLimitedSources: Map<String, String> = emptyMap(),
 	val proposals: List<SmartReplaceProposal> = emptyList(),
 	val reviewFilter: ReSourceReviewFilter = ReSourceReviewFilter.ALL,
 	val candidatePickerSeedId: Long? = null,
@@ -144,6 +155,7 @@ class BrokenSourcesViewModel @Inject constructor(
 	private val migrateUseCaseProvider: Provider<MigrateUseCase>,
 	private val semanticTitleMatcherProvider: Provider<SemanticTitleMatcher>,
 	private val searchHelperFactory: SearchV2Helper.Factory,
+	private val mangaDataRepository: MangaDataRepository,
 	private val mangaRepositoryFactoryProvider: Provider<MangaRepository.Factory>,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
@@ -158,7 +170,71 @@ class BrokenSourcesViewModel @Inject constructor(
 	private var initializedSourceDefaults = false
 	private var initializedTargetDefaults = false
 	private var scanJob: Job? = null
+	private var applyJob: Job? = null
 	private var manualSearchJob: Job? = null
+
+	init {
+		viewModelScope.launch(Dispatchers.IO) {
+			combine(
+				databaseProvider.get().getMangaDao().observeLibrarySourceUsage(),
+				sourcesRepository.observeEnabledSources(),
+			) { usages, enabledSources -> usages to enabledSources }
+				.collect { (usages, enabledSources) ->
+					val enabledNames = enabledSources.mapTo(HashSet(enabledSources.size)) { it.name }
+					if (!initializedSourceDefaults && usages.isNotEmpty() && enabledSources.isNotEmpty()) {
+						initializedSourceDefaults = true
+						val brokenDefaults = usages
+							.distinctBy { it.source }
+							.filter { it.source !in enabledNames }
+							.mapTo(HashSet()) { it.source }
+						scopeBundleFlow.update { cur ->
+							if (cur.scopeMode == ReSourceScopeMode.PRESELECTED) cur
+							else cur.copy(selectedSourceNames = brokenDefaults)
+						}
+					}
+					if (enabledSources.isNotEmpty()) {
+						val savedOrder = settings.migrationTargetOrder
+						val orderRank = savedOrder.withIndex().associate { (idx, n) -> n to idx }
+						val existingOrder = targetBundleFlow.value.orderedTargets
+							.withIndex().associate { (idx, t) -> t.name to idx }
+						val targets = enabledSources.map {
+							MigrationTargetSource(
+								name = it.name,
+								title = it.getTitle(context),
+								isPinned = it.isPinned,
+								isNovel = it.isNovelSource,
+								language = it.getLocale()?.language?.uppercase(),
+							)
+						}.sortedWith(
+							compareBy<MigrationTargetSource> {
+								existingOrder[it.name] ?: orderRank[it.name] ?: Int.MAX_VALUE
+							}
+								.thenByDescending { it.isPinned }
+								.thenBy { it.title },
+						)
+						if (!initializedTargetDefaults) {
+							initializedTargetDefaults = true
+							val initialSelected = targets
+								.filter { it.name in orderRank || it.isPinned }
+								.ifEmpty { targets.take(8) }
+								.take(12)
+								.mapTo(HashSet()) { it.name }
+							targetBundleFlow.update {
+								it.copy(orderedTargets = targets, selectedTargetNames = initialSelected)
+							}
+						} else {
+							val availableNames = targets.mapTo(HashSet()) { it.name }
+							targetBundleFlow.update { cur ->
+								cur.copy(
+									orderedTargets = targets,
+									selectedTargetNames = cur.selectedTargetNames.intersect(availableNames),
+								)
+							}
+						}
+					}
+				}
+		}
+	}
 
 	val uiState: StateFlow<BrokenSourcesUiState> = combine(
 		databaseProvider.get().getMangaDao().observeLibrarySourceUsage(),
@@ -172,12 +248,16 @@ class BrokenSourcesViewModel @Inject constructor(
 		val enabledNames = enabledSources.mapTo(HashSet(enabledSources.size)) { it.name }
 		val items = usages.distinctBy { it.source }.map { usage ->
 			val matchingInfo = enabledSources.firstOrNull { it.name == usage.source }
+			val isNovelFallback = usage.source.startsWith("LN_", ignoreCase = true) ||
+				(usage.source.startsWith("MIHON_") &&
+					usage.source.removePrefix("MIHON_").substringBefore(':').toLongOrNull()
+						?.let { MihonExtensionManager.isNovelSourceId(it) } == true)
 			LibrarySourceItem(
 				sourceName = usage.source,
 				displayTitle = matchingInfo?.getTitle(context) ?: usage.sourceTitle ?: usage.source,
 				mangaCount = usage.mangaCount,
 				isUnavailable = usage.source !in enabledNames,
-				isNovel = matchingInfo?.isNovelSource ?: usage.source.startsWith("LN_", ignoreCase = true),
+				isNovel = matchingInfo?.isNovelSource ?: isNovelFallback,
 			)
 		}.sortedWith(
 			compareByDescending<LibrarySourceItem> { it.isUnavailable }
@@ -185,45 +265,13 @@ class BrokenSourcesViewModel @Inject constructor(
 				.thenBy { it.displayTitle },
 		)
 
-		if (!initializedSourceDefaults && usages.isNotEmpty() && enabledSources.isNotEmpty()) {
-			initializedSourceDefaults = true
-			val brokenDefaults = items.filter { it.isUnavailable }.mapTo(HashSet()) { it.sourceName }
-			scopeBundleFlow.update { it.copy(selectedSourceNames = brokenDefaults) }
-		}
-
-		if (!initializedTargetDefaults && enabledSources.isNotEmpty()) {
-			initializedTargetDefaults = true
-			val savedOrder = settings.migrationTargetOrder
-			val orderRank = savedOrder.withIndex().associate { (idx, n) -> n to idx }
-			val targets = enabledSources.map {
-				MigrationTargetSource(
-					name = it.name,
-					title = it.getTitle(context),
-					isPinned = it.isPinned,
-					isNovel = it.isNovelSource,
-				)
-			}.sortedWith(
-				compareBy<MigrationTargetSource> { orderRank[it.name] ?: Int.MAX_VALUE }
-					.thenByDescending { it.isPinned }
-					.thenBy { it.title },
-			)
-			val initialSelected = targets
-				.filter { it.name in orderRank || it.isPinned }
-				.ifEmpty { targets.take(8) }
-				.take(12)
-				.mapTo(HashSet()) { it.name }
-			targetBundleFlow.update {
-				it.copy(orderedTargets = targets, selectedTargetNames = initialSelected)
-			}
-		}
-
 		val scope = mut.scope
 		val target = mut.target
 		val propBundle = mut.proposals
 		val manualBundle = mut.manual
 
-		val selectedTitleCount = if (scope.scopeMode == ReSourceScopeMode.BY_SOURCE) {
-			items.filter { it.sourceName in scope.selectedSourceNames }.sumOf { src ->
+		val selectedTitleCount = when (scope.scopeMode) {
+			ReSourceScopeMode.BY_SOURCE -> items.filter { it.sourceName in scope.selectedSourceNames }.sumOf { src ->
 				val loaded = scope.titlesBySource[src.sourceName]
 				if (loaded != null) {
 					loaded.count { it.id !in scope.excludedMangaIds }
@@ -231,8 +279,8 @@ class BrokenSourcesViewModel @Inject constructor(
 					src.mangaCount
 				}
 			}
-		} else {
-			scope.categoryManga.count { it.id !in scope.excludedMangaIds }
+			ReSourceScopeMode.BY_CATEGORY -> scope.categoryManga.count { it.id !in scope.excludedMangaIds }
+			ReSourceScopeMode.PRESELECTED -> scope.preselectedManga.count { it.id !in scope.excludedMangaIds }
 		}
 
 		BrokenSourcesUiState(
@@ -255,6 +303,8 @@ class BrokenSourcesViewModel @Inject constructor(
 			isScanning = propBundle.isScanning,
 			scanDone = propBundle.scanDone,
 			scanTotal = propBundle.scanTotal,
+			currentScanTitle = propBundle.currentScanTitle,
+			rateLimitedSources = propBundle.rateLimitedSources,
 			proposals = propBundle.proposals,
 			reviewFilter = propBundle.reviewFilter,
 			candidatePickerSeedId = propBundle.candidatePickerSeedId,
@@ -278,6 +328,31 @@ class BrokenSourcesViewModel @Inject constructor(
 		started = SharingStarted.WhileSubscribed(5_000L),
 		initialValue = BrokenSourcesUiState(),
 	)
+
+	private var preselectedBoundKey: List<Long> = emptyList()
+
+	fun bindPreselectedManga(mangaIds: List<Long>) {
+		val distinctIds = mangaIds.distinct()
+		if (distinctIds.isEmpty() || distinctIds == preselectedBoundKey) return
+		preselectedBoundKey = distinctIds
+		viewModelScope.launch(Dispatchers.IO) {
+			val loaded = distinctIds.mapNotNull { id ->
+				runCatchingCancellable { mangaDataRepository.findMangaById(id, withChapters = true) }.getOrNull()
+			}.sortedBy { it.title }
+			if (loaded.isEmpty()) {
+				toastManager.show("Could not load selected titles for batch migration")
+				return@launch
+			}
+			scopeBundleFlow.update {
+				it.copy(
+					scopeMode = ReSourceScopeMode.PRESELECTED,
+					preselectedManga = loaded,
+					excludedMangaIds = emptySet(),
+				)
+			}
+			stepFlow.value = BrokenWizardStep.TARGETS
+		}
+	}
 
 	fun setScopeMode(mode: ReSourceScopeMode) {
 		scopeBundleFlow.update { it.copy(scopeMode = mode) }
@@ -358,6 +433,7 @@ class BrokenSourcesViewModel @Inject constructor(
 	}
 
 	fun goToTargets() {
+		scanJob?.cancel()
 		val state = uiState.value
 		if (state.scopeMode == ReSourceScopeMode.BY_SOURCE && state.selectedSourceNames.isEmpty()) {
 			toastManager.show("Select at least one source to inspect")
@@ -414,6 +490,19 @@ class BrokenSourcesViewModel @Inject constructor(
 		targetBundleFlow.update { it.copy(selectedTargetNames = emptySet()) }
 	}
 
+	fun moveTargetByName(sourceName: String, swapWithSourceName: String) {
+		targetBundleFlow.update { cur ->
+			val list = cur.orderedTargets.toMutableList()
+			val idxA = list.indexOfFirst { it.name == sourceName }
+			val idxB = list.indexOfFirst { it.name == swapWithSourceName }
+			if (idxA < 0 || idxB < 0 || idxA == idxB) return@update cur
+			val itemA = list[idxA]
+			list[idxA] = list[idxB]
+			list[idxB] = itemA
+			cur.copy(orderedTargets = list)
+		}
+	}
+
 	fun moveTarget(index: Int, delta: Int) {
 		targetBundleFlow.update { cur ->
 			val list = cur.orderedTargets.toMutableList()
@@ -463,6 +552,7 @@ class BrokenSourcesViewModel @Inject constructor(
 		val scopeCfg = scopeBundleFlow.value
 		val chosenSources = scopeCfg.selectedSourceNames.toList()
 		val categoryMangaSnapshot = scopeCfg.categoryManga
+		val preselectedSnapshot = scopeCfg.preselectedManga
 		val excludedIds = scopeCfg.excludedMangaIds
 		val preferMostChapters = targetCfg.preferMostChapters
 		val verifyPages = targetCfg.verifyPagesOnScan
@@ -470,14 +560,14 @@ class BrokenSourcesViewModel @Inject constructor(
 		stepFlow.value = BrokenWizardStep.REVIEW
 		scanJob?.cancel()
 		scanJob = viewModelScope.launch(Dispatchers.IO) {
-			val targetMangaList: List<Manga> = if (scopeCfg.scopeMode == ReSourceScopeMode.BY_SOURCE) {
-				databaseProvider.get().getMangaDao()
+			val targetMangaList: List<Manga> = when (scopeCfg.scopeMode) {
+				ReSourceScopeMode.BY_SOURCE -> databaseProvider.get().getMangaDao()
 					.findLibraryMangaBySources(chosenSources)
 					.distinctBy { it.manga.id }
 					.map { it.toManga() }
 					.filterNot { it.id in excludedIds }
-			} else {
-				categoryMangaSnapshot.filterNot { it.id in excludedIds }
+				ReSourceScopeMode.BY_CATEGORY -> categoryMangaSnapshot.filterNot { it.id in excludedIds }
+				ReSourceScopeMode.PRESELECTED -> preselectedSnapshot.filterNot { it.id in excludedIds }
 			}
 
 			val total = targetMangaList.size
@@ -488,6 +578,7 @@ class BrokenSourcesViewModel @Inject constructor(
 			}
 
 			val autoFix = autoFixUseCaseProvider.get()
+			val circuitBreaker = SourceCircuitBreaker(failureThreshold = 2)
 			val semaphore = Semaphore(SCAN_CONCURRENCY)
 			val results = ArrayList<SmartReplaceProposal>(total)
 			var doneCount = 0
@@ -496,6 +587,7 @@ class BrokenSourcesViewModel @Inject constructor(
 				for (baseManga in targetMangaList) {
 					launch {
 						val proposal = semaphore.withPermit {
+							proposalsStateFlow.update { it.copy(currentScanTitle = baseManga.title) }
 							val seed = runCatchingCancellable { autoFix.loadSeed(baseManga.id) }.getOrDefault(baseManga)
 							val sameKindTargets = priorityTargets.filterNot { it == seed.source.name }
 							val candidates = if (sameKindTargets.isNotEmpty()) {
@@ -505,6 +597,7 @@ class BrokenSourcesViewModel @Inject constructor(
 										targets = sameKindTargets,
 										preferMostChapters = preferMostChapters,
 										timeoutMs = PER_TITLE_SCAN_TIMEOUT_MS,
+										circuitBreaker = circuitBreaker,
 									)
 								}.getOrDefault(emptyList())
 									.filter { it.source.isNovelSource == seed.source.isNovelSource }
@@ -524,7 +617,7 @@ class BrokenSourcesViewModel @Inject constructor(
 								replacementSourceTitle = working?.source?.getTitle(context),
 								replacementChaptersCount = working?.chaptersCount() ?: 0,
 								replacementLatestChapterLabel = formatLatestChapterLabel(working?.chapters),
-								alternateCandidates = candidates,
+								alternateCandidates = candidates.take(4),
 								isSelected = working != null && (working.chaptersCount() >= seed.chaptersCount() || seed.chaptersCount() == 0),
 							)
 						}
@@ -538,11 +631,18 @@ class BrokenSourcesViewModel @Inject constructor(
 					it.copy(
 						scanDone = doneCount,
 						scanTotal = total,
+						rateLimitedSources = circuitBreaker.trippedSources(),
 						proposals = results.sortedBy { p -> p.seed.title },
 					)
 				}
 			}
-			proposalsStateFlow.update { it.copy(isScanning = false) }
+			proposalsStateFlow.update {
+				it.copy(
+					isScanning = false,
+					currentScanTitle = "",
+					rateLimitedSources = circuitBreaker.trippedSources(),
+				)
+			}
 		}
 	}
 
@@ -671,19 +771,44 @@ class BrokenSourcesViewModel @Inject constructor(
 		proposalsStateFlow.update { it.copy(showConfirmDialog = false) }
 	}
 
+	fun stopApply() {
+		applyJob?.cancel()
+		proposalsStateFlow.update { it.copy(isApplying = false, currentScanTitle = "") }
+		toastManager.show("Batch swap stopped")
+	}
+
+	fun retryFailedProposals(options: MigrationOptions = MigrationOptions()) {
+		val failed = proposalsStateFlow.value.proposals.filter {
+			!it.isApplied && it.errorMessage != null && it.workingReplacement != null
+		}
+		if (failed.isEmpty()) return
+		runApplyList(failed, options)
+	}
+
 	fun confirmBatchMigration(options: MigrationOptions = MigrationOptions()) {
 		val toApply = proposalsStateFlow.value.proposals.filter {
 			it.isSelected && !it.isApplied && it.workingReplacement != null
 		}
 		proposalsStateFlow.update { it.copy(showConfirmDialog = false) }
 		if (toApply.isEmpty()) return
+		runApplyList(toApply, options)
+	}
 
-		viewModelScope.launch(Dispatchers.IO) {
-			proposalsStateFlow.update { it.copy(isApplying = true, applyDone = 0, applyTotal = toApply.size) }
+	private fun runApplyList(
+		toApply: List<SmartReplaceProposal>,
+		options: MigrationOptions,
+	) {
+		applyJob?.cancel()
+		applyJob = viewModelScope.launch(Dispatchers.IO) {
+			proposalsStateFlow.update {
+				it.copy(isApplying = true, applyDone = 0, applyTotal = toApply.size, currentScanTitle = "")
+			}
 			val migrator = migrateUseCaseProvider.get()
 			var okCount = 0
 			for ((idx, item) in toApply.withIndex()) {
+				if (!isActive) break
 				val replacement = item.workingReplacement ?: continue
+				proposalsStateFlow.update { it.copy(currentScanTitle = item.seed.title) }
 				val res = runCatchingCancellable {
 					migrator.invoke(
 						oldManga = item.seed,
@@ -708,7 +833,7 @@ class BrokenSourcesViewModel @Inject constructor(
 					)
 				}
 			}
-			proposalsStateFlow.update { it.copy(isApplying = false) }
+			proposalsStateFlow.update { it.copy(isApplying = false, currentScanTitle = "") }
 			toastManager.show("Swapped $okCount of ${toApply.size} title(s)")
 		}
 	}
@@ -799,8 +924,8 @@ class BrokenSourcesViewModel @Inject constructor(
 			channelFlow {
 				for (srcInfo in targets) {
 					launch {
-						val list = withTimeoutOrNull(MANUAL_TIMEOUT_MS) {
-							semaphore.withPermit {
+						val list = semaphore.withPermit {
+							withTimeoutOrNull(MANUAL_TIMEOUT_MS) {
 								val hits = runCatchingCancellable {
 									searchHelperFactory.create(srcInfo.mangaSource)(query, SearchKind.SIMPLE)?.manga.orEmpty()
 								}.getOrDefault(emptyList())
@@ -809,8 +934,8 @@ class BrokenSourcesViewModel @Inject constructor(
 										repoFactory.create(hit.source).getDetails(hit)
 									}.getOrDefault(hit)
 								}
-							}
-						}.orEmpty()
+							}.orEmpty()
+						}
 						send(list)
 					}
 				}
@@ -871,18 +996,32 @@ class BrokenSourcesViewModel @Inject constructor(
 			val seen = existing.mapTo(HashSet()) { "${it.manga.source.name}:${it.manga.id}" }
 			val semaphore = Semaphore(MANUAL_CONCURRENCY)
 
+			val expectedRefs = (queries + seed.title + seed.altTitles)
+				.mapNotNull { TitleNormalizer.toCleanQuery(it).lowercase().takeIf(String::isNotBlank) }
+				.distinct()
+			val expectedSlugs = expectedRefs.mapTo(HashSet()) { TitleNormalizer.normalize(it) }
+
 			channelFlow {
 				for (srcInfo in targets) {
 					launch {
-						val picked = withTimeoutOrNull(MANUAL_TIMEOUT_MS) {
-							semaphore.withPermit {
+						val picked = semaphore.withPermit {
+							withTimeoutOrNull(MANUAL_TIMEOUT_MS) {
 								val searchHelper = searchHelperFactory.create(srcInfo.mangaSource)
 								var result: Manga? = null
 								for (q in queries) {
 									val hits = runCatchingCancellable {
 										searchHelper(q, SearchKind.SIMPLE)?.manga.orEmpty()
 									}.getOrDefault(emptyList())
-									val hit = hits.firstOrNull { it.id != seed.id && it.source.isNovelSource == isNovel }
+									val hit = hits.firstOrNull { cand ->
+										if (cand.id == seed.id || cand.source.isNovelSource != isNovel) return@firstOrNull false
+										val candTitles = cand.altTitles + cand.title
+										val slugMatch = candTitles.any { TitleNormalizer.normalize(it) in expectedSlugs }
+										val approxMatch = candTitles.any { t ->
+											val cleanT = TitleNormalizer.toCleanQuery(t).lowercase()
+											cleanT.isNotBlank() && expectedRefs.any { ref -> cleanT.almostEquals(ref, 0.25f) }
+										}
+										slugMatch || approxMatch
+									}
 									if (hit != null) {
 										result = runCatchingCancellable {
 											repoFactory.create(hit.source).getDetails(hit)
@@ -948,6 +1087,7 @@ class BrokenSourcesViewModel @Inject constructor(
 		val titlesBySource: Map<String, List<Manga>> = emptyMap(),
 		val selectedCategoryIds: Set<Long> = emptySet(),
 		val categoryManga: List<Manga> = emptyList(),
+		val preselectedManga: List<Manga> = emptyList(),
 		val excludedMangaIds: Set<Long> = emptySet(),
 	)
 
@@ -963,6 +1103,8 @@ class BrokenSourcesViewModel @Inject constructor(
 		val isScanning: Boolean = false,
 		val scanDone: Int = 0,
 		val scanTotal: Int = 0,
+		val currentScanTitle: String = "",
+		val rateLimitedSources: Map<String, String> = emptyMap(),
 		val proposals: List<SmartReplaceProposal> = emptyList(),
 		val reviewFilter: ReSourceReviewFilter = ReSourceReviewFilter.ALL,
 		val candidatePickerSeedId: Long? = null,

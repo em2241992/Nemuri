@@ -2,6 +2,7 @@ package org.koitharu.kotatsu.sync.data.db
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
@@ -9,7 +10,13 @@ import androidx.room.PrimaryKey
  * row's local primary key rendered as text; [syncKey] is the cross-device key when it can't be
  * derived from [pk] (category uid, feed entry content). [isDeleted] marks a hard-deleted row.
  */
-@Entity(tableName = "sync_rows", primaryKeys = ["tbl", "pk"])
+@Entity(
+	tableName = "sync_rows",
+	primaryKeys = ["tbl", "pk"],
+	indices = [
+		Index(value = ["deleted", "v"]),
+	],
+)
 class SyncRowEntity(
 	@ColumnInfo(name = "tbl") val table: String,
 	@ColumnInfo(name = "pk") val pk: String,

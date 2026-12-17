@@ -25,10 +25,12 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.data.FavouritesDao
 import org.koitharu.kotatsu.favourites.data.toManga
+import org.koitharu.kotatsu.favourites.domain.EditionFlag
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.favourites.domain.ParsedTitleSignature
 import org.koitharu.kotatsu.favourites.domain.TitleSignatureParser
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import org.nemuri.app.core.crosswalk.TitleNormalizer
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -88,7 +90,9 @@ class LibraryDuplicateCache @Inject constructor(
 		}
 		activeScanJob?.cancel()
 		activeScanJob = scope.launch {
-			runCatchingCancellable { runTwoStageScan(forceRefresh = forceRefresh) }
+			scanMutex.withLock {
+				runCatchingCancellable { runTwoStageScan(forceRefresh = forceRefresh) }
+			}
 		}
 	}
 
@@ -229,6 +233,7 @@ class LibraryDuplicateCache @Inject constructor(
 		val prepared = withContext(Dispatchers.Default) {
 			seeds.mapIndexed { idx, seed ->
 				val source = MangaSource(seed.source, seed.sourceTitle)
+				val seedTags = tagsByManga[seed.mangaId].orEmpty()
 				val isMihonNovel = seed.source.startsWith("MIHON_") &&
 					seed.source.removePrefix("MIHON_").substringBefore(':').toLongOrNull()
 						?.let { it in novelSourceIds } == true
@@ -236,15 +241,13 @@ class LibraryDuplicateCache @Inject constructor(
 					isMihonNovel ||
 					seed.source.startsWith("LN_", ignoreCase = true) ||
 					seed.url.endsWith(".epub", ignoreCase = true) ||
-					seed.source.equals("LOCAL_EPUB", ignoreCase = true)
+					seed.source.equals("LOCAL_EPUB", ignoreCase = true) ||
+					TitleSignatureParser.isNovelTitle(seed.title, seedTags)
 
-				val tagFlags = TitleSignatureParser.extractEditionFlagsFromTags(tagsByManga[seed.mangaId].orEmpty())
+				val tagFlags = TitleSignatureParser.extractEditionFlagsFromTags(seedTags)
 				val rawTitles = ArrayList<String>(4).apply {
 					if (seed.title.isNotBlank()) add(seed.title)
-					seed.altTitle?.split('\n', ';', '|')?.forEach { alt ->
-						val trimmed = alt.trim()
-						if (trimmed.isNotEmpty()) add(trimmed)
-					}
+					TitleNormalizer.extractAltTitles(seed.altTitle).forEach(::add)
 				}
 				val primarySig = TitleSignatureParser.parse(seed.title, tagFlags)
 				val allSigs = if (rawTitles.isEmpty()) {
@@ -255,7 +258,7 @@ class LibraryDuplicateCache @Inject constructor(
 					}
 				}
 				val fuzzySigs = allSigs.filter { sig ->
-					sig.wordTokenSet.size > 1 || sig.cleanCoreTitle.length > 10
+					sig.wordTokenSet.size > 1 || sig.compactSlug.length >= 4
 				}
 				PreparedSeed(
 					index = idx,
@@ -271,15 +274,13 @@ class LibraryDuplicateCache @Inject constructor(
 			}
 		}
 
-		val seenPairKeys = HashSet<Long>()
-		fun pairLongKey(idA: Long, idB: Long): Long {
-			val lo = min(idA, idB)
-			val hi = max(idA, idB)
-			return (lo * 1_000_003L) xor hi
-		}
+		val seenPairKeys = HashSet<Pair<Long, Long>>()
+		fun pairKey(idA: Long, idB: Long): Pair<Long, Long> =
+			if (idA <= idB) idA to idB else idB to idA
 
 		val tier1ExactRaw = ArrayList<RawPair>()
 		val tier1EditionRaw = ArrayList<RawPair>()
+		val tier1CrosswalkReviewRaw = ArrayList<RawPair>()
 
 		withContext(Dispatchers.Default) {
 			val trackerBuckets = HashMap<Long, MutableList<Int>>()
@@ -303,7 +304,7 @@ class LibraryDuplicateCache @Inject constructor(
 				}
 			}
 
-			fun evaluateTier1Group(indices: List<Int>, isTrackerBucket: Boolean) {
+			fun evaluateTier1Group(indices: List<Int>, isTrackerBucket: Boolean, isCrosswalkBucket: Boolean) {
 				if (indices.size < 2) return
 				val capped = if (indices.size > 14) indices.subList(0, 14) else indices
 				for (aPos in 0 until capped.lastIndex) {
@@ -320,29 +321,42 @@ class LibraryDuplicateCache @Inject constructor(
 						if (!sharesTracker && TitleSignatureParser.hasAuthorConflict(pa.authorTokens, pb.authorTokens)) {
 							continue
 						}
+						var hasValidCoreMatch = sharesTracker
 						if (!sharesTracker) {
-							val hasValidCoreMatch = pa.allSigs.any { sigA ->
+							hasValidCoreMatch = pa.allSigs.any { sigA ->
 								pb.allSigs.any { sigB ->
 									sigA.cleanCoreTitle.isNotBlank() &&
 										sigA.cleanCoreTitle == sigB.cleanCoreTitle &&
 										!TitleSignatureParser.isHardVeto(pa.isNovel, pb.isNovel, sigA, sigB)
 								}
 							}
-							if (!hasValidCoreMatch) continue
+							if (!hasValidCoreMatch && !isCrosswalkBucket) continue
 						}
 
-						val key = pairLongKey(pa.mangaId, pb.mangaId)
+						val key = pairKey(pa.mangaId, pb.mangaId)
 						if (!seenPairKeys.add(key)) continue
 
 						val hasEditionDiff = TitleSignatureParser.hasEditionDifference(pa.primarySig, pb.primarySig)
 						if (hasEditionDiff) {
-							val reason = if (sharesTracker) "Shared Tracker • Edition Variant" else "Edition Variant"
+							val reason = when {
+								sharesTracker -> "Shared Tracker • Edition Variant"
+								isCrosswalkBucket && !hasValidCoreMatch -> "Crosswalk Alias • Edition Variant"
+								else -> "Edition Variant"
+							}
 							tier1EditionRaw += RawPair(
 								idxA = pa.index,
 								idxB = pb.index,
 								bucket = DuplicateConfidenceBucket.EDITIONS_VARIANTS,
 								reason = reason,
 								isEditionVariant = true,
+							)
+						} else if (isCrosswalkBucket && !sharesTracker && !hasValidCoreMatch) {
+							tier1CrosswalkReviewRaw += RawPair(
+								idxA = pa.index,
+								idxB = pb.index,
+								bucket = DuplicateConfidenceBucket.NEEDS_REVIEW,
+								reason = "Crosswalk Alias Match",
+								isEditionVariant = false,
 							)
 						} else {
 							val reason = if (sharesTracker) "Shared Tracker ID" else "Exact Title Match"
@@ -358,9 +372,14 @@ class LibraryDuplicateCache @Inject constructor(
 				}
 			}
 
-			for (group in trackerBuckets.values) evaluateTier1Group(group, isTrackerBucket = true)
-			for (group in masterBuckets.values) evaluateTier1Group(group, isTrackerBucket = true)
-			for (group in coreTitleBuckets.values) evaluateTier1Group(group, isTrackerBucket = false)
+			for (group in trackerBuckets.values) evaluateTier1Group(group, isTrackerBucket = true, isCrosswalkBucket = false)
+			for (group in coreTitleBuckets.values) evaluateTier1Group(group, isTrackerBucket = false, isCrosswalkBucket = false)
+			for (group in masterBuckets.values) evaluateTier1Group(group, isTrackerBucket = false, isCrosswalkBucket = true)
+		}
+
+		val editionFlagsByManga = HashMap<Long, Set<EditionFlag>>(prepared.size)
+		for (p in prepared) {
+			editionFlagsByManga[p.mangaId] = p.primarySig.editionFlags
 		}
 
 		val (categoryTitleMap, enabledSourceNames) = withContext(Dispatchers.IO) {
@@ -380,7 +399,7 @@ class LibraryDuplicateCache @Inject constructor(
 					add(prepared[r.idxB].mangaId)
 				}
 			}
-			hydrateSummariesBatch(db, tier1Ids, categoryTitleMap, enabledSourceNames, summaryCache)
+			hydrateSummariesBatch(db, tier1Ids, categoryTitleMap, enabledSourceNames, editionFlagsByManga, summaryCache)
 		}
 
 		val strategy = settings.duplicateWinnerStrategy
@@ -400,14 +419,19 @@ class LibraryDuplicateCache @Inject constructor(
 			)
 		}
 
-		// --- Tier 2: Rarest-token prefix-filtered inverted index on Dispatchers.Default (wordJaccard >= 0.82f) ---
+		// --- Tier 2: Rarest-token + character bigram inverted index on Dispatchers.Default ---
 		val tier2EditionRaw = ArrayList<RawPair>()
-		val tier2ReviewRaw = ArrayList<RawPair>()
+		val tier2ReviewRaw = ArrayList<RawPair>(tier1CrosswalkReviewRaw)
 		withContext(Dispatchers.Default) {
 			val docFreq = HashMap<String, Int>(prepared.size * 3)
+			val compactSlugBuckets = HashMap<String, MutableList<Int>>(prepared.size)
 			for (p in prepared) {
 				val kind = if (p.isNovel) 'N' else 'M'
+				val seenSlugs = HashSet<String>(p.fuzzySigs.size)
 				for (sig in p.fuzzySigs) {
+					if (sig.compactSlug.length >= 4 && seenSlugs.add(sig.compactSlug)) {
+						compactSlugBuckets.getOrPut("$kind:${sig.compactSlug}") { ArrayList(2) }.add(p.index)
+					}
 					for (tok in sig.wordTokenSet) {
 						if (tok.length >= 2) {
 							val key = "$kind:$tok"
@@ -423,20 +447,28 @@ class LibraryDuplicateCache @Inject constructor(
 				val indexedForManga = HashSet<String>(8)
 				for (sig in p.fuzzySigs) {
 					val tokens = sig.wordTokenSet.filter { it.length >= 2 }
-					if (tokens.isEmpty()) continue
-					// Prefix filter guarantee: for Jaccard >= T, two sets MUST share at least
-					// one token among the rarest (|S| - ceil(T * |S|) + 1) tokens of the title.
-					val totalLen = sig.wordTokenSet.size
-					val prefixLen = (totalLen - ceil(MIN_FUZZY_JACCARD * totalLen).toInt() + 1).coerceAtLeast(1)
-					val rarest = if (tokens.size <= prefixLen) {
-						tokens
-					} else {
-						tokens.sortedWith(
+					if (tokens.size >= 2) {
+						val totalLen = sig.wordTokenSet.size
+						val prefixLen = (totalLen - ceil(MIN_FUZZY_JACCARD * totalLen).toInt() + 1).coerceAtLeast(1)
+						val sortedTokens = tokens.sortedWith(
 							compareBy<String> { docFreq["$kind:$it"] ?: Int.MAX_VALUE }.thenBy { it },
-						).take(prefixLen)
-					}
-					for (tok in rarest) {
-						val key = "$kind:$tok"
+						)
+						var addedRare = 0
+						for (tok in sortedTokens) {
+							val key = "$kind:$tok"
+							val freq = docFreq[key] ?: 0
+							if (freq in 2..MAX_TOKEN_BUCKET_SIZE) {
+								if (indexedForManga.add(key)) {
+									tokenIndex.getOrPut(key) { ArrayList(2) }.add(p.index)
+								}
+								addedRare++
+								if (addedRare >= prefixLen) break
+							}
+						}
+					} else if (sig.compactSlug.length >= 4) {
+						// Index 3-char prefix buckets for 1-token / hyphenated / CJK spelling-variant checks
+						val slugPrefix = sig.compactSlug.take(3)
+						val key = "$kind:pre:$slugPrefix"
 						if (indexedForManga.add(key)) {
 							tokenIndex.getOrPut(key) { ArrayList(2) }.add(p.index)
 						}
@@ -455,7 +487,7 @@ class LibraryDuplicateCache @Inject constructor(
 				val pa = prepared[lo]
 				val pb = prepared[hi]
 				if (isPairIgnored(pa.mangaId, pb.mangaId)) return
-				val idKey = pairLongKey(pa.mangaId, pb.mangaId)
+				val idKey = pairKey(pa.mangaId, pb.mangaId)
 				if (idKey in seenPairKeys) return
 
 				if (TitleSignatureParser.isHardVeto(pa.isNovel, pb.isNovel, pa.primarySig, pb.primarySig)) {
@@ -465,20 +497,24 @@ class LibraryDuplicateCache @Inject constructor(
 					return
 				}
 
-				var bestJaccard = 0f
+				var bestScore = 0f
 				for (sigA in pa.fuzzySigs) {
 					for (sigB in pb.fuzzySigs) {
 						if (TitleSignatureParser.isHardVeto(pa.isNovel, pb.isNovel, sigA, sigB)) continue
 						val j = TitleSignatureParser.wordJaccardAtLeast(sigA, sigB, MIN_FUZZY_JACCARD)
-						if (j > bestJaccard) bestJaccard = j
+						if (j > bestScore) bestScore = j
+						if (bestScore < MIN_FUZZY_JACCARD) {
+							val c = TitleSignatureParser.characterSimilarity(sigA, sigB)
+							if (c >= MIN_CHAR_FUZZY && c > bestScore) bestScore = c
+						}
 					}
 				}
 
-				if (bestJaccard < MIN_FUZZY_JACCARD) return
+				if (bestScore < MIN_FUZZY_JACCARD) return
 				seenPairKeys.add(idKey)
 
 				val hasEditionDiff = TitleSignatureParser.hasEditionDifference(pa.primarySig, pb.primarySig)
-				val pct = (bestJaccard * 100f).toInt()
+				val pct = (bestScore * 100f).toInt()
 				if (hasEditionDiff) {
 					tier2EditionRaw += RawPair(
 						idxA = lo,
@@ -498,6 +534,16 @@ class LibraryDuplicateCache @Inject constructor(
 				}
 			}
 
+			for (group in compactSlugBuckets.values) {
+				if (group.size >= 2) {
+					val capped = if (group.size > 14) group.subList(0, 14) else group
+					for (i in 0 until capped.lastIndex) {
+						for (j in (i + 1) until capped.size) {
+							evaluateFuzzyPair(capped[i], capped[j])
+						}
+					}
+				}
+			}
 			for (group in tokenIndex.values) {
 				if (group.size in 2..MAX_TOKEN_BUCKET_SIZE) {
 					for (i in 0 until group.lastIndex) {
@@ -520,7 +566,7 @@ class LibraryDuplicateCache @Inject constructor(
 				}
 			}
 			if (tier2Ids.isNotEmpty()) {
-				hydrateSummariesBatch(db, tier2Ids, categoryTitleMap, enabledSourceNames, summaryCache)
+				hydrateSummariesBatch(db, tier2Ids, categoryTitleMap, enabledSourceNames, editionFlagsByManga, summaryCache)
 			}
 		}
 
@@ -549,16 +595,19 @@ class LibraryDuplicateCache @Inject constructor(
 		mangaIds: Set<Long>,
 		categoryTitleMap: Map<Long, String>,
 		enabledSourceNames: Set<String>,
+		editionFlagsByManga: Map<Long, Set<EditionFlag>>,
 		outCache: MutableMap<Long, DuplicateEntrySummary>,
 	) = withContext(Dispatchers.IO) {
 		val favDao = db.getFavouritesDao()
 		val chaptersDao = db.getChaptersDao()
 		val historyDao = db.getHistoryDao()
+		val localIndexDao = db.getLocalMangaIndexDao()
 
 		val favsByManga = HashMap<Long, org.koitharu.kotatsu.parsers.model.Manga>(mangaIds.size)
 		val catIdsByManga = HashMap<Long, MutableSet<Long>>(mangaIds.size)
 		val chCountByManga = HashMap<Long, Int>(mangaIds.size)
 		val pctByManga = HashMap<Long, Int>(mangaIds.size)
+		val downloadedIds = HashSet<Long>(mangaIds.size)
 
 		for (chunk in mangaIds.chunked(SQL_CHUNK_SIZE)) {
 			val favRows = favDao.findByIds(chunk)
@@ -568,28 +617,33 @@ class LibraryDuplicateCache @Inject constructor(
 				val catSet = catIdsByManga.getOrPut(mId) { LinkedHashSet() }
 				row.categories.forEach { catSet.add(it.categoryId.toLong()) }
 			}
-			for (chRow in chaptersDao.countByMangaIds(chunk)) {
+			for (chRow in chaptersDao.countMaxBranchByMangaIds(chunk)) {
 				chCountByManga[chRow.mangaId] = chRow.chaptersCount
 			}
 			for (hRow in historyDao.findPercentByIds(chunk)) {
 				pctByManga[hRow.mangaId] = (hRow.percent * 100f).toInt().coerceIn(-1, 100)
 			}
+			downloadedIds.addAll(localIndexDao.findIndexedMangaIds(chunk))
 		}
 
 		for ((mId, manga) in favsByManga) {
 			val catNames = catIdsByManga[mId].orEmpty().mapNotNull { categoryTitleMap[it] }
-			val sig = TitleSignatureParser.parse(manga.title, manga.tags.map { it.title })
+			val cachedFlags = editionFlagsByManga[mId]
+				?: TitleSignatureParser.parse(manga.title, manga.tags.map { it.title }).editionFlags
+			val broken = manga.source.isBroken
 			val isHealthy = manga.source.isLocal ||
-				(!manga.source.isBroken && (enabledSourceNames.isEmpty() || manga.source.name in enabledSourceNames))
+				(!broken && (enabledSourceNames.isEmpty() || manga.source.name in enabledSourceNames))
 			outCache[mId] = DuplicateEntrySummary(
 				manga = manga,
 				sourceTitle = manga.source.getTitle(context),
 				chaptersCount = chCountByManga[mId] ?: 0,
 				progressPercent = pctByManga[mId] ?: -1,
 				categoryTitles = catNames,
-				editionFlags = sig.editionFlags,
+				editionFlags = cachedFlags,
 				isSourceHealthy = isHealthy,
 				rating = manga.rating,
+				hasLocalDownloads = mId in downloadedIds || manga.source.isLocal,
+				isSourceBroken = broken,
 			)
 		}
 	}
@@ -630,8 +684,9 @@ class LibraryDuplicateCache @Inject constructor(
 
 	private companion object {
 		const val SQL_CHUNK_SIZE = 900
-		const val CACHE_TTL_MS = 180_000L
+		const val CACHE_TTL_MS = 15_000L
 		const val MAX_TOKEN_BUCKET_SIZE = 80
 		const val MIN_FUZZY_JACCARD = 0.82f
+		const val MIN_CHAR_FUZZY = 0.88f
 	}
 }

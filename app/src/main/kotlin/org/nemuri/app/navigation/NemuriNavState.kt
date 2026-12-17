@@ -164,6 +164,7 @@ class NemuriNavController(initialTab: AppTab = AppTab.LIBRARY) {
 			}
 			"downloads" -> navigate(AppDestination.Downloads)
 			"extensions" -> navigate(AppDestination.ExtensionsCatalog())
+			"suggestions" -> selectTab(AppTab.FEED)
 			"updates" -> selectTab(AppTab.FEED)
 			"settings_sync" -> navigate(AppDestination.Settings(SettingsSection.CLOUD_SYNC))
 			"settings_tracker" -> navigate(AppDestination.Settings(SettingsSection.TRACKERS))

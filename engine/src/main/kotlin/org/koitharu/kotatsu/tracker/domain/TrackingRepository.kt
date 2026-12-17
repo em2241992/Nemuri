@@ -182,7 +182,10 @@ class TrackingRepository @Inject constructor(
 					createdAt = System.currentTimeMillis(),
 					isUnread = true,
 				)
-				db.getTrackLogsDao().insert(logEntity)
+				db.getTrackLogsDao().run {
+					insert(logEntity)
+					trim(MAX_LOG_SIZE)
+				}
 			}
 		}
 	}

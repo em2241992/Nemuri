@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import org.nemuri.app.BuildConfig
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
 import org.nemuri.app.navigation.SettingsSection
 import org.nemuri.app.ui.components.NemuriLoadingState
@@ -88,30 +89,32 @@ fun TrackersScreen(
 			}
 		}
 
-		item {
-			SettingsGroupCard("Discord Rich Presence") {
-				SettingsToggleRow(
-					title = "Enable Discord Rich Presence",
-					subtitle = "Show your currently active manga or novel on your Discord profile",
-					checked = state.isDiscordRpcEnabled,
-					onCheckedChange = viewModel::setDiscordRpcEnabled,
-				)
-				SettingsRowDivider()
-				SettingsToggleRow(
-					title = "Hide 18+ Titles from RPC",
-					subtitle = "Do not broadcast adult titles to Discord",
-					checked = state.isDiscordRpcSkipNsfw,
-					enabled = state.isDiscordRpcEnabled,
-					onCheckedChange = viewModel::setDiscordRpcSkipNsfw,
-				)
-				SettingsRowDivider()
-				SettingsChoiceRow(
-					icon = Icons.Default.Key,
-					title = "Discord User Token",
-					subtitle = if (state.hasDiscordToken) "Token configured on device" else "Required to send Rich Presence updates",
-					currentLabel = if (state.hasDiscordToken) "Set" else "Not set",
-					onClick = { showDiscordTokenDialog = true },
-				)
+		if (BuildConfig.DEBUG) {
+			item {
+				SettingsGroupCard("Discord Rich Presence (Debug Preview)") {
+					SettingsToggleRow(
+						title = "Enable Discord Rich Presence",
+						subtitle = "Show your currently active manga or novel on your Discord profile",
+						checked = state.isDiscordRpcEnabled,
+						onCheckedChange = viewModel::setDiscordRpcEnabled,
+					)
+					SettingsRowDivider()
+					SettingsToggleRow(
+						title = "Hide 18+ Titles from RPC",
+						subtitle = "Do not broadcast adult titles to Discord",
+						checked = state.isDiscordRpcSkipNsfw,
+						enabled = state.isDiscordRpcEnabled,
+						onCheckedChange = viewModel::setDiscordRpcSkipNsfw,
+					)
+					SettingsRowDivider()
+					SettingsChoiceRow(
+						icon = Icons.Default.Key,
+						title = "Discord User Token",
+						subtitle = if (state.hasDiscordToken) "Token configured on device" else "Required to send Rich Presence updates",
+						currentLabel = if (state.hasDiscordToken) "Set" else "Not set",
+						onClick = { showDiscordTokenDialog = true },
+					)
+				}
 			}
 		}
 	}
@@ -126,7 +129,7 @@ fun TrackersScreen(
 		)
 	}
 
-	if (showDiscordTokenDialog) {
+	if (BuildConfig.DEBUG && showDiscordTokenDialog) {
 		DiscordTokenDialog(
 			initialToken = state.discordToken,
 			onSave = { token ->

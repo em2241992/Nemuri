@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.ai.data.AiSecretStore
 import org.koitharu.kotatsu.ai.data.LocalModelManager
 import org.koitharu.kotatsu.ai.domain.AiConnectionTestResult
 import org.koitharu.kotatsu.ai.domain.AiMode
+import org.koitharu.kotatsu.ai.domain.LocalEmbeddingClient
 import org.koitharu.kotatsu.ai.domain.LocalLlmAccelerator
 import org.koitharu.kotatsu.ai.domain.LocalLlmClient
 import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
@@ -43,6 +44,8 @@ data class LocalModelUiItem(
 	val sizeMb: Long,
 	val isRecommended: Boolean = false,
 	val hardwareBadge: String = "[NPU / GPU]",
+	val supportsVision: Boolean = false,
+	val isEmbeddingModel: Boolean = false,
 )
 
 @Immutable
@@ -63,7 +66,7 @@ data class AiSettingsUiState(
 	val isLocalModelLoadedInRam: Boolean = false,
 	val localTotalDiskMb: Long = 0L,
 	val remoteUrl: String = "http://127.0.0.1:11434/v1",
-	val remoteModel: String = "llama3.2",
+	val remoteModel: String = "qwen3:4b",
 	val hasOpenAiKey: Boolean = false,
 	val geminiModel: String = "gemini-2.5-flash",
 	val hasGeminiKey: Boolean = false,
@@ -97,6 +100,7 @@ class AiSettingsViewModel @Inject constructor(
 	private val aiRouterProvider: Provider<NemuriAiRouter>,
 	private val localModelManager: LocalModelManager,
 	private val localLlmClientProvider: Provider<LocalLlmClient>,
+	private val localEmbeddingClientProvider: Provider<LocalEmbeddingClient>,
 	private val recapUseCaseProvider: Provider<WhereWasIRecapUseCase>,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -131,10 +135,12 @@ class AiSettingsViewModel @Inject constructor(
 				subtitle = entry.subtitle,
 				isDownloadable = entry.downloadUrl != null,
 				isDownloaded = downloaded,
-				isSelected = selectedLocalId == entry.id,
+				isSelected = !entry.isEmbeddingModel && selectedLocalId == entry.id,
 				sizeMb = mb,
 				isRecommended = entry.isRecommended,
 				hardwareBadge = entry.hardwareBadge,
+				supportsVision = entry.supportsVision,
+				isEmbeddingModel = entry.isEmbeddingModel,
 			)
 		}
 		val currentAccel = LocalLlmAccelerator.fromKey(settings.localLlmComputeDelegate)
@@ -182,6 +188,7 @@ class AiSettingsViewModel @Inject constructor(
 	}
 
 	fun selectLocalModel(modelId: String) {
+		if (localModelManager.findEntry(modelId)?.isEmbeddingModel == true) return
 		settings.aiLocalModelId = modelId
 		localLlmClientProvider.get().refreshDelegateStatus()
 		dynamicState.update { it.copy(testResult = null) }
@@ -209,7 +216,7 @@ class AiSettingsViewModel @Inject constructor(
 
 	fun importLocalModelUri(uri: Uri) {
 		viewModelScope.launch(Dispatchers.IO) {
-			toastManager.show("Importing local model (.litertlm / .task / .gguf)…")
+			toastManager.show("Importing local model (.litertlm / .task)…")
 			localModelManager.importModelFromUri(uri).onSuccess {
 				localLlmClientProvider.get().refreshDelegateStatus()
 				toastManager.show("Custom model imported and selected")
@@ -221,7 +228,11 @@ class AiSettingsViewModel @Inject constructor(
 
 	fun deleteLocalModel(modelId: String) {
 		viewModelScope.launch(Dispatchers.IO) {
-			localLlmClientProvider.get().unloadNow()
+			if (modelId == LocalModelManager.EMBEDDING_MODEL_ID) {
+				localEmbeddingClientProvider.get().releaseNow()
+			} else {
+				localLlmClientProvider.get().unloadNow()
+			}
 			if (localModelManager.deleteModel(modelId)) {
 				toastManager.show("Deleted local model weights")
 			}
@@ -231,6 +242,7 @@ class AiSettingsViewModel @Inject constructor(
 	fun unloadLocalModelFromRam() {
 		viewModelScope.launch(Dispatchers.IO) {
 			localLlmClientProvider.get().unloadNow()
+			localEmbeddingClientProvider.get().releaseNow()
 			toastManager.show("Unloaded local LLM from RAM")
 		}
 	}
@@ -365,7 +377,17 @@ class AiSettingsViewModel @Inject constructor(
 		viewModelScope.launch(Dispatchers.IO) {
 			dynamicState.update { it.copy(isTestingConnection = true, testResult = null) }
 			val res = aiRouterProvider.get().testActiveBackend()
-			dynamicState.update { it.copy(isTestingConnection = false, testResult = res) }
+			val latestDiag = runCatching {
+				aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = false)
+			}.getOrNull()
+			dynamicState.update { state ->
+				state.copy(
+					isTestingConnection = false,
+					testResult = res,
+					nanoAvailability = latestDiag?.availability ?: state.nanoAvailability,
+					nanoDiagnosticMessage = latestDiag?.detailMessage ?: state.nanoDiagnosticMessage,
+				)
+			}
 		}
 	}
 

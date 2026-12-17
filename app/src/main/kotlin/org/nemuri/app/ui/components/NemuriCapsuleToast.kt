@@ -24,6 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -82,6 +85,10 @@ fun NemuriCapsuleToastHost(
 	modifier: Modifier = Modifier,
 ) {
 	val toast by toastManager.currentToast.collectAsStateWithLifecycle()
+	var renderedToast by remember { mutableStateOf(toast) }
+	if (toast != null) {
+		renderedToast = toast
+	}
 
 	LaunchedEffect(toast?.id) {
 		val current = toast ?: return@LaunchedEffect
@@ -106,7 +113,7 @@ fun NemuriCapsuleToastHost(
 				slideInVertically(tween(240, easing = easeOutCubic)) { it / 2 },
 			exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
 		) {
-			val item = toast ?: return@AnimatedVisibility
+			val item = renderedToast ?: return@AnimatedVisibility
 			val toastShape = NemuriTheme.shapes.pillOrSquare
 			Surface(
 				color = NemuriTheme.colors.toast,
@@ -126,7 +133,7 @@ fun NemuriCapsuleToastHost(
 					Text(
 						text = item.message,
 						style = MaterialTheme.typography.labelLarge,
-						color = Color(0xFFF1F5F9),
+						color = NemuriTheme.colors.onToast,
 						maxLines = 1,
 						overflow = TextOverflow.Ellipsis,
 						modifier = Modifier.weight(1f, fill = false),

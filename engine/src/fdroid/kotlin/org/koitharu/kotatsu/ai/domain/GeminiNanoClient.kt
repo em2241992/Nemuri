@@ -19,13 +19,14 @@ class GeminiNanoClient @Inject constructor() {
 	suspend fun ping(): Result<Pair<String, String>> =
 		Result.failure(UnsupportedOperationException("Gemini Nano requires AICore (GitHub build)"))
 
-	suspend fun generate(prompt: String): Result<String> =
+	suspend fun generate(prompt: String, maxOutputTokens: Int? = null): Result<String> =
 		Result.failure(UnsupportedOperationException("Gemini Nano requires AICore (GitHub build)"))
 
 	suspend fun summarize(
 		articleText: String,
 		fallbackPrompt: String,
 		recapDepth: RecapDepth = RecapDepth.DETAILED,
+		maxOutputTokens: Int? = null,
 	): Result<Pair<String, String>> =
 		Result.failure(UnsupportedOperationException("Gemini Nano requires AICore (GitHub build)"))
 }

@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -48,12 +50,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -188,6 +192,14 @@ fun MigrateMangaScreen(
 									label = { Text("Search query") },
 									placeholder = { Text(uiState.seed?.title.orEmpty()) },
 									singleLine = true,
+									keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+									keyboardActions = KeyboardActions(
+										onSearch = {
+											if (!uiState.isMigrating && uiState.selectedSourceNames.isNotEmpty() && !uiState.isSearching) {
+												viewModel.searchAlternatives()
+											}
+										},
+									),
 									modifier = Modifier.weight(1f),
 								)
 								Button(
@@ -306,15 +318,24 @@ fun MigrateMangaScreen(
 							if (uiState.isSearching) {
 								Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
 									Text(
-										text = "Searching ${uiState.selectedSourceNames.size} source(s)… ${uiState.candidates.size} match(es) so far",
+										text = "Searching (${uiState.searchDone}/${uiState.searchTotal})… ${uiState.candidates.size} match(es) so far",
 										style = MaterialTheme.typography.labelSmall,
 										color = NemuriTheme.colors.cyan,
 									)
-									LinearProgressIndicator(
-										color = NemuriTheme.colors.cyan,
-										trackColor = NemuriTheme.colors.surfaceElevated,
-										modifier = Modifier.fillMaxWidth(),
-									)
+									if (uiState.searchTotal > 0) {
+										LinearProgressIndicator(
+											progress = { (uiState.searchDone.toFloat() / uiState.searchTotal).coerceIn(0f, 1f) },
+											color = NemuriTheme.colors.cyan,
+											trackColor = NemuriTheme.colors.surfaceElevated,
+											modifier = Modifier.fillMaxWidth(),
+										)
+									} else {
+										LinearProgressIndicator(
+											color = NemuriTheme.colors.cyan,
+											trackColor = NemuriTheme.colors.surfaceElevated,
+											modifier = Modifier.fillMaxWidth(),
+										)
+									}
 								}
 							}
 						}
@@ -357,15 +378,46 @@ fun MigrateMangaScreen(
 					}
 				} else if (uiState.candidates.isNotEmpty()) {
 					item(key = "matches_header") {
-						Text(
-							text = "MATCHES (${uiState.candidates.size})",
-							style = MaterialTheme.typography.labelSmall,
-							fontWeight = FontWeight.SemiBold,
-							color = NemuriTheme.colors.cyan,
-						)
+						Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+							Text(
+								text = "MATCHES (${uiState.candidates.size})",
+								style = MaterialTheme.typography.labelSmall,
+								fontWeight = FontWeight.SemiBold,
+								color = NemuriTheme.colors.cyan,
+							)
+							Row(
+								modifier = Modifier
+									.fillMaxWidth()
+									.horizontalScroll(rememberScrollState()),
+								horizontalArrangement = Arrangement.spacedBy(6.dp),
+							) {
+								MigrationCandidateSort.entries.forEach { sort ->
+									val active = uiState.candidateSort == sort
+									Surface(
+										onClick = { viewModel.setCandidateSort(sort) },
+										shape = NemuriTheme.pillShape(),
+										color = if (active) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+										border = BorderStroke(
+											1.dp,
+											if (active) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+										),
+									) {
+										Text(
+											text = sort.label,
+											style = MaterialTheme.typography.labelSmall,
+											color = if (active) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+											modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+										)
+									}
+								}
+							}
+						}
 					}
 					items(uiState.candidates, key = { "${it.manga.source.name}:${it.manga.id}" }) { candidate ->
 						val delta = candidate.chaptersCount - uiState.seedChaptersCount
+						val shortOfRead = uiState.seedReadChapterNumber > 0f &&
+							candidate.latestChapterNumber >= 0f &&
+							candidate.latestChapterNumber < uiState.seedReadChapterNumber
 						val cardShape = NemuriTheme.shapes.cardShape
 						Surface(
 							color = NemuriTheme.colors.card,
@@ -406,7 +458,9 @@ fun MigrateMangaScreen(
 										Text(
 											text = listOfNotNull(
 												candidate.sourceTitle,
+												candidate.localeTag,
 												"${candidate.chaptersCount} ch",
+												if (candidate.branchCount > 1) "${candidate.branchCount} branches" else null,
 												candidate.latestChapterLabel,
 											).joinToString(" • "),
 											style = MaterialTheme.typography.bodySmall,
@@ -427,7 +481,13 @@ fun MigrateMangaScreen(
 											)
 										}
 									}
-									if (uiState.seedChaptersCount > 0) {
+									if (shortOfRead) {
+										Text(
+											text = "Only reaches ${candidate.latestChapterLabel ?: "${candidate.chaptersCount} ch"} (behind read progress)",
+											style = MaterialTheme.typography.labelSmall,
+											color = NemuriTheme.colors.danger,
+										)
+									} else if (uiState.seedChaptersCount > 0) {
 										val deltaLabel = when {
 											delta > 0 -> "+$delta chapters vs current"
 											delta < 0 -> "$delta chapters vs current"
@@ -622,12 +682,12 @@ fun MigrateMangaScreen(
 	}
 
 	uiState.pendingConfirm?.let { candidate ->
-		var keepOldEntry by remember(candidate) { mutableStateOf(false) }
-		var migrateHistory by remember(candidate) { mutableStateOf(true) }
-		var migrateBookmarks by remember(candidate) { mutableStateOf(true) }
-		var migrateCategories by remember(candidate) { mutableStateOf(true) }
-		var migrateTrackers by remember(candidate) { mutableStateOf(true) }
-		var migratePrefs by remember(candidate) { mutableStateOf(true) }
+		var keepOldEntry by rememberSaveable(candidate.manga.id, candidate.manga.source.name) { mutableStateOf(false) }
+		var migrateHistory by rememberSaveable(candidate.manga.id, candidate.manga.source.name) { mutableStateOf(true) }
+		var migrateBookmarks by rememberSaveable(candidate.manga.id, candidate.manga.source.name) { mutableStateOf(true) }
+		var migrateCategories by rememberSaveable(candidate.manga.id, candidate.manga.source.name) { mutableStateOf(true) }
+		var migrateTrackers by rememberSaveable(candidate.manga.id, candidate.manga.source.name) { mutableStateOf(true) }
+		var migratePrefs by rememberSaveable(candidate.manga.id, candidate.manga.source.name) { mutableStateOf(true) }
 
 		NemuriCenteredDialog(
 			title = if (keepOldEntry) "Copy to New Source" else "Confirm Source Migration",
@@ -698,6 +758,19 @@ fun MigrateMangaScreen(
 							fontWeight = FontWeight.SemiBold,
 							color = NemuriTheme.colors.cyan,
 						)
+						if (candidate.chaptersCount == 0) {
+							Text(
+								text = "Warning: target shows 0 chapters — migration may fail or lose history mapping.",
+								style = MaterialTheme.typography.labelSmall,
+								color = NemuriTheme.colors.danger,
+							)
+						} else if (uiState.seedReadChapterNumber > 0f && candidate.latestChapterNumber in 0f..<uiState.seedReadChapterNumber) {
+							Text(
+								text = "Warning: target only reaches ${candidate.latestChapterLabel ?: "${candidate.chaptersCount} ch"}, behind your current read progress.",
+								style = MaterialTheme.typography.labelSmall,
+								color = NemuriTheme.colors.amber,
+							)
+						}
 					}
 				}
 				MigrationOptionCheckbox("Keep old entry in library (Copy instead of Move)", keepOldEntry) { keepOldEntry = it }
@@ -705,7 +778,7 @@ fun MigrateMangaScreen(
 				MigrationOptionCheckbox("Migrate bookmarks", migrateBookmarks) { migrateBookmarks = it }
 				MigrationOptionCheckbox("Migrate library categories", migrateCategories) { migrateCategories = it }
 				MigrationOptionCheckbox("Migrate AniList / MAL / Kitsu trackers", migrateTrackers) { migrateTrackers = it }
-				MigrationOptionCheckbox("Migrate reader mode, shaders & custom cover", migratePrefs) { migratePrefs = it }
+				MigrationOptionCheckbox("Migrate reader mode, color filter & custom cover", migratePrefs) { migratePrefs = it }
 			}
 		}
 	}

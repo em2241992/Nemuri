@@ -190,7 +190,7 @@ class WhereWasICacheStore internal constructor(
 
 	companion object {
 		const val MAX_ENTRIES = 500
-		const val PROMPT_SCHEMA_VERSION = "v2_recent_focus"
+		const val PROMPT_SCHEMA_VERSION = "v3_grounded_cast"
 		private const val CACHE_FILE_NAME = "where_was_i_cache.json"
 	}
 }

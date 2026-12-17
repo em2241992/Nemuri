@@ -2,10 +2,25 @@ package org.koitharu.kotatsu.scrobbling.common.data
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
 
 @Entity(
 	tableName = "scrobblings",
 	primaryKeys = ["scrobbler", "id", "manga_id"],
+	foreignKeys = [
+		ForeignKey(
+			entity = MangaEntity::class,
+			parentColumns = ["manga_id"],
+			childColumns = ["manga_id"],
+			onDelete = ForeignKey.CASCADE,
+		),
+	],
+	indices = [
+		Index(value = ["manga_id", "scrobbler"]),
+		Index(value = ["scrobbler", "target_id"]),
+	],
 )
 class ScrobblingEntity(
 	@ColumnInfo(name = "scrobbler") val scrobbler: Int,

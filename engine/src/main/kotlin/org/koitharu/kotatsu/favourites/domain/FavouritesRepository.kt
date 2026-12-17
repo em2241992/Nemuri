@@ -383,6 +383,35 @@ class FavouritesRepository @Inject constructor(
 		}
 	}
 
+	suspend fun addToCategoriesPreservingMetadata(categoryIds: Collection<Long>, manga: Manga) {
+		if (categoryIds.isEmpty()) return
+		val now = System.currentTimeMillis()
+		db.withTransaction {
+			val dao = db.getFavouritesDao()
+			val existingByCat = dao.findAllRaw(manga.id).associateBy { it.categoryId }
+			val tags = manga.tags.toEntities()
+			db.getTagsDao().upsert(tags)
+			db.getMangaDao().upsert(manga.toEntity(), tags)
+			for (categoryId in categoryIds.distinct()) {
+				val existing = existingByCat[categoryId]
+				if (existing == null) {
+					dao.insert(
+						FavouriteEntity(
+							mangaId = manga.id,
+							categoryId = categoryId,
+							createdAt = now,
+							sortKey = 0,
+							deletedAt = 0L,
+							isPinned = false,
+						),
+					)
+				} else if (existing.deletedAt != 0L) {
+					dao.recover(categoryId, manga.id)
+				}
+			}
+		}
+	}
+
 	suspend fun removeFromFavourites(ids: Collection<Long>): ReversibleHandle {
 		db.withTransaction {
 			for (id in ids) {

@@ -137,7 +137,7 @@ fun BookmarksScreen(
 		OutlinedTextField(
 			value = queryField.fieldValue,
 			onValueChange = queryField::onValueChange,
-			placeholder = { Text("Search bookmarks or highlightsâ€¦") },
+			placeholder = { Text("Search bookmarks or highlights…") },
 			leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
 			trailingIcon = {
 				if (queryField.fieldValue.text.isNotEmpty()) {
@@ -163,7 +163,7 @@ fun BookmarksScreen(
 
 		when {
 			!uiState.isLoaded -> {
-				NemuriLoadingState(message = "Loading bookmarksâ€¦")
+				NemuriLoadingState(message = "Loading bookmarks…")
 			}
 
 			uiState.groups.isEmpty() -> {
@@ -211,7 +211,7 @@ fun BookmarksScreen(
 										overflow = TextOverflow.Ellipsis,
 									)
 									Text(
-										text = "${group.sourceTitle} â€¢ ${group.items.size} bookmark(s)",
+										text = "${group.sourceTitle} • ${group.items.size} bookmark(s)",
 										style = MaterialTheme.typography.labelSmall,
 										color = NemuriTheme.colors.textMuted,
 									)
@@ -283,7 +283,7 @@ private fun BookmarkItemCard(
 				)
 				if (!item.excerpt.isNullOrBlank()) {
 					Text(
-						text = "â€œ${item.excerpt}â€",
+						text = "“${item.excerpt}”",
 						style = MaterialTheme.typography.bodySmall,
 						fontStyle = FontStyle.Italic,
 						color = NemuriTheme.colors.textSecondary,

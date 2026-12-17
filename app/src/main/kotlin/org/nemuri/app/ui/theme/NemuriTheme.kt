@@ -12,6 +12,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -21,6 +22,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import org.koitharu.kotatsu.core.prefs.ColorScheme
+import java.util.concurrent.ConcurrentHashMap
 
 val LocalIsYorhaVisor: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { false }
 val LocalIsSharpTacticalGeometry: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { false }
@@ -72,6 +74,10 @@ private val SquareNemuriShapes = NemuriShapeTokens(
 val LocalNemuriShapes: ProvidableCompositionLocal<NemuriShapeTokens> =
 	staticCompositionLocalOf { RoundedNemuriShapes }
 
+private val ZeroCornerShape = RoundedCornerShape(0.dp)
+private val PillCornerShape = RoundedCornerShape(999.dp)
+private val RadiusShapeCache = ConcurrentHashMap<Float, RoundedCornerShape>()
+
 object NemuriTheme {
 	val colors: NemuriExtendedColors
 		@Composable
@@ -96,12 +102,16 @@ object NemuriTheme {
 	@Composable
 	@ReadOnlyComposable
 	fun shape(defaultRadius: Dp): RoundedCornerShape =
-		if (LocalIsSharpTacticalGeometry.current) RoundedCornerShape(0.dp) else RoundedCornerShape(defaultRadius)
+		if (LocalIsSharpTacticalGeometry.current) {
+			ZeroCornerShape
+		} else {
+			RadiusShapeCache.getOrPut(defaultRadius.value) { RoundedCornerShape(defaultRadius) }
+		}
 
 	@Composable
 	@ReadOnlyComposable
 	fun pillShape(): RoundedCornerShape =
-		if (LocalIsSharpTacticalGeometry.current) RoundedCornerShape(0.dp) else RoundedCornerShape(999.dp)
+		if (LocalIsSharpTacticalGeometry.current) ZeroCornerShape else PillCornerShape
 }
 
 @Composable
@@ -118,12 +128,14 @@ fun NemuriTheme(
 		else -> systemDark || themeMode == AppCompatDelegate.MODE_NIGHT_UNSPECIFIED
 	}
 	val context = LocalContext.current
-	val (materialColors, extendedColors) = buildMaterialColorScheme(
-		context = context,
-		isDark = isDark,
-		amoled = amoled,
-		colorScheme = colorScheme,
-	)
+	val (materialColors, extendedColors) = remember(context, isDark, amoled, colorScheme) {
+		buildMaterialColorScheme(
+			context = context,
+			isDark = isDark,
+			amoled = amoled,
+			colorScheme = colorScheme,
+		)
+	}
 	val isYorhaVisor = colorScheme == ColorScheme.YORHA_VISOR_V2
 	val isSharpTacticalGeometry = colorScheme == ColorScheme.YORHA_VISOR_V2
 

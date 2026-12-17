@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -95,6 +96,7 @@ import org.koitharu.kotatsu.details.data.MangaDetails
 import org.koitharu.kotatsu.details.domain.DetailsLoadUseCase
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.local.data.isEpub
+import org.koitharu.kotatsu.local.ui.LocalStorageCleanupWorker
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaPage
@@ -458,6 +460,7 @@ class ReaderViewModel @Inject constructor(
 					AppSettings.KEY_READER_ZOOM_BUTTONS,
 					AppSettings.KEY_THEME,
 					AppSettings.KEY_THEME_AMOLED,
+					AppSettings.KEY_32BIT_COLOR,
 					AppSettings.KEY_COLOR_THEME -> syncGlobalReaderSettingsFromPrefs()
 
 					AppSettings.KEY_NEURAL_UPSCALE_ENABLED,
@@ -741,6 +744,7 @@ class ReaderViewModel @Inject constructor(
 				isTopInfoStripEnabled = settings.isReaderTopInfoStripEnabled,
 				showPageNumbers = settings.isPagesNumbersEnabled,
 				isZoomButtonsEnabled = settings.isReaderZoomButtonsEnabled,
+				is32BitColors = settings.is32BitColorsEnabled,
 				appThemeMode = settings.theme,
 				isAppAmoled = settings.isAmoledTheme,
 				appColorScheme = settings.colorScheme,
@@ -1222,7 +1226,13 @@ class ReaderViewModel @Inject constructor(
 	}
 
 	fun selectNeuralModel(modelId: String) {
-		settings.neuralUpscaleModelId = modelId
+		val normalized = NeuralUpscaleModelManager.normalizeModelId(modelId)
+		settings.neuralUpscaleModelId = normalized
+		if (_uiState.value.readerMode == ReaderMode.WEBTOON) {
+			settings.neuralWebtoonDefaultModelId = normalized
+		} else {
+			settings.neuralMangaDefaultModelId = normalized
+		}
 		refreshNeuralUiState(bumpRevision = settings.isNeuralUpscaleEnabled)
 	}
 
@@ -1426,14 +1436,19 @@ class ReaderViewModel @Inject constructor(
 		}
 		activeDetails?.id?.let { statsCollector.onPauseOrClose(it) }
 		val shouldFlushProgress = isProgressDirty
+		val shouldRunAutoCleanup = settings.isAutoLocalChaptersCleanupEnabled
 		val shouldUnloadLlm = LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey) == LocalLlmRamResidency.UNLOAD_IN_READER
 		CoroutineScope(SupervisorJob() + Dispatchers.IO + NonCancellable).launch {
 			if (shouldFlushProgress) {
 				persistProgressNow()
 			}
 			pageUpscaleEngine.onReaderClosed()
+			runCatching { pageOcrTranslationEngine.release() }
 			if (shouldUnloadLlm) {
 				runCatching { localLlmClient.unloadNow() }
+			}
+			if (shouldRunAutoCleanup) {
+				runCatching { LocalStorageCleanupWorker.enqueue(context) }
 			}
 		}
 		super.onCleared()
@@ -1593,9 +1608,9 @@ class ReaderViewModel @Inject constructor(
 		val state = _uiState.value
 		val page = targetPage ?: state.pages.getOrNull(state.currentPageIndex) ?: return
 		val safeTitle = state.title
-			.replace(Regex("[^A-Za-z0-9._ -]"), "")
+			.replace(SAVE_TITLE_STRIP_REGEX, "")
 			.trim()
-			.replace(Regex("\\s+"), "_")
+			.replace(WHITESPACE_COLLAPSE_REGEX, "_")
 			.take(36)
 			.ifBlank { "Nemuri" }
 		val pageNum = page.index + 1
@@ -1964,14 +1979,16 @@ class ReaderViewModel @Inject constructor(
 		spotOcrJob?.cancel()
 		spotOcrJob = viewModelScope.launch(Dispatchers.IO) {
 			_uiState.update { it.copy(isTranslatingSpot = true) }
-			val bmp = decodePageBitmap(page)
-			if (bmp == null) {
+			val decodedPair = decodeSpotRegionBitmap(page, normRect)
+			if (decodedPair == null) {
 				_uiState.update { it.copy(isTranslatingSpot = false) }
 				toastManager.show("Page not ready for OCR")
 				return@launch
 			}
+			val (bmp, effectiveNormRect) = decodedPair
 			try {
-				val res = pageOcrTranslationEngine.translateRegion(bmp, normRect)
+				val locale = _uiState.value.manga?.source?.getLocale()
+				val res = pageOcrTranslationEngine.translateRegion(bmp, effectiveNormRect, sourceLocale = locale)
 				val current = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)
 				if (current?.id == page.id) {
 					_uiState.update { it.copy(isTranslatingSpot = false, spotOcrTranslation = res) }
@@ -2012,7 +2029,13 @@ class ReaderViewModel @Inject constructor(
 				return@launch
 			}
 			try {
-				val res = pageOcrTranslationEngine.translateFullPage(page.chapterId, page.index, bmp)
+				val locale = _uiState.value.manga?.source?.getLocale()
+				val res = pageOcrTranslationEngine.translateFullPage(
+					page.chapterId,
+					page.index,
+					bmp,
+					sourceLocale = locale,
+				)
 				val current = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)
 				if (current?.id == page.id) {
 					_uiState.update {
@@ -2046,9 +2069,23 @@ class ReaderViewModel @Inject constructor(
 			val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 			BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
 			var sample = 1
-			val maxDim = 2048
-			while ((bounds.outWidth / sample) > maxDim || (bounds.outHeight / sample) > maxDim) {
-				sample *= 2
+			val maxWidth = 2048
+			val maxPixels = 6_000_000L
+			val hardMaxPixels = 12_000_000L
+			val minReadableWidth = bounds.outWidth.coerceAtMost(720)
+			while (bounds.outWidth > 0 && bounds.outHeight > 0) {
+				val w = (bounds.outWidth / sample).coerceAtLeast(1)
+				val h = (bounds.outHeight / sample).coerceAtLeast(1)
+				val px = w.toLong() * h.toLong()
+				val nextW = bounds.outWidth / (sample * 2)
+				val mustShrinkForWidth = w > maxWidth
+				val mustShrinkForHardPixels = px > hardMaxPixels
+				val shouldShrinkForPixels = px > maxPixels && nextW >= minReadableWidth
+				if (mustShrinkForWidth || mustShrinkForHardPixels || shouldShrinkForPixels) {
+					sample *= 2
+				} else {
+					break
+				}
 			}
 			BitmapFactory.decodeByteArray(
 				bytes,
@@ -2057,6 +2094,70 @@ class ReaderViewModel @Inject constructor(
 				BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) },
 			)
 		}.getOrNull()
+	}
+
+	private suspend fun decodeSpotRegionBitmap(
+		page: ReaderPage,
+		normRect: NormalizedRectF,
+	): Pair<Bitmap, NormalizedRectF>? = withContext(Dispatchers.IO) {
+		val (bytes, _, _) = runCatchingCancellable { readExportablePageBytes(page) }.getOrNull()
+			?: return@withContext null
+		val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+		BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+		val outW = bounds.outWidth
+		val outH = bounds.outHeight
+		if (outW > 0 && outH > 0) {
+			val l = normRect.left.coerceIn(0f, 1f)
+			val t = normRect.top.coerceIn(0f, 1f)
+			val r = normRect.right.coerceIn(l, 1f)
+			val b = normRect.bottom.coerceIn(t, 1f)
+			val margin = 0.04f
+			val padLeft = (l - margin).coerceIn(0f, 1f)
+			val padTop = (t - margin).coerceIn(0f, 1f)
+			val padRight = (r + margin).coerceIn(padLeft, 1f)
+			val padBottom = (b + margin).coerceIn(padTop, 1f)
+			val pxLeft = (padLeft * outW).toInt().coerceIn(0, outW - 1)
+			val pxTop = (padTop * outH).toInt().coerceIn(0, outH - 1)
+			val pxRight = (padRight * outW).toInt().coerceIn(pxLeft + 1, outW)
+			val pxBottom = (padBottom * outH).toInt().coerceIn(pxTop + 1, outH)
+			val regionW = pxRight - pxLeft
+			val regionH = pxBottom - pxTop
+			if (regionW >= 16 && regionH >= 16) {
+				var decoder: BitmapRegionDecoder? = null
+				try {
+					decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+						BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
+					} else {
+						@Suppress("DEPRECATION")
+						BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+					}
+					if (decoder != null) {
+						var cropSample = 1
+						while ((regionW / cropSample) > 2048 || (regionH / cropSample) > 2048) {
+							cropSample *= 2
+						}
+						val opts = BitmapFactory.Options().apply { inSampleSize = cropSample.coerceAtLeast(1) }
+						val cropBmp = decoder.decodeRegion(Rect(pxLeft, pxTop, pxRight, pxBottom), opts)
+						if (cropBmp != null) {
+							val padW = (padRight - padLeft).coerceAtLeast(1e-4f)
+							val padH = (padBottom - padTop).coerceAtLeast(1e-4f)
+							val adjusted = NormalizedRectF(
+								left = ((l - padLeft) / padW).coerceIn(0f, 1f),
+								top = ((t - padTop) / padH).coerceIn(0f, 1f),
+								right = ((r - padLeft) / padW).coerceIn(0f, 1f),
+								bottom = ((b - padTop) / padH).coerceIn(0f, 1f),
+							)
+							return@withContext cropBmp to adjusted
+						}
+					}
+				} catch (_: Throwable) {
+					// Fall back to full page decode below if codec does not support region decoding.
+				} finally {
+					runCatching { decoder?.recycle() }
+				}
+			}
+		}
+		decodePageBitmap(page)?.let { it to normRect }
 	}
 
 	suspend fun loadRawPage(page: ReaderPage, force: Boolean = false): Result<Pair<Uri, Rect?>> =
@@ -2671,10 +2772,10 @@ class ReaderViewModel @Inject constructor(
 			return listOf(NovelBlock.Paragraph("empty", "Chapter content is empty."))
 		}
 		val cleaned = rawHtml
-			.replace(Regex("(?is)<!--.*?-->"), "")
-			.replace(Regex("(?is)<(head|style|script|title)[^>]*>.*?</\\1>"), "")
+			.replace(HTML_COMMENT_REGEX, "")
+			.replace(HTML_STRIP_HEAD_REGEX, "")
 
-		val body = Regex("(?is)<body[^>]*>(.*?)</body>").find(cleaned)?.groupValues?.get(1) ?: cleaned
+		val body = HTML_BODY_REGEX.find(cleaned)?.groupValues?.get(1) ?: cleaned
 
 		val baseZipUrl = chapterUrl.toUri().takeIf {
 			it.isZipUri() || chapterUrl.substringBefore('#').endsWith(".epub", ignoreCase = true)
@@ -2685,9 +2786,7 @@ class ReaderViewModel @Inject constructor(
 		val entryDir = baseZipUrl?.fragment?.removePrefix("/")?.substringBeforeLast('/', "")
 
 		val result = ArrayList<NovelBlock>()
-		val blockPattern = Regex(
-			"(?is)<(h[1-6]|p|blockquote|li|pre|div)[^>]*>(.*?)</\\1>|<hr[^>]*/?>|<img[^>]+src\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>|<image[^>]+(?:xlink:href|href)\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>",
-		)
+		val blockPattern = HTML_BLOCK_PATTERN
 
 		var lastIndex = 0
 		var seq = 0
@@ -2695,7 +2794,7 @@ class ReaderViewModel @Inject constructor(
 			val prefixRaw = body.substring(lastIndex, match.range.first)
 			val prefixText = htmlToPlain(prefixRaw)
 			if (prefixText.isNotBlank()) {
-				prefixText.split(Regex("\\n{2,}")).forEach { part ->
+				prefixText.split(PARAGRAPH_SPLIT_REGEX).forEach { part ->
 					val trimmed = part.trim()
 					if (trimmed.isNotEmpty()) {
 						result.add(NovelBlock.Paragraph("p_${seq++}", trimmed))
@@ -2721,7 +2820,7 @@ class ReaderViewModel @Inject constructor(
 					val tag = match.groupValues[1].lowercase()
 					val inner = match.groupValues[2]
 					// Also extract nested <img> inside <p> / <div>
-					val nestedImg = Regex("(?is)<img[^>]+src\\s*=\\s*[\"']([^\"']+)[\"']").find(inner)
+					val nestedImg = HTML_NESTED_IMG_REGEX.find(inner)
 					if (nestedImg != null) {
 						val resolved = resolveAssetUrl(nestedImg.groupValues[1], zipPath, entryDir)
 						if (resolved != null) {
@@ -2744,7 +2843,7 @@ class ReaderViewModel @Inject constructor(
 		if (lastIndex < body.length) {
 			val tailText = htmlToPlain(body.substring(lastIndex))
 			if (tailText.isNotBlank()) {
-				tailText.split(Regex("\\n{2,}")).forEach { part ->
+				tailText.split(PARAGRAPH_SPLIT_REGEX).forEach { part ->
 					val trimmed = part.trim()
 					if (trimmed.isNotEmpty()) {
 						result.add(NovelBlock.Paragraph("p_${seq++}", trimmed))
@@ -2758,7 +2857,7 @@ class ReaderViewModel @Inject constructor(
 			if (plain.isBlank()) {
 				listOf(NovelBlock.Paragraph("empty", "Chapter has no readable text."))
 			} else {
-				plain.split(Regex("\\n{2,}")).mapIndexed { i, p -> NovelBlock.Paragraph("p_$i", p.trim()) }
+				plain.split(PARAGRAPH_SPLIT_REGEX).mapIndexed { i, p -> NovelBlock.Paragraph("p_$i", p.trim()) }
 			}
 		} else {
 			result
@@ -2770,8 +2869,8 @@ class ReaderViewModel @Inject constructor(
 		return HtmlCompat.fromHtml(fragment, HtmlCompat.FROM_HTML_MODE_COMPACT)
 			.toString()
 			.replace('\u00A0', ' ')
-			.replace(Regex("[ \t]+\\n"), "\n")
-			.replace(Regex("\\n{3,}"), "\n\n")
+			.replace(HTML_TRAILING_SPACES_REGEX, "\n")
+			.replace(HTML_MULTI_NEWLINE_REGEX, "\n\n")
 			.trim()
 	}
 
@@ -2808,5 +2907,17 @@ class ReaderViewModel @Inject constructor(
 	private companion object {
 		const val DEFAULT_WARMTH_LEVEL = 0.45f
 		const val WARMTH_SYNC_THRESHOLD = 0.05f
+		val SAVE_TITLE_STRIP_REGEX = Regex("[^A-Za-z0-9._ -]")
+		val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
+		val HTML_COMMENT_REGEX = Regex("(?is)<!--.*?-->")
+		val HTML_STRIP_HEAD_REGEX = Regex("(?is)<(head|style|script|title)[^>]*>.*?</\\1>")
+		val HTML_BODY_REGEX = Regex("(?is)<body[^>]*>(.*?)</body>")
+		val HTML_BLOCK_PATTERN = Regex(
+			"(?is)<(h[1-6]|p|blockquote|li|pre|div)[^>]*>(.*?)</\\1>|<hr[^>]*/?>|<img[^>]+src\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>|<image[^>]+(?:xlink:href|href)\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>",
+		)
+		val HTML_NESTED_IMG_REGEX = Regex("(?is)<img[^>]+src\\s*=\\s*[\"']([^\"']+)[\"']")
+		val PARAGRAPH_SPLIT_REGEX = Regex("\\n{2,}")
+		val HTML_TRAILING_SPACES_REGEX = Regex("[ \t]+\\n")
+		val HTML_MULTI_NEWLINE_REGEX = Regex("\\n{3,}")
 	}
 }

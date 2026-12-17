@@ -97,6 +97,7 @@ interface MangaRepository {
 		private val localMangaRepository: LocalMangaRepository,
 		private val contentCache: MemoryContentCache,
 		private val mihonExtensionManager: MihonExtensionManager,
+		private val mihonSourceMetadataStore: MihonSourceMetadataStore,
 		private val lnPluginManager: LnPluginManager,
 		private val jsHost: JsHost,
 		@ApplicationContext private val context: Context,
@@ -130,6 +131,7 @@ interface MangaRepository {
 						extensionManager = mihonExtensionManager,
 						cache = contentCache,
 						context = context,
+						sourceMetadata = mihonSourceMetadataStore,
 					)
 					cache[unwrapped] = WeakReference(lazyRepo)
 					lazyRepo
@@ -174,6 +176,7 @@ interface MangaRepository {
 				source = source,
 				cache = contentCache,
 				context = context,
+				sourceMetadata = mihonSourceMetadataStore,
 			)
 
 			is LnMangaSource -> LnMangaRepository(

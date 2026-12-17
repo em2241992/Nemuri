@@ -167,7 +167,7 @@ fun HistoryScreen(
 				NemuriTopSearchHeader(
 					query = uiState.query,
 					onQueryChange = viewModel::setQuery,
-					placeholder = "Search historyâ€¦",
+					placeholder = "Search history…",
 					onTuneClick = { showOptionsSheet = true },
 					onSettingsClick = onOpenSettings,
 					searchFocusRequester = searchFocusRequester,
@@ -207,7 +207,7 @@ fun HistoryScreen(
 
 			when {
 				!uiState.isLoaded -> {
-					NemuriLoadingState(message = "Loading reading historyâ€¦")
+					NemuriLoadingState(message = "Loading reading history…")
 				}
 
 				uiState.groups.isEmpty() -> {
@@ -257,6 +257,7 @@ fun HistoryScreen(
 									listState = listState,
 									orderedIds = uiState.allVisibleIds,
 									selectedIds = uiState.selectedIds,
+									keyMapper = { (it as? String)?.substringBefore('_')?.toLongOrNull() },
 									onSelectionChange = viewModel::setSelection,
 								),
 							contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
@@ -290,7 +291,7 @@ fun HistoryScreen(
 										state = dismissState,
 										modifier = Modifier.animateItem(),
 										enableDismissFromStartToEnd = false,
-										enableDismissFromEndToStart = !isSelectionMode,
+										enableDismissFromEndToStart = !isSelectionMode && layoutPrefs.isSwipeActionsEnabled,
 										backgroundContent = {
 											val isActiveSwipe = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart ||
 												dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
@@ -421,7 +422,7 @@ fun HistoryScreen(
 				val sortChoices = listOf(
 					ListSortOrder.LAST_READ to "Recently read",
 					ListSortOrder.LONG_AGO_READ to "Oldest read",
-					ListSortOrder.ALPHABETIC to "Alphabetical Aâ€“Z",
+					ListSortOrder.ALPHABETIC to "Alphabetical A–Z",
 					ListSortOrder.PROGRESS to "Reading progress",
 				)
 				sortChoices.forEach { (order, label) ->
@@ -485,7 +486,7 @@ fun HistoryScreen(
 							tint = NemuriTheme.colors.danger,
 						)
 						Text(
-							text = "Clear Reading Historyâ€¦",
+							text = "Clear Reading History…",
 							style = MaterialTheme.typography.titleSmall,
 							color = NemuriTheme.colors.danger,
 							fontWeight = FontWeight.SemiBold,

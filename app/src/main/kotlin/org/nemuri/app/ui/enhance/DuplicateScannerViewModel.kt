@@ -51,6 +51,8 @@ data class DuplicateEntrySummary(
 	val editionFlags: Set<EditionFlag> = emptySet(),
 	val isSourceHealthy: Boolean = true,
 	val rating: Float = -1f,
+	val hasLocalDownloads: Boolean = false,
+	val isSourceBroken: Boolean = false,
 )
 
 @Immutable
@@ -67,8 +69,9 @@ data class DuplicatePairItem(
 			DuplicateWinnerStrategy.MOST_CHAPTERS -> compareValuesBy(
 				first,
 				second,
-				{ it.chaptersCount },
 				{ it.isSourceHealthy },
+				{ it.hasLocalDownloads },
+				{ it.chaptersCount },
 				{ it.progressPercent },
 				{ it.rating },
 			)
@@ -77,8 +80,9 @@ data class DuplicatePairItem(
 				first,
 				second,
 				{ it.progressPercent },
-				{ it.chaptersCount },
 				{ it.isSourceHealthy },
+				{ it.hasLocalDownloads },
+				{ it.chaptersCount },
 				{ it.rating },
 			)
 
@@ -86,6 +90,7 @@ data class DuplicatePairItem(
 				first,
 				second,
 				{ it.isSourceHealthy },
+				{ it.hasLocalDownloads },
 				{ it.chaptersCount },
 				{ it.progressPercent },
 				{ it.rating },
@@ -95,8 +100,9 @@ data class DuplicatePairItem(
 				first,
 				second,
 				{ it.rating },
-				{ it.chaptersCount },
 				{ it.isSourceHealthy },
+				{ it.hasLocalDownloads },
+				{ it.chaptersCount },
 				{ it.progressPercent },
 			)
 		}
@@ -115,6 +121,10 @@ data class DuplicateScannerUiState(
 	val isScanning: Boolean = true,
 	val isScanningTier2: Boolean = false,
 	val isMerging: Boolean = false,
+	val batchMergeDone: Int = 0,
+	val batchMergeTotal: Int = 0,
+	val selectableExactCount: Int = 0,
+	val lastIgnoredPair: DuplicatePairItem? = null,
 	val activeBucket: DuplicateConfidenceBucket = DuplicateConfidenceBucket.EXACT_DUPLICATES,
 	val exactPairs: List<DuplicatePairItem> = emptyList(),
 	val editionVariantPairs: List<DuplicatePairItem> = emptyList(),
@@ -135,6 +145,9 @@ data class DuplicateScannerUiState(
 
 private data class ScannerLocalState(
 	val isMerging: Boolean = false,
+	val batchMergeDone: Int = 0,
+	val batchMergeTotal: Int = 0,
+	val lastIgnoredPair: DuplicatePairItem? = null,
 	val activeBucket: DuplicateConfidenceBucket = DuplicateConfidenceBucket.EXACT_DUPLICATES,
 	val dismissedKeys: Set<String> = emptySet(),
 	val selectedBatchKeys: Set<String> = emptySet(),
@@ -161,14 +174,14 @@ class DuplicateScannerViewModel @Inject constructor(
 
 	private val localState = MutableStateFlow(ScannerLocalState())
 	private var batchAiJob: Job? = null
+	private var batchMergeJob: Job? = null
 
 	init {
 		duplicateCache.ensureScanned(forceRefresh = false)
 	}
 
-	val uiState: StateFlow<DuplicateScannerUiState> = combine(
+	private val sortedBucketsFlow = combine(
 		duplicateCache.snapshot,
-		localState,
 		settings.observeChanges()
 			.filter { key ->
 				key == null ||
@@ -178,10 +191,9 @@ class DuplicateScannerViewModel @Inject constructor(
 					key == AppSettings.KEY_AI_MODE
 			}
 			.onStart { emit(null) },
-	) { snap, local, _ ->
+	) { snap, _ ->
 		val strategy = settings.duplicateWinnerStrategy
 		val ignoredPairKeys = settings.ignoredDuplicatePairs
-		val ignoredCount = ignoredPairKeys.size
 
 		fun List<DuplicatePairItem>.prepareVisible(): List<DuplicatePairItem> =
 			asSequence()
@@ -189,41 +201,86 @@ class DuplicateScannerViewModel @Inject constructor(
 					val idA = pair.first.manga.id
 					val idB = pair.second.manga.id
 					val ignoredKey = if (idA < idB) "$idA:$idB" else "$idB:$idA"
-					pair.key in local.dismissedKeys || ignoredKey in ignoredPairKeys
+					ignoredKey in ignoredPairKeys
 				}
 				.map { it.orderedBy(strategy) }
 				.toList()
 
-		val exactVisible = snap.exactPairs.prepareVisible()
-		val editionVisible = snap.editionVariantPairs.prepareVisible()
-		val reviewVisible = snap.needsReviewPairs.prepareVisible()
+		PreparedScannerBuckets(
+			snap = snap,
+			strategy = strategy,
+			ignoredCount = ignoredPairKeys.size,
+			exact = snap.exactPairs.prepareVisible(),
+			editions = snap.editionVariantPairs.prepareVisible(),
+			review = snap.needsReviewPairs.prepareVisible(),
+			isCheckOnAddEnabled = settings.isDuplicateCheckEnabled,
+			isAiEnabled = AiMode.fromKey(settings.aiMode) != AiMode.OFF,
+		)
+	}.flowOn(Dispatchers.Default)
 
-		val validExactKeys = exactVisible.mapTo(HashSet(exactVisible.size)) { it.key }
-		// SAFETY: Never allow Editions & Variants or non-Exact pairs in batch merge selection.
-		val sanitizedBatchKeys = local.selectedBatchKeys.intersect(validExactKeys)
+	private data class PreparedScannerBuckets(
+		val snap: DuplicateScanSnapshot,
+		val strategy: DuplicateWinnerStrategy,
+		val ignoredCount: Int,
+		val exact: List<DuplicatePairItem>,
+		val editions: List<DuplicatePairItem>,
+		val review: List<DuplicatePairItem>,
+		val isCheckOnAddEnabled: Boolean,
+		val isAiEnabled: Boolean,
+	)
+
+	val uiState: StateFlow<DuplicateScannerUiState> = combine(
+		sortedBucketsFlow,
+		localState,
+	) { prepared, local ->
+		val exactVisible = if (local.dismissedKeys.isEmpty()) {
+			prepared.exact
+		} else {
+			prepared.exact.filterNot { it.key in local.dismissedKeys }
+		}
+		val editionVisible = if (local.dismissedKeys.isEmpty()) {
+			prepared.editions
+		} else {
+			prepared.editions.filterNot { it.key in local.dismissedKeys }
+		}
+		val reviewVisible = if (local.dismissedKeys.isEmpty()) {
+			prepared.review
+		} else {
+			prepared.review.filterNot { it.key in local.dismissedKeys }
+		}
+
+		val selectableExactKeys = exactVisible
+			.asSequence()
+			.filter { !it.isEditionVariant && !it.first.manga.source.isLocal && !it.second.manga.source.isLocal }
+			.mapTo(HashSet(exactVisible.size)) { it.key }
+		val sanitizedBatchKeys = local.selectedBatchKeys.intersect(selectableExactKeys)
 
 		DuplicateScannerUiState(
-			isScanning = snap.isScanningTier1 && snap.exactPairs.isEmpty() && snap.editionVariantPairs.isEmpty(),
-			isScanningTier2 = snap.isScanningTier2,
+			isScanning = prepared.snap.isScanningTier1 && prepared.snap.exactPairs.isEmpty() && prepared.snap.editionVariantPairs.isEmpty(),
+			isScanningTier2 = prepared.snap.isScanningTier2,
 			isMerging = local.isMerging,
+			batchMergeDone = local.batchMergeDone,
+			batchMergeTotal = local.batchMergeTotal,
+			selectableExactCount = selectableExactKeys.size,
+			lastIgnoredPair = local.lastIgnoredPair,
 			activeBucket = local.activeBucket,
 			exactPairs = exactVisible,
 			editionVariantPairs = editionVisible,
 			needsReviewPairs = reviewVisible,
-			winnerStrategy = strategy,
-			isCheckOnAddEnabled = settings.isDuplicateCheckEnabled,
-			ignoredPairsCount = ignoredCount,
+			winnerStrategy = prepared.strategy,
+			isCheckOnAddEnabled = prepared.isCheckOnAddEnabled,
+			ignoredPairsCount = prepared.ignoredCount,
 			selectedBatchKeys = sanitizedBatchKeys,
 			showBatchMergeConfirm = local.showBatchMergeConfirm && sanitizedBatchKeys.isNotEmpty(),
 			pendingMerge = local.pendingMerge,
-			isAiEnabled = AiMode.fromKey(settings.aiMode) != AiMode.OFF,
+			isAiEnabled = prepared.isAiEnabled,
 			aiVerdicts = local.aiVerdicts,
 			verifyingPairKeys = local.verifyingPairKeys,
 			isBatchAiRunning = local.isBatchAiRunning,
 			batchAiDone = local.batchAiDone,
 			batchAiTotal = local.batchAiTotal,
 		)
-	}.flowOn(Dispatchers.Default).stateIn(
+	}.stateIn(
 		scope = viewModelScope,
 		started = SharingStarted.WhileSubscribed(5_000L),
 		initialValue = DuplicateScannerUiState(
@@ -263,9 +320,23 @@ class DuplicateScannerViewModel @Inject constructor(
 		settings.ignoreDuplicatePair(idA, idB)
 		duplicateCache.removeIgnoredPair(idA, idB)
 		localState.update {
-			it.copy(selectedBatchKeys = it.selectedBatchKeys - pair.key)
+			it.copy(
+				selectedBatchKeys = it.selectedBatchKeys - pair.key,
+				lastIgnoredPair = pair,
+			)
 		}
 		toastManager.show("Kept both — pair added to ignored list")
+	}
+
+	fun undoLastIgnore() {
+		val pair = localState.value.lastIgnoredPair ?: return
+		settings.unignoreDuplicatePair(pair.first.manga.id, pair.second.manga.id)
+		localState.update { it.copy(lastIgnoredPair = null) }
+		duplicateCache.ensureScanned(forceRefresh = true)
+	}
+
+	fun dismissUndoIgnoreBanner() {
+		localState.update { it.copy(lastIgnoredPair = null) }
 	}
 
 	fun resetIgnoredPairs() {
@@ -278,8 +349,14 @@ class DuplicateScannerViewModel @Inject constructor(
 	}
 
 	fun toggleBatchSelection(pair: DuplicatePairItem) {
-		// Strictly block Editions & Variants from batch merge selection.
-		if (pair.isEditionVariant || pair.bucket != DuplicateConfidenceBucket.EXACT_DUPLICATES) return
+		// Strictly block Editions & Variants and local entries from batch merge selection.
+		if (pair.isEditionVariant ||
+			pair.bucket != DuplicateConfidenceBucket.EXACT_DUPLICATES ||
+			pair.first.manga.source.isLocal ||
+			pair.second.manga.source.isLocal
+		) {
+			return
+		}
 		localState.update { state ->
 			val next = if (pair.key in state.selectedBatchKeys) {
 				state.selectedBatchKeys - pair.key
@@ -310,39 +387,64 @@ class DuplicateScannerViewModel @Inject constructor(
 		localState.update { it.copy(showBatchMergeConfirm = false) }
 	}
 
+	fun cancelRunningBatchMerge() {
+		batchMergeJob?.cancel()
+		localState.update { it.copy(isMerging = false, batchMergeDone = 0, batchMergeTotal = 0) }
+		toastManager.show("Batch consolidation stopped")
+	}
+
 	fun confirmBatchMerge(migrateProgress: Boolean) {
 		val state = uiState.value
 		if (state.isMerging) return
 		val targets = state.exactPairs.filter {
-			it.key in state.selectedBatchKeys && !it.isEditionVariant
+			it.key in state.selectedBatchKeys && !it.isEditionVariant &&
+				!it.first.manga.source.isLocal && !it.second.manga.source.isLocal
 		}
 		if (targets.isEmpty()) {
 			localState.update { it.copy(showBatchMergeConfirm = false, selectedBatchKeys = emptySet()) }
 			return
 		}
 		localState.update {
-			it.copy(isMerging = true, showBatchMergeConfirm = false, selectedBatchKeys = emptySet())
+			it.copy(
+				isMerging = true,
+				batchMergeDone = 0,
+				batchMergeTotal = targets.size,
+				showBatchMergeConfirm = false,
+				selectedBatchKeys = emptySet(),
+			)
 		}
 
-		viewModelScope.launch(Dispatchers.IO) {
+		batchMergeJob?.cancel()
+		batchMergeJob = viewModelScope.launch(Dispatchers.IO) {
 			var mergedCount = 0
+			var failedCount = 0
 			val consumedIds = HashSet<Long>()
-			for (pair in targets) {
+			for ((idx, pair) in targets.withIndex()) {
+				if (!isActive) break
 				val ordered = pair.orderedBy(settings.duplicateWinnerStrategy)
 				val keep = ordered.first.manga
 				val discard = ordered.second.manga
-				if (keep.id in consumedIds || discard.id in consumedIds) continue
-				val res = runCatchingCancellable {
-					mergePairPreservingFurthestProgress(keep = keep, discard = discard, migrateProgress = migrateProgress)
+				if (keep.id !in consumedIds && discard.id !in consumedIds) {
+					val res = runCatchingCancellable {
+						mergePairPreservingFurthestProgress(keep = keep, discard = discard, migrateProgress = migrateProgress)
+					}
+					if (res.isSuccess) {
+						consumedIds.add(discard.id)
+						duplicateCache.removeMergedManga(discard.id)
+						mergedCount++
+					} else {
+						failedCount++
+					}
 				}
-				if (res.isSuccess) {
-					consumedIds.add(discard.id)
-					duplicateCache.removeMergedManga(discard.id)
-					mergedCount++
-				}
+				localState.update { it.copy(batchMergeDone = idx + 1) }
 			}
-			localState.update { it.copy(isMerging = false) }
-			toastManager.show("Consolidated $mergedCount exact duplicate pair(s)")
+			localState.update { it.copy(isMerging = false, batchMergeDone = 0, batchMergeTotal = 0) }
+			val summary = if (failedCount > 0) {
+				"Consolidated $mergedCount exact pair(s) ($failedCount failed)"
+			} else {
+				"Consolidated $mergedCount exact duplicate pair(s)"
+			}
+			toastManager.show(summary)
 		}
 	}
 
@@ -414,11 +516,12 @@ class DuplicateScannerViewModel @Inject constructor(
 					true
 				} else {
 					val keepChapters = chaptersDao.findAll(keep.id)
-					val snapIdx = keepChapters.indexOfFirst { it.chapterId == keepHistorySnapshot.chapterId }
-					val postIdx = keepChapters.indexOfFirst { it.chapterId == postHistory.chapterId }
+					val snapCh = keepChapters.firstOrNull { it.chapterId == keepHistorySnapshot.chapterId }
+					val postCh = keepChapters.firstOrNull { it.chapterId == postHistory.chapterId }
 					when {
-						snapIdx >= 0 && postIdx >= 0 && snapIdx != postIdx -> snapIdx > postIdx
-						snapIdx >= 0 && postIdx == snapIdx ->
+						snapCh != null && postCh != null && snapCh.number >= 0f && postCh.number >= 0f && snapCh.number != postCh.number ->
+							snapCh.number > postCh.number
+						snapCh != null && postCh != null && snapCh.chapterId == postCh.chapterId ->
 							keepHistorySnapshot.page > postHistory.page ||
 								keepHistorySnapshot.scroll > postHistory.scroll ||
 								keepHistorySnapshot.percent > postHistory.percent
@@ -438,9 +541,7 @@ class DuplicateScannerViewModel @Inject constructor(
 			favouritesRepository.removeFromFavourites(listOf(discard.id))
 		}
 		val allCats = (keepCats + discardCats).distinct()
-		for (catId in allCats) {
-			favouritesRepository.addToCategory(catId, listOf(keep))
-		}
+		favouritesRepository.addToCategoriesPreservingMetadata(allCats, keep)
 		// Retain secondary/orphaned source entry in bridge_source_manga under the merged master work.
 		runCatchingCancellable {
 			crosswalkResolver.retainMergedSource(

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.MapColumn
 import androidx.room.Query
 import androidx.room.RawQuery
+import androidx.room.Transaction
 import androidx.room.Upsert
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
@@ -85,18 +86,66 @@ abstract class StatsDao {
 	}
 
 	// Stats need their history row; a backup carries no cleared history, so its stats could never be restored
-	@Query("SELECT * FROM stats WHERE manga_id IN (SELECT manga_id FROM history WHERE deleted_at = 0) ORDER BY started_at LIMIT :limit OFFSET :offset")
-	protected abstract suspend fun findAll(offset: Int, limit: Int): List<StatsEntity>
+	@Query(
+		"SELECT stats.* FROM stats " +
+			"INNER JOIN history ON history.manga_id = stats.manga_id AND history.deleted_at = 0 " +
+			"WHERE (stats.manga_id, stats.started_at) > (:lastMangaId, :lastStartedAt) " +
+			"ORDER BY stats.manga_id ASC, stats.started_at ASC LIMIT :limit",
+	)
+	protected abstract suspend fun findEnabledKeyset(
+		lastMangaId: Long,
+		lastStartedAt: Long,
+		limit: Int,
+	): List<StatsEntity>
+
 	fun dumpEnabled(): Flow<StatsEntity> = flow {
-		val window = 10
-		var offset = 0
+		val window = 500
+		var lastMangaId = Long.MIN_VALUE
+		var lastStartedAt = Long.MIN_VALUE
 		while (currentCoroutineContext().isActive) {
-			val list = findAll(offset, window)
+			val list = findEnabledKeyset(lastMangaId, lastStartedAt, window)
 			if (list.isEmpty()) {
 				break
 			}
-			offset += window
+			val tail = list.last()
+			lastMangaId = tail.mangaId
+			lastStartedAt = tail.startedAt
 			list.forEach { emit(it) }
+			if (list.size < window) {
+				break
+			}
 		}
+	}
+
+	@Query("SELECT * FROM stats WHERE started_at < :cutoffMs ORDER BY manga_id ASC, started_at ASC")
+	protected abstract suspend fun findOlderThan(cutoffMs: Long): List<StatsEntity>
+
+	@Query("DELETE FROM stats WHERE manga_id = :mangaId AND started_at >= :dayStartMs AND started_at < :dayEndMs")
+	protected abstract suspend fun deleteDayRange(mangaId: Long, dayStartMs: Long, dayEndMs: Long)
+
+	@Transaction
+	open suspend fun rollupOldSessions(cutoffMs: Long): Int {
+		val oldRows = findOlderThan(cutoffMs)
+		if (oldRows.isEmpty()) return 0
+		val dayMs = 86_400_000L
+		val grouped = oldRows.groupBy { it.mangaId to Math.floorDiv(it.startedAt, dayMs) }
+		var collapsedCount = 0
+		for ((key, group) in grouped) {
+			if (group.size <= 1) continue
+			val (mangaId, dayIndex) = key
+			val dayStart = dayIndex * dayMs
+			val dayEnd = dayStart + dayMs
+			val merged = StatsEntity(
+				mangaId = mangaId,
+				startedAt = group.minOf { it.startedAt },
+				duration = group.sumOf { it.duration },
+				pages = group.sumOf { it.pages },
+				chapters = group.sumOf { it.chapters },
+			)
+			deleteDayRange(mangaId, dayStart, dayEnd)
+			upsert(merged)
+			collapsedCount += group.size - 1
+		}
+		return collapsedCount
 	}
 }

@@ -33,5 +33,5 @@ Lorg/koitharu/kotatsu/reader/domain/PageUpscaleEngine;
 HSPLorg/koitharu/kotatsu/reader/domain/PageUpscaleEngine;->**(**)**
 Lorg/koitharu/kotatsu/reader/domain/NeuralUpscaleRunner;
 HSPLorg/koitharu/kotatsu/reader/domain/NeuralUpscaleRunner;->**(**)**
-Lorg/koitharu/kotatsu/crosswalk/domain/CrosswalkResolver;
-HSPLorg/koitharu/kotatsu/crosswalk/domain/CrosswalkResolver;->**(**)**
+Lorg/nemuri/app/core/crosswalk/CrosswalkResolver;
+HSPLorg/nemuri/app/core/crosswalk/CrosswalkResolver;->**(**)**

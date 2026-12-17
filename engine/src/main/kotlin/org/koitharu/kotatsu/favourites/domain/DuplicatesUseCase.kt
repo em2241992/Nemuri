@@ -61,9 +61,10 @@ class DuplicatesUseCase @Inject constructor(
 	suspend operator fun invoke(manga: Manga): List<MangaDuplicate> {
 		val incomingTags = manga.tags.map { it.title }
 		val primarySigIncoming = TitleSignatureParser.parse(manga.title, incomingTags)
-		val incomingSigs = manga.allTitles().map { TitleSignatureParser.parse(it, incomingTags) }
+		val baseIncomingFlags = primarySigIncoming.editionFlags
+		val incomingSigs = manga.allTitles().map { TitleSignatureParser.parse(it, baseIncomingFlags) }
 		val novelSourceIds = settings.novelSourceIds
-		val isIncomingNovel = isNovelWork(manga, novelSourceIds)
+		val isIncomingNovel = isNovelWork(manga, novelSourceIds, incomingTags)
 
 		val searchQueries = LinkedHashSet<String>().apply {
 			for (raw in manga.allTitles()) {
@@ -101,7 +102,102 @@ class DuplicatesUseCase @Inject constructor(
 		val enabledSourceNames = runCatching {
 			sourcesRepository.getEnabledSources().mapTo(HashSet()) { it.name }
 		}.getOrDefault(emptySet())
-		val incomingAuthor = manga.authors.firstOrNull()
+		val incomingAuthorTokens = manga.authors
+			.flatMapTo(LinkedHashSet()) { TitleSignatureParser.tokenizeAuthor(it) }
+
+		data class PreEvaluatedCandidate(
+			val existing: Manga,
+			val rows: List<FavouriteManga>,
+			val primarySigCandidate: ParsedTitleSignature,
+			val isEditionVariant: Boolean,
+			val isSourceHealthy: Boolean,
+			val matchReason: String,
+		)
+
+		val preEvaluated = found.values.mapNotNull { rows ->
+			val existing = rows.first().toManga()
+			if (existing.id == manga.id) return@mapNotNull null
+			if (settings.isDuplicatePairIgnored(manga.id, existing.id)) return@mapNotNull null
+
+			val existingTags = existing.tags.map { it.title }
+			val isCandidateNovel = isNovelWork(existing, novelSourceIds, existingTags)
+			val primarySigCandidate = TitleSignatureParser.parse(existing.title, existingTags)
+			if (TitleSignatureParser.isHardVeto(isIncomingNovel, isCandidateNovel, primarySigIncoming, primarySigCandidate)) {
+				return@mapNotNull null
+			}
+
+			val isSharedTracker = existing.id in trackerLinkedIds
+			val candidateAuthorTokens = existing.authors
+				.flatMapTo(LinkedHashSet()) { TitleSignatureParser.tokenizeAuthor(it) }
+			if (!isSharedTracker &&
+				TitleSignatureParser.hasAuthorConflict(incomingAuthorTokens, candidateAuthorTokens)
+			) {
+				return@mapNotNull null
+			}
+
+			val candFlags = primarySigCandidate.editionFlags
+			val candidateSigs = existing.allTitles().map { TitleSignatureParser.parse(it, candFlags) }
+			var bestScore = 0f
+			var exactCoreMatch = false
+			for (sigIn in incomingSigs) {
+				for (sigCand in candidateSigs) {
+					if (TitleSignatureParser.isHardVeto(isIncomingNovel, isCandidateNovel, sigIn, sigCand)) {
+						continue
+					}
+					if (sigIn.cleanCoreTitle.isNotBlank() && sigIn.cleanCoreTitle == sigCand.cleanCoreTitle) {
+						exactCoreMatch = true
+						bestScore = 1f
+						break
+					}
+					val jaccard = TitleSignatureParser.wordJaccard(sigIn, sigCand)
+					if (jaccard > bestScore) {
+						bestScore = jaccard
+					}
+					if (jaccard < MIN_WORD_JACCARD) {
+						val charSim = TitleSignatureParser.characterSimilarity(sigIn, sigCand)
+						if (charSim >= MIN_CHAR_SIMILARITY && charSim > bestScore) {
+							bestScore = charSim
+						}
+					}
+				}
+				if (exactCoreMatch) break
+			}
+
+			if (!isSharedTracker && bestScore < MIN_WORD_JACCARD) {
+				return@mapNotNull null
+			}
+
+			val isEditionVariant = TitleSignatureParser.hasEditionDifference(primarySigIncoming, primarySigCandidate)
+			val matchReason = when {
+				isSharedTracker && isEditionVariant -> "Shared Tracker • Edition Variant"
+				isSharedTracker -> "Shared Tracker ID"
+				isEditionVariant -> "Edition Variant"
+				exactCoreMatch -> "Exact Title Match"
+				else -> "${(bestScore * 100).toInt()}% Title Match"
+			}
+
+			val isHealthy = existing.source.isLocal ||
+				(!existing.source.isBroken && (enabledSourceNames.isEmpty() || existing.source.name in enabledSourceNames))
+
+			PreEvaluatedCandidate(
+				existing = existing,
+				rows = rows,
+				primarySigCandidate = primarySigCandidate,
+				isEditionVariant = isEditionVariant,
+				isSourceHealthy = isHealthy,
+				matchReason = matchReason,
+			)
+		}
+
+		if (preEvaluated.isEmpty()) {
+			return emptyList()
+		}
+
+		val matchedIds = preEvaluated.map { it.existing.id }
+		val chCountById = chaptersDao.countMaxBranchByMangaIds(matchedIds)
+			.associate { it.mangaId to it.chaptersCount }
+		val progressById = historyDao.findPercentByIds(matchedIds)
+			.associate { it.mangaId to it.percent }
 
 		data class EvaluatedCandidate(
 			val existing: Manga,
@@ -115,79 +211,20 @@ class DuplicatesUseCase @Inject constructor(
 			val matchReason: String,
 		)
 
-		val evaluated = found.values.mapNotNull { rows ->
-			val existing = rows.first().toManga()
-			if (existing.id == manga.id) return@mapNotNull null
-			if (settings.isDuplicatePairIgnored(manga.id, existing.id)) return@mapNotNull null
-
-			val isCandidateNovel = isNovelWork(existing, novelSourceIds)
-			val existingTags = existing.tags.map { it.title }
-			val primarySigCandidate = TitleSignatureParser.parse(existing.title, existingTags)
-			if (TitleSignatureParser.isHardVeto(isIncomingNovel, isCandidateNovel, primarySigIncoming, primarySigCandidate)) {
-				return@mapNotNull null
-			}
-
-			val isSharedTracker = existing.id in trackerLinkedIds
-			if (!isSharedTracker &&
-				TitleSignatureParser.hasAuthorConflict(incomingAuthor, existing.authors.firstOrNull())
-			) {
-				return@mapNotNull null
-			}
-
-			val candidateSigs = existing.allTitles().map { TitleSignatureParser.parse(it, existingTags) }
-			var bestJaccard = 0f
-			var exactCoreMatch = false
-			for (sigIn in incomingSigs) {
-				for (sigCand in candidateSigs) {
-					if (TitleSignatureParser.isHardVeto(isIncomingNovel, isCandidateNovel, sigIn, sigCand)) {
-						continue
-					}
-					if (sigIn.cleanCoreTitle.isNotBlank() && sigIn.cleanCoreTitle == sigCand.cleanCoreTitle) {
-						exactCoreMatch = true
-						bestJaccard = 1f
-						break
-					}
-					val jaccard = TitleSignatureParser.wordJaccard(sigIn, sigCand)
-					if (jaccard > bestJaccard) {
-						bestJaccard = jaccard
-					}
-				}
-				if (exactCoreMatch) break
-			}
-
-			if (!isSharedTracker && bestJaccard < MIN_WORD_JACCARD) {
-				return@mapNotNull null
-			}
-
-			val isEditionVariant = TitleSignatureParser.hasEditionDifference(primarySigIncoming, primarySigCandidate)
-			val matchReason = when {
-				isSharedTracker && isEditionVariant -> "Shared Tracker • Edition Variant"
-				isSharedTracker -> "Shared Tracker ID"
-				isEditionVariant -> "Edition Variant"
-				exactCoreMatch -> "Exact Title Match"
-				else -> "${(bestJaccard * 100).toInt()}% Title Match"
-			}
-
-			val isHealthy = existing.source.isLocal ||
-				(!existing.source.isBroken && (enabledSourceNames.isEmpty() || existing.source.name in enabledSourceNames))
-
+		val evaluated = preEvaluated.map { item ->
 			EvaluatedCandidate(
-				existing = existing,
-				chaptersCount = chaptersDao.count(existing.id),
-				categories = rows.mapNotNull { row ->
+				existing = item.existing,
+				chaptersCount = chCountById[item.existing.id] ?: 0,
+				categories = item.rows.mapNotNull { row ->
 					row.categories.singleOrNull()?.takeIf { it.deletedAt == 0L }?.title
 				}.distinct(),
-				progress = historyDao.find(existing.id)?.percent ?: PROGRESS_NONE,
-				canReplace = !existing.source.isLocal && !manga.source.isLocal,
-				editionFlags = primarySigCandidate.editionFlags,
-				isEditionVariant = isEditionVariant,
-				isSourceHealthy = isHealthy,
-				matchReason = matchReason,
+				progress = progressById[item.existing.id] ?: PROGRESS_NONE,
+				canReplace = !item.existing.source.isLocal && !manga.source.isLocal,
+				editionFlags = item.primarySigCandidate.editionFlags,
+				isEditionVariant = item.isEditionVariant,
+				isSourceHealthy = item.isSourceHealthy,
+				matchReason = item.matchReason,
 			)
-		}
-
-		if (evaluated.isEmpty()) {
-			return emptyList()
 		}
 
 		val strategy = settings.duplicateWinnerStrategy
@@ -294,7 +331,11 @@ class DuplicatesUseCase @Inject constructor(
 		addAll(altTitles)
 	}.filter { it.isNotBlank() }
 
-	private fun isNovelWork(manga: Manga, novelSourceIds: Set<Long>): Boolean {
+	private fun isNovelWork(
+		manga: Manga,
+		novelSourceIds: Set<Long>,
+		tagTitles: Collection<String> = emptyList(),
+	): Boolean {
 		if (manga.isEpub || manga.source.isNovelSource) return true
 		val rawName = manga.source.name
 		if (rawName.startsWith("LN_", ignoreCase = true) || rawName.equals("LOCAL_EPUB", ignoreCase = true)) {
@@ -304,11 +345,12 @@ class DuplicatesUseCase @Inject constructor(
 			val sourceId = rawName.removePrefix("MIHON_").substringBefore(':').toLongOrNull()
 			if (sourceId != null && sourceId in novelSourceIds) return true
 		}
-		return false
+		return TitleSignatureParser.isNovelTitle(manga.title, tagTitles)
 	}
 
 	private companion object {
-		const val MIN_QUERY_LENGTH = 3
+		const val MIN_QUERY_LENGTH = 2
 		const val MIN_WORD_JACCARD = 0.82f
+		const val MIN_CHAR_SIMILARITY = 0.88f
 	}
 }

@@ -819,9 +819,9 @@ fun AiUpscalePreviewSheet(
 									color = ext.textPrimary,
 								)
 								Slider(
-									value = shaderConfig.strength,
+									value = shaderConfig.strength.coerceIn(0.3f, 1.0f),
 									onValueChange = onSetShaderStrength,
-									valueRange = 0f..1f,
+									valueRange = 0.3f..1f,
 									enabled = UpscaleEffect.isSupported && shaderConfig.isActive,
 									colors = SliderDefaults.colors(
 										thumbColor = accentCyan,
@@ -1150,54 +1150,43 @@ private fun buildPreviewColorFilter(
 	isAmoledNightMode: Boolean,
 	isNeuralUpscaleEnabled: Boolean,
 ): ColorFilter? {
-	if (!shaderConfig.isActive && !isWarmBedtimeActive && !isAmoledNightMode && !isNeuralUpscaleEnabled) {
+	if (!isWarmBedtimeActive && !isAmoledNightMode) {
 		return null
 	}
-	val strength = shaderConfig.strength.coerceIn(0f, 1f)
+	// Mirror ReaderActivity.buildEffectiveColorFilter exactly (no synthetic contrast boost or inversion mismatch)
+	val cm = android.graphics.ColorMatrix()
+	if (isWarmBedtimeActive) {
+		val warmth = 0.55f
+		val gScale = 1f - 0.14f * warmth
+		val bScale = 1f - 0.36f * warmth
+		cm.postConcat(
+			android.graphics.ColorMatrix(
+				floatArrayOf(
+					1f, 0f, 0f, 0f, 0f,
+					0f, gScale, 0f, 0f, 0f,
+					0f, 0f, bScale, 0f, 0f,
+					0f, 0f, 0f, 1f, 0f,
+				),
+			),
+		)
+	}
 	if (isAmoledNightMode) {
-		val c = 1.08f + (if (shaderConfig.inkLevels) 0.14f * strength else 0f)
-		val shift = (1f - c) * 255f * 0.15f
-		return ColorFilter.colorMatrix(
-			ColorMatrix(
+		cm.postConcat(
+			android.graphics.ColorMatrix(
 				floatArrayOf(
-					-c, 0f, 0f, 0f, 255f - shift,
-					0f, -c, 0f, 0f, 255f - shift,
-					0f, 0f, -c, 0f, 255f - shift,
+					0.94f, 0f, 0f, 0f, -8f,
+					0f, 0.94f, 0f, 0f, -8f,
+					0f, 0f, 0.94f, 0f, -8f,
 					0f, 0f, 0f, 1f, 0f,
 				),
 			),
 		)
 	}
-	val baseContrast = when (shaderConfig.preset) {
-		ReaderShaderPreset.OFF -> 1.0f
-		ReaderShaderPreset.ANIME4K -> 1.0f + 0.14f * strength
-		ReaderShaderPreset.ARTCNN -> 1.0f + 0.20f * strength
-		ReaderShaderPreset.FSR_1 -> 1.0f + 0.18f * strength
-	} + (if (shaderConfig.inkLevels) 0.12f * strength else 0f) + (if (isNeuralUpscaleEnabled) 0.06f else 0f)
-	val t = (-0.5f * baseContrast + 0.5f) * 255f
-	return if (isWarmBedtimeActive) {
-		ColorFilter.colorMatrix(
-			ColorMatrix(
-				floatArrayOf(
-					baseContrast * 1.02f, 0f, 0f, 0f, t + 6f,
-					0f, baseContrast * 0.94f, 0f, 0f, t + 2f,
-					0f, 0f, baseContrast * 0.78f, 0f, t,
-					0f, 0f, 0f, 1f, 0f,
-				),
-			),
-		)
-	} else {
-		ColorFilter.colorMatrix(
-			ColorMatrix(
-				floatArrayOf(
-					baseContrast, 0f, 0f, 0f, t,
-					0f, baseContrast, 0f, 0f, t,
-					0f, 0f, baseContrast, 0f, t,
-					0f, 0f, 0f, 1f, 0f,
-				),
-			),
-		)
-	}
+	@Suppress("UNUSED_EXPRESSION")
+	shaderConfig
+	@Suppress("UNUSED_EXPRESSION")
+	isNeuralUpscaleEnabled
+	return ColorFilter.colorMatrix(ColorMatrix(cm.array))
 }
 
 /**

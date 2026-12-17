@@ -20,6 +20,9 @@ interface LocalMangaIndexDao {
 	@Query("SELECT manga_id FROM local_index")
 	fun observeAllMangaIds(): Flow<List<Long>>
 
+	@Query("SELECT manga_id FROM local_index WHERE manga_id IN (:mangaIds)")
+	suspend fun findIndexedMangaIds(mangaIds: Collection<Long>): List<Long>
+
 	@Upsert
 	suspend fun upsert(entity: LocalMangaIndexEntity)
 

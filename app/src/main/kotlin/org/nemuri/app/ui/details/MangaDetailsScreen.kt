@@ -148,6 +148,7 @@ import org.koitharu.kotatsu.ai.domain.RecapDepth
 import org.koitharu.kotatsu.core.model.LocalMangaSource
 import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.core.model.getTitle
+import org.koitharu.kotatsu.core.model.isBroken
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.parser.favicon.faviconUri
@@ -1911,10 +1912,17 @@ fun MangaDetailsScreen(
 					val hasEditionDiff = TitleSignatureParser.hasEditionDifference(incomingSig, dupSig)
 					val incomingCh = prompt.incomingChaptersCount ?: 0
 					val incomingWins = when (strategy) {
-						DuplicateWinnerStrategy.MOST_CHAPTERS -> incomingCh > dup.chaptersCount
+						DuplicateWinnerStrategy.MOST_CHAPTERS -> when {
+							prompt.incoming.source.isBroken && dup.isSourceHealthy -> false
+							!prompt.incoming.source.isBroken && !dup.isSourceHealthy -> true
+							else -> incomingCh > dup.chaptersCount
+						}
 						DuplicateWinnerStrategy.FURTHEST_READ -> dup.progress <= 0f && incomingCh >= dup.chaptersCount
-						DuplicateWinnerStrategy.HEALTHY_SOURCE -> !prompt.incoming.source.isLocal && incomingCh >= dup.chaptersCount
-						DuplicateWinnerStrategy.HIGHEST_RATING -> prompt.incoming.rating > dup.manga.rating
+						DuplicateWinnerStrategy.HEALTHY_SOURCE -> !prompt.incoming.source.isLocal &&
+							!prompt.incoming.source.isBroken &&
+							(!dup.isSourceHealthy || incomingCh >= dup.chaptersCount)
+						DuplicateWinnerStrategy.HIGHEST_RATING -> (prompt.incoming.rating.takeIf { it > 0f } ?: -1f) >
+							(dup.manga.rating.takeIf { it > 0f } ?: -1f)
 					}
 					val chDelta = incomingCh - dup.chaptersCount
 
@@ -4421,22 +4429,31 @@ internal fun resolveDetailsModeSwitchScrollTarget(
 	return DetailsScrollTarget(index = 0, scrollOffset = 0)
 }
 
+private class DetailsScrollDirectionTracker(
+	var previousIndex: Int,
+	var previousScrollOffset: Int,
+)
+
 @Composable
 private fun LazyListState.isScrollingUp(): Boolean {
-	var previousIndex by remember(this) { mutableIntStateOf(firstVisibleItemIndex) }
-	var previousScrollOffset by remember(this) { mutableIntStateOf(firstVisibleItemScrollOffset) }
+	val tracker = remember(this) {
+		DetailsScrollDirectionTracker(
+			previousIndex = firstVisibleItemIndex,
+			previousScrollOffset = firstVisibleItemScrollOffset,
+		)
+	}
 	return remember(this) {
 		derivedStateOf {
-			if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0) {
-				true
-			} else if (previousIndex != firstVisibleItemIndex) {
-				previousIndex > firstVisibleItemIndex
-			} else {
-				previousScrollOffset >= firstVisibleItemScrollOffset
-			}.also {
-				previousIndex = firstVisibleItemIndex
-				previousScrollOffset = firstVisibleItemScrollOffset
+			val curIndex = firstVisibleItemIndex
+			val curOffset = firstVisibleItemScrollOffset
+			val up = when {
+				curIndex == 0 && curOffset == 0 -> true
+				tracker.previousIndex != curIndex -> tracker.previousIndex > curIndex
+				else -> tracker.previousScrollOffset >= curOffset
 			}
+			tracker.previousIndex = curIndex
+			tracker.previousScrollOffset = curOffset
+			up
 		}
 	}.value
 }

@@ -19,6 +19,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationStrategy
 import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.decodeToSequence
 import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.serializer
@@ -243,7 +244,9 @@ class LocalBackupRepository @Inject constructor(
 						BackupSection.SOURCE_SETTINGS -> restoreSourceSettings(input)
 
 						BackupSection.SCROBBLING -> input.readJsonArray<ScrobblingBackup>(serializer()).restoreToDb {
-							getScrobblingDao().upsert(it.toEntity())
+							if (getMangaDao().contains(it.mangaId)) {
+								getScrobblingDao().upsert(it.toEntity())
+							}
 						}
 
 						BackupSection.STATS -> input.readJsonArray<StatsBackup>(serializer()).restoreToDb {
@@ -390,7 +393,7 @@ class LocalBackupRepository @Inject constructor(
 
 	private suspend fun restoreFeed(input: InputStream): CompositeResult {
 		return runCatchingCancellable {
-			val backup = json.decodeFromString<FeedBackup>(input.readBytes().decodeToString())
+			val backup = json.decodeFromStream<FeedBackup>(input)
 			val logsDao = database.getTrackLogsDao()
 			// Local log ids are per-device autoincrement, so match by the stable cross-device
 			// identity (manga id + chapters) to keep repeated restores from duplicating the feed.
@@ -458,7 +461,48 @@ class LocalBackupRepository @Inject constructor(
 
 	private suspend inline fun <T> Sequence<T>.restoreToDb(
 		crossinline block: suspend MangaDatabase.(T) -> Unit,
-	): CompositeResult = restoreEach { item -> database.withTransaction { database.block(item) } }
+	): CompositeResult {
+		var acc = CompositeResult.EMPTY
+		val buffer = ArrayList<T>(200)
+		val decoded = runCatchingCancellable {
+			for (item in this) {
+				buffer += item
+				if (buffer.size >= 200) {
+					acc += flushRestoreBatch(buffer, block)
+					buffer.clear()
+				}
+			}
+			if (buffer.isNotEmpty()) {
+				acc += flushRestoreBatch(buffer, block)
+				buffer.clear()
+			}
+		}
+		return acc + decoded
+	}
+
+	private suspend inline fun <T> flushRestoreBatch(
+		batch: List<T>,
+		crossinline block: suspend MangaDatabase.(T) -> Unit,
+	): CompositeResult {
+		var batchResult = CompositeResult.EMPTY
+		val chunkOutcome = runCatchingCancellable {
+			database.withTransaction {
+				for (item in batch) {
+					database.block(item)
+				}
+			}
+		}
+		if (chunkOutcome.isSuccess) {
+			repeat(batch.size) {
+				batchResult += Result.success(Unit)
+			}
+			return batchResult
+		}
+		for (item in batch) {
+			batchResult += runCatchingCancellable { database.withTransaction { database.block(item) } }
+		}
+		return batchResult
+	}
 
 	private suspend inline fun <T> Sequence<T>.restoreEach(
 		crossinline block: suspend (T) -> Unit,
@@ -475,7 +519,7 @@ class LocalBackupRepository @Inject constructor(
 
 	private fun restoreAppSettings(input: InputStream): CompositeResult {
 		return runCatchingCancellable {
-			val map = json.decodeFromString<Map<String, BackupPrimitive>>(input.readBytes().decodeToString())
+			val map = json.decodeFromStream<Map<String, BackupPrimitive>>(input)
 				.toMutableMap()
 			// Older backups may still carry app-lock state or per-install onboarding ids; drop them
 			// on restore so a backup never brings an app lock or the welcome screen to this device.
@@ -488,7 +532,7 @@ class LocalBackupRepository @Inject constructor(
 
 	private fun restoreReaderGridSettings(input: InputStream): CompositeResult {
 		return runCatchingCancellable {
-			val map = json.decodeFromString<Map<String, BackupPrimitive>>(input.readBytes().decodeToString())
+			val map = json.decodeFromStream<Map<String, BackupPrimitive>>(input)
 			tapGridSettings.upsertAll(map.toRawMap())
 		}.let { CompositeResult.EMPTY + it }
 	}
@@ -559,7 +603,7 @@ class LocalBackupRepository @Inject constructor(
 	}
 
 	private suspend fun restoreNemuriState(input: InputStream): CompositeResult {
-		val backup = json.decodeFromString<NemuriStateBackup>(input.readBytes().decodeToString())
+		val backup = json.decodeFromStream<NemuriStateBackup>(input)
 		if (backup.settings.isNotEmpty()) {
 			val filtered = backup.settings.filterKeys {
 				it in NEMURI_STATE_SETTING_KEYS && it !in AppSettings.SENSITIVE_BACKUP_KEYS

@@ -224,7 +224,7 @@ fun SourceBrowseScreen(
 						Box(modifier = Modifier.weight(1f)) {
 							if (queryField.fieldValue.text.isEmpty()) {
 								Text(
-									text = "Search ${uiState.sourceTitle}â€¦",
+									text = "Search ${uiState.sourceTitle}…",
 									style = MaterialTheme.typography.bodySmall,
 									color = NemuriTheme.colors.textDim,
 									maxLines = 1,
@@ -483,7 +483,7 @@ fun SourceBrowseScreen(
 
 		when {
 			uiState.isInitialLoading -> {
-				NemuriLoadingState(message = "Loading ${uiState.sourceTitle.ifBlank { "catalog" }}â€¦")
+				NemuriLoadingState(message = "Loading ${uiState.sourceTitle.ifBlank { "catalog" }}…")
 			}
 
 			uiState.items.isEmpty() && uiState.pendingCloudFlare != null -> {
@@ -634,12 +634,12 @@ fun SourceBrowseScreen(
 						val subtitle = buildString {
 							if (inLib) append("In Library")
 							if (authorsText.isNotBlank()) {
-								if (isNotEmpty()) append(" â€¢ ")
+								if (isNotEmpty()) append(" • ")
 								append(authorsText)
 							}
 							if (isEmpty()) append(uiState.sourceTitle)
 						}
-						val tagsText = manga.tags.take(4).joinToString(" â€¢ ") { it.title }.ifBlank { null }
+						val tagsText = manga.tags.take(4).joinToString(" • ") { it.title }.ifBlank { null }
 						val isSelected = selectedManga.containsKey(manga.id)
 						MangaListRow(
 							manga = manga,
@@ -716,7 +716,7 @@ fun SourceBrowseScreen(
 	if (showLanguageVariantSheet && uiState.languageVariants.size > 1) {
 		NemuriModalSheet(
 			title = "Source Language",
-			subtitle = "${uiState.sourceTitle} â€¢ ${uiState.languageVariants.size} languages available",
+			subtitle = "${uiState.sourceTitle} • ${uiState.languageVariants.size} languages available",
 			onDismiss = { showLanguageVariantSheet = false },
 		) {
 			LazyColumn(
@@ -983,7 +983,7 @@ private fun SourceFilterSheetContent(
 								value = genreQuery,
 								onValueChange = { genreQuery = it },
 								singleLine = true,
-								placeholder = { Text("Filter genresâ€¦") },
+								placeholder = { Text("Filter genres…") },
 								modifier = Modifier
 									.fillMaxWidth()
 									.padding(bottom = 6.dp),
@@ -1397,8 +1397,8 @@ private fun SortOrder.displayLabel(): String = when (this) {
 	SortOrder.NEWEST_ASC -> "Oldest Added"
 	SortOrder.RATING -> "Top Rated"
 	SortOrder.RATING_ASC -> "Lowest Rated"
-	SortOrder.ALPHABETICAL -> "Aâ€“Z"
-	SortOrder.ALPHABETICAL_DESC -> "Zâ€“A"
+	SortOrder.ALPHABETICAL -> "A–Z"
+	SortOrder.ALPHABETICAL_DESC -> "Z–A"
 	SortOrder.ADDED -> "Recently Added"
 	SortOrder.ADDED_ASC -> "Added â†‘"
 	SortOrder.RELEVANCE -> "Relevance"

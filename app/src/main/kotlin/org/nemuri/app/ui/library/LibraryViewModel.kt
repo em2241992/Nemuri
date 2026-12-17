@@ -144,6 +144,9 @@ class LibraryViewModel @Inject constructor(
 	private val selectedIdsFlow = MutableStateFlow<Set<Long>>(emptySet())
 	private val resonanceHitsFlow = MutableStateFlow<Map<Long, LibraryResonanceHit>>(emptyMap())
 
+	@Volatile
+	private var latestLibrarySnapshot: List<Manga>? = null
+
 	init {
 		viewModelScope.launch(Dispatchers.IO) {
 			appUpdateRepository.fetchUpdate(force = false)
@@ -158,12 +161,12 @@ class LibraryViewModel @Inject constructor(
 				controls.map { it.query.trim() }.distinctUntilChanged().debounce(240L),
 				resonanceEnabledFlow,
 			) { q, enabled -> q to enabled }
-				.collect { (q, enabled) ->
-					if (!enabled || q.length < 3 || (!q.contains(' ') && q.length < 6)) {
+				.collectLatest { (q, enabled) ->
+					if (!enabled || q.length < 3) {
 						resonanceHitsFlow.value = emptyMap()
 					} else {
 						val hits = runCatching {
-							storyResonanceUseCase.searchLibraryByResonance(q)
+							storyResonanceUseCase.searchLibraryByResonance(q, librarySnapshot = latestLibrarySnapshot)
 						}.getOrDefault(emptyList())
 						resonanceHitsFlow.value = hits.associateBy { it.manga.id }
 					}
@@ -254,7 +257,7 @@ class LibraryViewModel @Inject constructor(
 	}
 
 	private val mappedStateFlow = combine(
-		combine(mangaListFlow, supplementaryFlow, prefsFlow) { list, supp, prefs ->
+		combine(mangaListFlow.onEach { latestLibrarySnapshot = it }, supplementaryFlow, prefsFlow) { list, supp, prefs ->
 			Triple(list, supp, prefs)
 		},
 		controls,

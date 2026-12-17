@@ -647,6 +647,19 @@ fun AiSettingsScreen(
 															modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
 														)
 													}
+													if (item.supportsVision) {
+														Surface(
+															color = NemuriTheme.colors.tealContainer.copy(alpha = 0.7f),
+															shape = NemuriTheme.shapes.pillOrSquare,
+														) {
+															Text(
+																text = "VISION",
+																style = MaterialTheme.typography.labelSmall,
+																color = NemuriTheme.colors.cyan,
+																modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+															)
+														}
+													}
 													if (item.isRecommended) {
 														Surface(
 															color = NemuriTheme.colors.healthy.copy(alpha = 0.16f),
@@ -665,11 +678,20 @@ fun AiSettingsScreen(
 											}
 											if (item.isDownloaded) {
 												Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-													TextButton(onClick = { viewModel.selectLocalModel(item.id) }) {
+													if (item.isEmbeddingModel) {
 														Text(
-															text = if (item.isSelected) "Active" else "Use",
-															color = if (item.isSelected) NemuriTheme.colors.healthy else NemuriTheme.colors.cyan,
+															text = "Auto",
+															style = MaterialTheme.typography.labelMedium,
+															color = NemuriTheme.colors.healthy,
+															modifier = Modifier.padding(horizontal = 8.dp),
 														)
+													} else {
+														TextButton(onClick = { viewModel.selectLocalModel(item.id) }) {
+															Text(
+																text = if (item.isSelected) "Active" else "Use",
+																color = if (item.isSelected) NemuriTheme.colors.healthy else NemuriTheme.colors.cyan,
+															)
+														}
 													}
 													IconButton(onClick = { viewModel.deleteLocalModel(item.id) }, modifier = Modifier.size(32.dp)) {
 														Icon(Icons.Default.Delete, contentDescription = "Delete model", tint = NemuriTheme.colors.danger, modifier = Modifier.size(18.dp))
@@ -740,10 +762,11 @@ fun AiSettingsScreen(
 							horizontalArrangement = Arrangement.spacedBy(6.dp),
 						) {
 							listOf(
-								Triple("Ollama Local", "http://127.0.0.1:11434/v1", "llama3.2"),
+								Triple("Ollama Local", "http://127.0.0.1:11434/v1", "qwen3:4b"),
 								Triple("LM Studio", "http://192.168.1.10:1234/v1", "local-model"),
-								Triple("OpenRouter", "https://openrouter.ai/api/v1", "google/gemini-2.0-flash-001"),
-								Triple("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+								Triple("OpenRouter", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
+								Triple("OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
+								Triple("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
 							).forEach { (label, presetUrl, presetModel) ->
 								Surface(
 									color = NemuriTheme.colors.surfaceElevated,
@@ -840,6 +863,35 @@ fun AiSettingsScreen(
 						modifier = Modifier.padding(14.dp),
 						verticalArrangement = Arrangement.spacedBy(10.dp),
 					) {
+						Row(
+							modifier = Modifier
+								.fillMaxWidth()
+								.horizontalScroll(rememberScrollState()),
+							horizontalArrangement = Arrangement.spacedBy(6.dp),
+						) {
+							listOf(
+								"gemini-2.5-flash",
+								"gemini-2.5-flash-lite",
+								"gemini-2.5-pro",
+							).forEach { presetGemini ->
+								val selected = geminiModelDraft.equals(presetGemini, ignoreCase = true)
+								Surface(
+									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+									shape = NemuriTheme.shapes.pillOrSquare,
+									border = BorderStroke(1.dp, if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
+									modifier = Modifier
+										.clip(NemuriTheme.shapes.pillOrSquare)
+										.clickable { geminiModelDraft = presetGemini },
+								) {
+									Text(
+										text = presetGemini,
+										style = MaterialTheme.typography.labelSmall,
+										color = NemuriTheme.colors.cyan,
+										modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+									)
+								}
+							}
+						}
 						OutlinedTextField(
 							value = geminiModelDraft,
 							onValueChange = { geminiModelDraft = it },

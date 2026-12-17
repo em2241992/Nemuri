@@ -22,6 +22,7 @@ import org.koitharu.kotatsu.ai.data.AiSecretStore
 import org.koitharu.kotatsu.ai.data.LocalModelManager
 import org.koitharu.kotatsu.ai.domain.AiConnectionTestResult
 import org.koitharu.kotatsu.ai.domain.AiMode
+import org.koitharu.kotatsu.ai.domain.LocalEmbeddingClient
 import org.koitharu.kotatsu.ai.domain.LocalLlmAccelerator
 import org.koitharu.kotatsu.ai.domain.LocalLlmClient
 import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
@@ -85,6 +86,7 @@ data class EnhanceHubUiState(
 	val duplicatePairsCount: Int = 0,
 	val editionVariantPairsCount: Int = 0,
 	val needsReviewPairsCount: Int = 0,
+	val isScanningDuplicates: Boolean = false,
 	val totalReadingTimeMs: Long = 0L,
 	val currentStreakDays: Int = 0,
 	// Overview: Storage & Memory
@@ -127,19 +129,19 @@ data class EnhanceHubUiState(
 	val activeShaderLabel: String = "Off",
 	val isWarmBedtimePresetActive: Boolean = false,
 	val sampleCoverUrl: String? = null,
-	// NPU Upscaler Studio (inline 7-model catalog)
+	// NPU Upscaler Studio
 	val isNeuralUpscaleSupported: Boolean = false,
 	val isNeuralUpscaleEnabled: Boolean = false,
 	val activeNeuralDelegateLabel: String = "",
 	val neuralAccelerator: NeuralAccelerator = NeuralAccelerator.AUTO,
 	val hasReadyNeuralModel: Boolean = false,
 	val isNeuralPreloadEnabled: Boolean = true,
-	val npuLookaheadPages: Int = 2,
+	val npuLookaheadPages: Int = 1,
 	val npuHiResPolicy: NpuHiResPolicy = NpuHiResPolicy.SKIP_1400PX,
 	val npuRamResidency: NpuRamResidency = NpuRamResidency.READER_OPEN,
 	val selectedNeuralModelId: String = "",
-	val neuralMangaDefaultModelId: String = "span_2x_manga",
-	val neuralWebtoonDefaultModelId: String = "real_cugan_2x_conservative",
+	val neuralMangaDefaultModelId: String = "real_cugan_2x_conservative",
+	val neuralWebtoonDefaultModelId: String = "span_2x_manga",
 	val neuralCatalog: List<EnhanceNeuralModelItem> = emptyList(),
 	val neuralDownloadState: NeuralModelDownloadState = NeuralModelDownloadState(),
 	// Text & Vision AI
@@ -260,6 +262,7 @@ class EnhanceHubViewModel @Inject constructor(
 	private val aiRouterProvider: Provider<NemuriAiRouter>,
 	private val localModelManager: LocalModelManager,
 	private val localLlmClientProvider: Provider<LocalLlmClient>,
+	private val localEmbeddingClientProvider: Provider<LocalEmbeddingClient>,
 	private val secretStore: AiSecretStore,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
@@ -465,10 +468,12 @@ class EnhanceHubViewModel @Inject constructor(
 				subtitle = entry.subtitle,
 				isDownloadable = entry.downloadUrl != null,
 				isDownloaded = downloaded,
-				isSelected = selectedLocalModelId == entry.id,
+				isSelected = !entry.isEmbeddingModel && selectedLocalModelId == entry.id,
 				sizeMb = mb,
 				isRecommended = entry.isRecommended,
 				hardwareBadge = entry.hardwareBadge,
+				supportsVision = entry.supportsVision,
+				isEmbeddingModel = entry.isEmbeddingModel,
 			)
 		}
 		val currentLocalAccel = LocalLlmAccelerator.fromKey(settings.localLlmComputeDelegate)
@@ -488,6 +493,7 @@ class EnhanceHubViewModel @Inject constructor(
 			duplicatePairsCount = dupSnap.exactPairCount,
 			editionVariantPairsCount = dupSnap.editionVariantCount,
 			needsReviewPairsCount = dupSnap.needsReviewCount,
+			isScanningDuplicates = dupSnap.isScanningTier1 || dupSnap.isScanningTier2,
 			totalReadingTimeMs = stats.totalReadingTimeMs,
 			currentStreakDays = stats.currentStreakDays,
 			neuralCacheBytes = neural.cacheBytes,
@@ -869,7 +875,8 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	fun selectNeuralModel(modelId: String) {
-		settings.neuralUpscaleModelId = modelId
+		val normalized = NeuralUpscaleModelManager.normalizeModelId(modelId)
+		settings.neuralUpscaleModelId = normalized
 	}
 
 	fun setNeuralMangaDefaultModelId(modelId: String) {
@@ -960,6 +967,7 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	fun selectLocalModel(modelId: String) {
+		if (localModelManager.findEntry(modelId)?.isEmbeddingModel == true) return
 		settings.aiLocalModelId = modelId
 		localLlmClientProvider.get().refreshDelegateStatus()
 		aiTestStateFlow.value = EnhanceAiTestState()
@@ -993,7 +1001,7 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun importLocalModelUri(uri: Uri) {
 		viewModelScope.launch(Dispatchers.IO) {
-			toastManager.show("Importing local model (.litertlm / .task / .gguf)…")
+			toastManager.show("Importing local model (.litertlm / .task)…")
 			localModelManager.importModelFromUri(uri)
 				.onSuccess {
 					localLlmClientProvider.get().refreshDelegateStatus()
@@ -1008,7 +1016,11 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun deleteLocalModel(modelId: String) {
 		viewModelScope.launch(Dispatchers.IO) {
-			localLlmClientProvider.get().unloadNow()
+			if (modelId == LocalModelManager.EMBEDDING_MODEL_ID) {
+				localEmbeddingClientProvider.get().releaseNow()
+			} else {
+				localLlmClientProvider.get().unloadNow()
+			}
 			if (localModelManager.deleteModel(modelId)) {
 				localLlmClientProvider.get().refreshDelegateStatus()
 				refreshActiveAiEngineLabel()
@@ -1067,6 +1079,7 @@ class EnhanceHubViewModel @Inject constructor(
 	fun unloadLocalModelFromRam() {
 		viewModelScope.launch(Dispatchers.IO) {
 			localLlmClientProvider.get().unloadNow()
+			localEmbeddingClientProvider.get().releaseNow()
 			toastManager.show("Unloaded local LLM from RAM")
 		}
 	}
@@ -1086,6 +1099,19 @@ class EnhanceHubViewModel @Inject constructor(
 				)
 			}
 			aiTestStateFlow.value = EnhanceAiTestState(isTesting = false, result = res)
+			val latestDiag = runCatchingCancellable {
+				aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = false)
+			}.getOrNull()
+			if (latestDiag != null) {
+				nanoStateFlow.update {
+					it.copy(
+						availability = latestDiag.availability,
+						detailMessage = latestDiag.detailMessage,
+						isChecking = false,
+					)
+				}
+			}
+			refreshActiveAiEngineLabel()
 			toastManager.show(
 				if (res.ok) "AI Ready: ${res.engineName} (${res.latencyMs}ms)" else res.message,
 			)

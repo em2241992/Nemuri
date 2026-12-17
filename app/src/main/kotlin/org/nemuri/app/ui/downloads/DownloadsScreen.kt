@@ -152,7 +152,7 @@ fun DownloadsScreen(
 
 		when {
 			!uiState.isLoaded -> {
-				NemuriLoadingState(message = "Loading downloads queueâ€¦")
+				NemuriLoadingState(message = "Loading downloads queue…")
 			}
 
 			uiState.activeItems.isEmpty() && uiState.queuedItems.isEmpty() && uiState.historyItems.isEmpty() -> {

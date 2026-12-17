@@ -6,6 +6,8 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil3.ImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,7 +44,10 @@ import org.koitharu.kotatsu.core.prefs.TrackerDownloadStrategy
 import org.koitharu.kotatsu.core.prefs.TriStateOption
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.local.data.CacheDir
+import org.koitharu.kotatsu.local.data.LocalStorageCache
 import org.koitharu.kotatsu.local.data.LocalStorageManager
+import org.koitharu.kotatsu.local.data.PageCache
+import org.koitharu.kotatsu.local.ui.LocalStorageCleanupWorker
 import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
 import org.koitharu.kotatsu.reader.domain.NeuralModelDownloadState
 import org.koitharu.kotatsu.reader.domain.NeuralUpscaleModelManager
@@ -211,6 +216,8 @@ class SettingsViewModel @Inject constructor(
 	private val pageUpscaleEngine: PageUpscaleEngine,
 	private val appUpdateRepository: AppUpdateRepository,
 	private val sourcesRepository: MangaSourcesRepository,
+	@PageCache private val pageCacheProvider: Provider<LocalStorageCache>,
+	private val imageLoaderProvider: Provider<ImageLoader>,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
@@ -548,7 +555,10 @@ class SettingsViewModel @Inject constructor(
 		settings.isNeuralPreloadEnabled = enabled
 	}
 	fun selectNeuralModel(modelId: String) {
-		settings.neuralUpscaleModelId = modelId
+		val normalized = NeuralUpscaleModelManager.normalizeModelId(modelId)
+		settings.neuralUpscaleModelId = normalized
+		settings.neuralMangaDefaultModelId = normalized
+		settings.neuralWebtoonDefaultModelId = normalized
 		neuralCacheVersion.value += 1
 	}
 	fun downloadNeuralModel(modelId: String) {
@@ -620,7 +630,14 @@ class SettingsViewModel @Inject constructor(
 	fun setMeteredNetwork(option: TriStateOption) {
 		settings.allowDownloadOnMeteredNetwork = option
 	}
-	fun setAutoCleanup(enabled: Boolean) = settings.setAutoLocalChaptersCleanupEnabled(enabled)
+	fun setAutoCleanup(enabled: Boolean) {
+		settings.setAutoLocalChaptersCleanupEnabled(enabled)
+		if (enabled) {
+			viewModelScope.launch(Dispatchers.IO) {
+				runCatching { LocalStorageCleanupWorker.enqueue(appContext) }
+			}
+		}
+	}
 	fun setAutoCleanupKeep(count: Int) = settings.setLocalChaptersCleanupKeep(count)
 
 	fun refreshStorageStats() {
@@ -642,21 +659,41 @@ class SettingsViewModel @Inject constructor(
 		}
 	}
 
+	@OptIn(ExperimentalCoilApi::class)
 	fun clearCache(cacheDir: CacheDir) {
 		viewModelScope.launch(Dispatchers.IO) {
-			runCatching { storageManager.clearCache(cacheDir) }
+			clearCacheDirSafely(cacheDir)
 			toastManager.show("Cache cleared")
 			refreshStorageStats()
 		}
 	}
 
+	@OptIn(ExperimentalCoilApi::class)
 	fun clearAllCaches() {
 		viewModelScope.launch(Dispatchers.IO) {
 			CacheDir.entries.forEach { dir ->
-				runCatching { storageManager.clearCache(dir) }
+				clearCacheDirSafely(dir)
 			}
 			toastManager.show("All caches cleared")
 			refreshStorageStats()
+		}
+	}
+
+	@OptIn(ExperimentalCoilApi::class)
+	private suspend fun clearCacheDirSafely(cacheDir: CacheDir) {
+		when (cacheDir) {
+			CacheDir.PAGES -> runCatching { pageCacheProvider.get().clear() }
+			CacheDir.THUMBS -> {
+				val loader = runCatching { imageLoaderProvider.get() }.getOrNull()
+				runCatching { loader?.memoryCache?.clear() }
+				val diskCache = loader?.diskCache
+				if (diskCache != null) {
+					runCatching { diskCache.clear() }
+				} else {
+					runCatching { storageManager.clearCache(CacheDir.THUMBS) }
+				}
+			}
+			else -> runCatching { storageManager.clearCache(cacheDir) }
 		}
 	}
 

@@ -50,6 +50,9 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	@Query("UPDATE track_logs SET unread = 0 WHERE manga_id = :mangaId AND unread = 1")
 	abstract suspend fun markAsRead(mangaId: Long)
 
+	@Query("UPDATE track_logs SET manga_id = :newMangaId WHERE manga_id = :oldMangaId")
+	abstract suspend fun migrateMangaId(oldMangaId: Long, newMangaId: Long)
+
 	@Query("SELECT id FROM track_logs WHERE manga_id = :mangaId AND unread = 1")
 	abstract suspend fun findUnreadIds(mangaId: Long): LongArray
 

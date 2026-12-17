@@ -27,6 +27,8 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.nemuri.app.core.ai.AiPromptVault
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -51,6 +53,8 @@ class GeminiNanoClient @Inject constructor(
 	private val clientMutex = Mutex()
 	private var cachedProfile: NanoProfile? = null
 	private var cachedClient: GenerativeModel? = null
+	private var lastWarmedUpClient: GenerativeModel? = null
+	private var lastWarmedUpAtMs: Long = 0L
 	private var cachedBriefSummarizer: Summarizer? = null
 	private var cachedDetailedSummarizer: Summarizer? = null
 	private var cachedEdgeModel: Any? = null
@@ -129,7 +133,10 @@ class GeminiNanoClient @Inject constructor(
 			for (profile in order) {
 				val existing = if (profile == cachedProfile) cachedClient else null
 				val model = existing ?: runCatching { createPromptClient(profile) }.getOrNull() ?: continue
-				val statusRes = retryOnColdService { model.checkStatus() }
+				val statusRes = retryOnColdService {
+					withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { model.checkStatus() }
+						?: error("AICore checkStatus timed out")
+				}
 				if (statusRes.isFailure) {
 					lastGenAiError = statusRes.exceptionOrNull()
 					if (existing == null) runCatching { model.close() }
@@ -137,8 +144,11 @@ class GeminiNanoClient @Inject constructor(
 				}
 				when (statusRes.getOrThrow()) {
 					FeatureStatus.AVAILABLE -> {
-						val warmupRes = retryOnColdService { model.warmup() }
-						if (warmupRes.isFailure && isBindingOrAccessRestriction(warmupRes.exceptionOrNull())) {
+						val warmupRes = retryOnColdService {
+							withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { model.warmup() }
+								?: error("AICore warmup timed out")
+						}
+						if (warmupRes.isFailure) {
 							lastGenAiError = warmupRes.exceptionOrNull()
 							if (existing == null) runCatching { model.close() }
 							continue
@@ -148,6 +158,8 @@ class GeminiNanoClient @Inject constructor(
 							cachedClient = model
 							cachedProfile = profile
 						}
+						lastWarmedUpClient = model
+						lastWarmedUpAtMs = System.currentTimeMillis()
 						closeNonMatching(downloadableCandidate?.second, downloadingCandidate?.second, keep = model)
 						val readyDiag = NanoDiagnostics(
 							availability = NanoAvailability.AVAILABLE,
@@ -155,7 +167,7 @@ class GeminiNanoClient @Inject constructor(
 							activeProfileLabel = profile.label,
 							aiCoreVersionName = versionName,
 							supportsOpenPrompt = true,
-							supportsSummarization = true,
+							supportsSummarization = false,
 							isAiCorePackageInstalled = true,
 							deviceModelLabel = deviceLabel,
 						)
@@ -170,6 +182,7 @@ class GeminiNanoClient @Inject constructor(
 						} else if (existing == null) {
 							runCatching { model.close() }
 						}
+						if (profile.useDefaultClient) break
 					}
 
 					FeatureStatus.DOWNLOADABLE -> {
@@ -178,6 +191,7 @@ class GeminiNanoClient @Inject constructor(
 						} else if (existing == null) {
 							runCatching { model.close() }
 						}
+						if (profile.useDefaultClient) break
 					}
 
 					else -> {
@@ -210,7 +224,10 @@ class GeminiNanoClient @Inject constructor(
 			// 3. Galaxy S25 (SM8750) fallback: probe task-specific ML Kit GenAI Summarization API
 			val summarizer = getOrCreateSummarizerLocked(RecapDepth.DETAILED)
 			val sumStatusRes = if (summarizer != null) {
-				retryOnColdService { summarizer.checkFeatureStatus().await() }
+				retryOnColdService {
+					withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { summarizer.checkFeatureStatus().await() }
+						?: error("AICore summarizer check timed out")
+				}
 			} else {
 				null
 			}
@@ -219,33 +236,16 @@ class GeminiNanoClient @Inject constructor(
 				lastGenAiError = sumStatusRes.exceptionOrNull()
 			}
 
-			when (sumStatus) {
-				FeatureStatus.AVAILABLE -> {
-					val prepRes = retryOnColdService { summarizer!!.prepareInferenceEngine().await() }
-					if (prepRes.isSuccess) {
-						closeNonMatching(downloadableCandidate?.second, downloadingCandidate?.second, keep = null)
-						val readyDiag = NanoDiagnostics(
-							availability = NanoAvailability.AVAILABLE,
-							detailMessage = READY_STATUS_TEXT,
-							activeProfileLabel = "Summarizer (Brief / Detailed)",
-							aiCoreVersionName = versionName,
-							supportsOpenPrompt = false,
-							supportsSummarization = true,
-							isAiCorePackageInstalled = true,
-							deviceModelLabel = deviceLabel,
-						)
-						cachedDiagnostics = readyDiag
-						cachedDiagnosticsAtMs = System.currentTimeMillis()
-						return@withContext readyDiag
-					}
-					lastGenAiError = prepRes.exceptionOrNull()
+			if (sumStatus == FeatureStatus.AVAILABLE) {
+				val prepRes = retryOnColdService {
+					withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { summarizer!!.prepareInferenceEngine().await() }
+						?: error("AICore summarizer prepare timed out")
 				}
-
-				FeatureStatus.DOWNLOADING -> {
+				if (prepRes.isSuccess) {
 					closeNonMatching(downloadableCandidate?.second, downloadingCandidate?.second, keep = null)
-					val diag = NanoDiagnostics(
-						availability = NanoAvailability.DOWNLOADING,
-						detailMessage = DOWNLOADABLE_STATUS_TEXT,
+					val readyDiag = NanoDiagnostics(
+						availability = NanoAvailability.AVAILABLE,
+						detailMessage = READY_STATUS_TEXT,
 						activeProfileLabel = "Summarizer (Brief / Detailed)",
 						aiCoreVersionName = versionName,
 						supportsOpenPrompt = false,
@@ -253,31 +253,14 @@ class GeminiNanoClient @Inject constructor(
 						isAiCorePackageInstalled = true,
 						deviceModelLabel = deviceLabel,
 					)
-					cachedDiagnostics = diag
+					cachedDiagnostics = readyDiag
 					cachedDiagnosticsAtMs = System.currentTimeMillis()
-					return@withContext diag
+					return@withContext readyDiag
 				}
-
-				FeatureStatus.DOWNLOADABLE -> {
-					closeNonMatching(downloadableCandidate?.second, downloadingCandidate?.second, keep = null)
-					val diag = NanoDiagnostics(
-						availability = NanoAvailability.DOWNLOADABLE,
-						detailMessage = DOWNLOADABLE_STATUS_TEXT,
-						activeProfileLabel = "Summarizer (Brief / Detailed)",
-						aiCoreVersionName = versionName,
-						supportsOpenPrompt = false,
-						supportsSummarization = true,
-						isAiCorePackageInstalled = true,
-						deviceModelLabel = deviceLabel,
-					)
-					cachedDiagnostics = diag
-					cachedDiagnosticsAtMs = System.currentTimeMillis()
-					return@withContext diag
-				}
-
-				else -> Unit
+				lastGenAiError = prepRes.exceptionOrNull()
 			}
 
+			// Prioritize Open-Prompt download states ahead of Summarizer-only download states
 			downloadingCandidate?.let { (profile, model) ->
 				closeOtherPromptLocked(keep = model)
 				cachedClient = model
@@ -291,7 +274,7 @@ class GeminiNanoClient @Inject constructor(
 					activeProfileLabel = profile.label,
 					aiCoreVersionName = versionName,
 					supportsOpenPrompt = true,
-					supportsSummarization = true,
+					supportsSummarization = false,
 					isAiCorePackageInstalled = true,
 					deviceModelLabel = deviceLabel,
 				)
@@ -310,13 +293,49 @@ class GeminiNanoClient @Inject constructor(
 					activeProfileLabel = profile.label,
 					aiCoreVersionName = versionName,
 					supportsOpenPrompt = true,
-					supportsSummarization = true,
+					supportsSummarization = false,
 					isAiCorePackageInstalled = true,
 					deviceModelLabel = deviceLabel,
 				)
 				cachedDiagnostics = diag
 				cachedDiagnosticsAtMs = System.currentTimeMillis()
 				return@withContext diag
+			}
+
+			when (sumStatus) {
+				FeatureStatus.DOWNLOADING -> {
+					val diag = NanoDiagnostics(
+						availability = NanoAvailability.DOWNLOADING,
+						detailMessage = DOWNLOADABLE_STATUS_TEXT,
+						activeProfileLabel = "Summarizer (Brief / Detailed)",
+						aiCoreVersionName = versionName,
+						supportsOpenPrompt = false,
+						supportsSummarization = true,
+						isAiCorePackageInstalled = true,
+						deviceModelLabel = deviceLabel,
+					)
+					cachedDiagnostics = diag
+					cachedDiagnosticsAtMs = System.currentTimeMillis()
+					return@withContext diag
+				}
+
+				FeatureStatus.DOWNLOADABLE -> {
+					val diag = NanoDiagnostics(
+						availability = NanoAvailability.DOWNLOADABLE,
+						detailMessage = DOWNLOADABLE_STATUS_TEXT,
+						activeProfileLabel = "Summarizer (Brief / Detailed)",
+						aiCoreVersionName = versionName,
+						supportsOpenPrompt = false,
+						supportsSummarization = true,
+						isAiCorePackageInstalled = true,
+						deviceModelLabel = deviceLabel,
+					)
+					cachedDiagnostics = diag
+					cachedDiagnosticsAtMs = System.currentTimeMillis()
+					return@withContext diag
+				}
+
+				else -> Unit
 			}
 
 			// com.google.android.aicore IS installed on the device: NEVER report "Unavailable on device".
@@ -393,35 +412,44 @@ class GeminiNanoClient @Inject constructor(
 	}
 
 	suspend fun ping(): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
-		val diag = checkDiagnostics(forceRefresh = false)
+		val diag = checkDiagnostics(forceRefresh = true)
 		if (diag.availability != NanoAvailability.AVAILABLE) {
 			return@withContext Result.failure(IllegalStateException(diag.detailMessage))
 		}
 		if (diag.supportsOpenPrompt) {
-			val res = generateWithPromptLocked("Ping", maxOutputTokens = 1)
+			val res = generateWithPromptLocked(
+				prompt = AiPromptVault.HEALTH_CHECK_PING,
+				maxOutputTokens = AiPromptVault.HEALTH_CHECK_MAX_OUTPUT_TOKENS,
+			)
 			if (res.isSuccess) {
 				return@withContext Result.success(res.getOrThrow() to "Gemini Nano (On-Device AICore)")
 			}
-			// If open-prompt was blocked dynamically after warmup, invalidate cache cleanly
 			val err = res.exceptionOrNull()
 			if (isBindingOrAccessRestriction(err)) {
 				cachedDiagnostics = null
+				lastWarmedUpClient = null
 				return@withContext Result.failure(
 					IllegalStateException(buildRestrictedMessage(diag.deviceModelLabel, err)),
 				)
 			}
 			if (!diag.supportsSummarization) {
-				return@withContext Result.failure(err ?: IllegalStateException(diag.detailMessage))
+				return@withContext Result.failure(
+					IllegalStateException(describeNanoFailure(diag.deviceModelLabel, err)),
+				)
 			}
 		}
+		if (!diag.supportsSummarization) {
+			return@withContext Result.failure(IllegalStateException(diag.detailMessage))
+		}
 		summarize(
-			articleText = "Check status ping verification for Gemini Nano on-device AICore engine initialization and readiness.",
-			fallbackPrompt = "Ping",
-			recapDepth = RecapDepth.BRIEF,
+			articleText = AiPromptVault.HEALTH_CHECK_ARTICLE,
+			fallbackPrompt = AiPromptVault.HEALTH_CHECK_PING,
+			recapDepth = RecapDepth.DETAILED,
+			maxOutputTokens = AiPromptVault.HEALTH_CHECK_MAX_OUTPUT_TOKENS,
 		)
 	}
 
-	suspend fun generate(prompt: String): Result<String> = withContext(Dispatchers.IO) {
+	suspend fun generate(prompt: String, maxOutputTokens: Int? = null): Result<String> = withContext(Dispatchers.IO) {
 		val diag = checkDiagnostics(forceRefresh = false)
 		if (diag.availability != NanoAvailability.AVAILABLE) {
 			return@withContext Result.failure(IllegalStateException(diag.detailMessage))
@@ -431,7 +459,7 @@ class GeminiNanoClient @Inject constructor(
 				IllegalStateException("AICore open-ended prompt is not provisioned on this device (Summarizer-only)."),
 			)
 		}
-		generateWithPromptLocked(prompt, maxOutputTokens = null)
+		generateWithPromptLocked(prompt, maxOutputTokens = maxOutputTokens)
 	}
 
 	/**
@@ -442,15 +470,21 @@ class GeminiNanoClient @Inject constructor(
 		articleText: String,
 		fallbackPrompt: String,
 		recapDepth: RecapDepth = RecapDepth.DETAILED,
+		maxOutputTokens: Int? = null,
 	): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
 		val diag = checkDiagnostics(forceRefresh = false)
 		if (diag.availability != NanoAvailability.AVAILABLE) {
 			return@withContext Result.failure(IllegalStateException(diag.detailMessage))
 		}
 		if (diag.supportsOpenPrompt) {
-			val promptRes = generateWithPromptLocked(fallbackPrompt, maxOutputTokens = null)
+			val promptRes = generateWithPromptLocked(fallbackPrompt, maxOutputTokens = maxOutputTokens)
 			if (promptRes.isSuccess) {
 				return@withContext Result.success(promptRes.getOrThrow() to "Gemini Nano (On-Device AICore)")
+			}
+			if (!diag.supportsSummarization) {
+				return@withContext Result.failure(
+					promptRes.exceptionOrNull() ?: IllegalStateException(diag.detailMessage),
+				)
 			}
 		}
 		if (!diag.supportsSummarization) {
@@ -460,7 +494,10 @@ class GeminiNanoClient @Inject constructor(
 			val summarizer = getOrCreateSummarizerLocked(recapDepth)
 				?: return@withContext Result.failure(IllegalStateException("Unable to initialize Gemini Nano Summarizer"))
 			try {
-				val status = retryOnColdService { summarizer.checkFeatureStatus().await() }.getOrNull()
+				val status = retryOnColdService {
+					withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { summarizer.checkFeatureStatus().await() }
+						?: error("AICore summarizer status check timed out")
+				}.getOrNull()
 				if (status != FeatureStatus.AVAILABLE) {
 					cachedDiagnostics = null
 					return@withContext Result.failure(
@@ -473,10 +510,20 @@ class GeminiNanoClient @Inject constructor(
 						),
 					)
 				}
-				retryOnColdService { summarizer.prepareInferenceEngine().await() }
-				val safeArticle = ensureMinSummarizerArticle(articleText)
+				retryOnColdService {
+					withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { summarizer.prepareInferenceEngine().await() }
+						?: error("AICore summarizer prepare timed out")
+				}
+				val safeArticle = prepareSummarizerArticleOrNull(articleText)
+					?: return@withContext Result.failure(
+						IllegalStateException("Insufficient factual narrative text for Nano summarizer"),
+					)
 				val request = SummarizationRequest.builder(safeArticle).build()
-				val summary = summarizer.runInference(request).await().summary.trim()
+				val summary = retryOnBusy {
+					withTimeoutOrNull(AICORE_INFERENCE_TIMEOUT_MS) {
+						summarizer.runInference(request).await().summary.trim()
+					} ?: error("Gemini Nano Summarizer timed out")
+				}
 				if (summary.isEmpty()) {
 					Result.failure(IllegalStateException("Gemini Nano Summarizer returned an empty summary"))
 				} else {
@@ -484,7 +531,7 @@ class GeminiNanoClient @Inject constructor(
 				}
 			} catch (t: Throwable) {
 				if (t is CancellationException) throw t
-				Result.failure(t)
+				Result.failure(IllegalStateException(describeNanoFailure(diag.deviceModelLabel, t), t))
 			}
 		}
 	}
@@ -506,6 +553,24 @@ class GeminiNanoClient @Inject constructor(
 		return Result.failure(lastErr ?: IllegalStateException("AICore probe failed"))
 	}
 
+	private suspend fun <T> retryOnBusy(block: suspend () -> T): T {
+		val backoffsMs = longArrayOf(BUSY_RETRY_1_MS, BUSY_RETRY_2_MS)
+		var attempt = 0
+		while (true) {
+			try {
+				return block()
+			} catch (ce: CancellationException) {
+				throw ce
+			} catch (t: Throwable) {
+				val isBusy = (t as? GenAiException)?.errorCode == GENAI_ERR_BUSY ||
+					t.message?.contains("BUSY", ignoreCase = true) == true
+				if (!isBusy || attempt >= backoffsMs.size) throw t
+				delay(backoffsMs[attempt])
+				attempt++
+			}
+		}
+	}
+
 	private suspend fun tryPrepareEdgeAiCoreLocked(): Result<Boolean> {
 		val existing = cachedEdgeModel
 		if (existing != null) {
@@ -515,12 +580,19 @@ class GeminiNanoClient @Inject constructor(
 			}
 			return prep.map { true }
 		}
+		val classes = runCatching {
+			Triple(
+				Class.forName("com.google.ai.edge.aicore.GenerationConfig\$Builder"),
+				Class.forName("com.google.ai.edge.aicore.GenerativeModel"),
+				Class.forName("com.google.ai.edge.aicore.GenerationConfig"),
+			)
+		}.getOrElse { err ->
+			return if (err is ClassNotFoundException) Result.success(false) else Result.failure(err)
+		}
 		return retryOnColdService {
-			val cfgBuilderCls = Class.forName("com.google.ai.edge.aicore.GenerationConfig\$Builder")
+			val (cfgBuilderCls, edgeModelCls, cfgCls) = classes
 			val cfgBuilder = cfgBuilderCls.getConstructor(Context::class.java).newInstance(context)
 			val cfg = cfgBuilderCls.getMethod("build").invoke(cfgBuilder)
-			val edgeModelCls = Class.forName("com.google.ai.edge.aicore.GenerativeModel")
-			val cfgCls = Class.forName("com.google.ai.edge.aicore.GenerationConfig")
 			val edgeModel = edgeModelCls.getConstructor(cfgCls).newInstance(cfg)
 			val prepMethod = edgeModelCls.methods.firstOrNull { it.name == "prepareInferenceEngine" }
 			if (prepMethod != null) {
@@ -563,30 +635,54 @@ class GeminiNanoClient @Inject constructor(
 			}
 		}
 
-		val model = cachedClient ?: runCatching { createPromptClient(cachedProfile ?: PROFILES.first()) }.getOrElse {
+		val profile = cachedProfile ?: PROFILES.first()
+		val model = cachedClient ?: runCatching { createPromptClient(profile) }.getOrElse {
 			return Result.failure(it)
+		}.also { created ->
+			cachedClient = created
+			cachedProfile = profile
 		}
 		try {
-			val status = retryOnColdService { model.checkStatus() }.getOrElse { return Result.failure(it) }
-			if (status != FeatureStatus.AVAILABLE) {
-				cachedDiagnostics = null
-				return Result.failure(
-					IllegalStateException(
-						if (status == FeatureStatus.DOWNLOADABLE || status == FeatureStatus.DOWNLOADING) {
-							DOWNLOADABLE_STATUS_TEXT
-						} else {
-							buildRestrictedMessage(resolveFriendlyDeviceLabel(), null)
-						},
-					),
-				)
+			val nowMs = System.currentTimeMillis()
+			val recentlyWarmed = model === lastWarmedUpClient && (nowMs - lastWarmedUpAtMs) < WARMUP_TTL_MS
+			if (!recentlyWarmed) {
+				val status = retryOnColdService {
+					withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { model.checkStatus() }
+						?: error("AICore checkStatus timed out")
+				}.getOrElse { return Result.failure(it) }
+				if (status != FeatureStatus.AVAILABLE) {
+					cachedDiagnostics = null
+					lastWarmedUpClient = null
+					return Result.failure(
+						IllegalStateException(
+							if (status == FeatureStatus.DOWNLOADABLE || status == FeatureStatus.DOWNLOADING) {
+								DOWNLOADABLE_STATUS_TEXT
+							} else {
+								buildRestrictedMessage(resolveFriendlyDeviceLabel(), null)
+							},
+						),
+					)
+				}
+				val warmupRes = retryOnColdService {
+					withTimeoutOrNull(AICORE_IPC_TIMEOUT_MS) { model.warmup() }
+						?: error("AICore warmup timed out")
+				}
+				if (warmupRes.isFailure) {
+					lastWarmedUpClient = null
+					return Result.failure(warmupRes.exceptionOrNull() ?: IllegalStateException("AICore warmup failed"))
+				}
+				lastWarmedUpClient = model
+				lastWarmedUpAtMs = System.currentTimeMillis()
 			}
-			retryOnColdService { model.warmup() }
 			val req = GenerateContentRequest.Builder(TextPart(prompt)).apply {
 				if (maxOutputTokens != null) {
 					this.maxOutputTokens = maxOutputTokens
 				}
 			}.build()
-			val response = model.generateContent(req)
+			val response = retryOnBusy {
+				withTimeoutOrNull(AICORE_INFERENCE_TIMEOUT_MS) { model.generateContent(req) }
+					?: error("Gemini Nano generation timed out")
+			}
 			val text = response.candidates.firstOrNull()?.text?.trim().orEmpty()
 			if (text.isEmpty()) {
 				Result.failure(IllegalStateException("Gemini Nano returned an empty response"))
@@ -627,23 +723,49 @@ class GeminiNanoClient @Inject constructor(
 	}
 
 	private fun isBindingOrAccessRestriction(err: Throwable?): Boolean {
-		if (err is GenAiException) return true
+		if (err is GenAiException) {
+			return when (err.errorCode) {
+				GENAI_ERR_BUSY,
+				GENAI_ERR_REQUEST_TOO_LARGE,
+				GENAI_ERR_RESPONSE_GENERATION_ERROR,
+				GENAI_ERR_PER_APP_BATTERY_QUOTA,
+				GENAI_ERR_BACKGROUND_USE_BLOCKED,
+				GENAI_ERR_REQUEST_TOO_SMALL,
+				-> false
+				else -> true
+			}
+		}
 		val msg = err?.message?.lowercase(Locale.ROOT).orEmpty()
 		return msg.contains("bind") ||
 			msg.contains("permission") ||
 			msg.contains("security") ||
 			msg.contains("denied") ||
 			msg.contains("persistent") ||
-			msg.contains("aicore") ||
-			msg.contains("busy")
+			msg.contains("aicore")
+	}
+
+	private fun describeNanoFailure(deviceLabel: String, err: Throwable?): String {
+		if (err is GenAiException) {
+			val codeSuffix = formatGenAiError(err)?.let { " [$it]" }.orEmpty()
+			return when (err.errorCode) {
+				GENAI_ERR_BUSY -> "AICore is busy initializing or serving another request; retry in a moment.$codeSuffix"
+				GENAI_ERR_REQUEST_TOO_LARGE -> "Prompt exceeded Gemini Nano's on-device input limit.$codeSuffix"
+				GENAI_ERR_REQUEST_TOO_SMALL -> "Input text was shorter than Gemini Nano Summarizer's minimum length.$codeSuffix"
+				GENAI_ERR_RESPONSE_GENERATION_ERROR -> "Gemini Nano failed to generate tokens for this prompt.$codeSuffix"
+				GENAI_ERR_PER_APP_BATTERY_QUOTA -> "AICore battery quota for this app was temporarily exceeded.$codeSuffix"
+				GENAI_ERR_BACKGROUND_USE_BLOCKED -> "AICore denied inference while app is not in foreground.$codeSuffix"
+				else -> buildRestrictedMessage(deviceLabel, err)
+			}
+		}
+		if (isBindingOrAccessRestriction(err)) {
+			return buildRestrictedMessage(deviceLabel, err)
+		}
+		return err?.localizedMessage?.trim()?.takeIf { it.isNotEmpty() }
+			?: "Gemini Nano inference failed on $deviceLabel"
 	}
 
 	private fun buildRestrictedMessage(deviceLabel: String, err: Throwable?): String {
-		val suffix = if (isKnownFlagshipAiCoreHardware() || deviceLabel.contains("S25", ignoreCase = true) || deviceLabel.contains("S24", ignoreCase = true)) {
-			""
-		} else {
-			formatGenAiError(err)?.let { " [$it]" }.orEmpty()
-		}
+		val suffix = formatGenAiError(err)?.let { " [$it]" }.orEmpty()
 		return "🟠 AICore Installed on $deviceLabel — Enable \"AICore Persistent\" in Android Developer Options (Auto-routing via Local LiteRT/GGUF when locked)$suffix"
 	}
 
@@ -665,11 +787,10 @@ class GeminiNanoClient @Inject constructor(
 	}
 
 	/**
-	 * Guarantees `>= 500` characters of clean third-person narrative prose with prompt/bullet noise
-	 * stripped so ML Kit's `genai-summarization` API on Galaxy S25 (`SM8750`) never throws on `< 400` chars,
-	 * including when open-prompt generation fails over to Summarizer.
+	 * Strips prompt/bullet scaffolding and returns cleaned narrative text, or `null` when there is
+	 * too little factual text (< 120 chars) so callers fall back cleanly instead of injecting filler.
 	 */
-	private fun ensureMinSummarizerArticle(rawArticle: String): String {
+	private fun prepareSummarizerArticleOrNull(rawArticle: String): String? {
 		val cleanedLines = rawArticle
 			.lineSequence()
 			.map { line ->
@@ -689,22 +810,7 @@ class GeminiNanoClient @Inject constructor(
 			.replace(MULTI_SPACE_REGEX, " ")
 			.trim()
 
-		if (baseProse.length >= MIN_SUMMARIZER_ARTICLE_CHARS) {
-			return baseProse
-		}
-
-		return buildString(MIN_SUMMARIZER_ARTICLE_CHARS + 160) {
-			if (baseProse.isNotEmpty()) {
-				append(baseProse)
-				if (baseProse.last() !in ".!?") append('.')
-				append(' ')
-			}
-			for (segment in NARRATIVE_PAD_SEGMENTS) {
-				if (length >= MIN_SUMMARIZER_ARTICLE_CHARS) break
-				append(segment)
-				append(' ')
-			}
-		}.trim()
+		return baseProse.takeIf { it.length >= MIN_SUMMARIZER_ARTICLE_CHARS }
 	}
 
 	private fun getOrCreateSummarizerLocked(depth: RecapDepth): Summarizer? = when (depth) {
@@ -748,20 +854,26 @@ class GeminiNanoClient @Inject constructor(
 	private companion object {
 		const val AICORE_PACKAGE = "com.google.android.aicore"
 		const val MIN_AICORE_VERSION_CODE = 193_575L
-		const val MIN_SUMMARIZER_ARTICLE_CHARS = 540
+		const val MIN_SUMMARIZER_ARTICLE_CHARS = 120
 		const val COLD_WARMUP_RETRY_DELAY_MS = 400L
+		const val BUSY_RETRY_1_MS = 600L
+		const val BUSY_RETRY_2_MS = 1_500L
+		const val AICORE_IPC_TIMEOUT_MS = 15_000L
+		const val AICORE_INFERENCE_TIMEOUT_MS = 20_000L
+		const val WARMUP_TTL_MS = 60_000L
 		const val SESSION_CACHE_TTL_MS = 300_000L
+		const val GENAI_ERR_BUSY = 9
+		const val GENAI_ERR_REQUEST_TOO_LARGE = 12
+		const val GENAI_ERR_RESPONSE_GENERATION_ERROR = 15
+		const val GENAI_ERR_PER_APP_BATTERY_QUOTA = 27
+		const val GENAI_ERR_BACKGROUND_USE_BLOCKED = 30
+		const val GENAI_ERR_REQUEST_TOO_SMALL = -100
 		const val READY_STATUS_TEXT = "🟢 Connected & Ready • Gemini Nano (On-Device AICore)"
 		const val DOWNLOADABLE_STATUS_TEXT = "🟡 AICore Detected — Tap to Initialize & Download Nano Weights"
 		val MULTI_SPACE_REGEX = Regex("\\s+")
 		val META_NOISE_PREFIX_REGEX = Regex(
 			"""^(task|system|instruction|respond strictly|you are\b|critical anti-spoiler|never mention|avoid spoilers)\b""",
 			RegexOption.IGNORE_CASE,
-		)
-		val NARRATIVE_PAD_SEGMENTS = listOf(
-			"Throughout the opening chapters of this serialized chronicle, the central cast confronts escalating trials across a shifting world while forging uneasy alliances and uncovering the deeper history behind their journey.",
-			"Each chapter builds upon earlier turning points as rivals, companions, and competing factions test the protagonist's resolve, leading directly to the present checkpoint where the current story arc pauses.",
-			"With the early conflicts established and the stakes of the expedition clear, the companions gather their strength at this milestone before the next stage of the narrative unfolds.",
 		)
 
 		val PROFILES = listOf(

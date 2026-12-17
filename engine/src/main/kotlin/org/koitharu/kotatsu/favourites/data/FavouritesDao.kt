@@ -48,6 +48,13 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	)
 	abstract fun observeFavouriteIdUrls(): Flow<List<MangaIdUrlTuple>>
 
+	@Query(
+		"SELECT DISTINCT manga.cover_url FROM manga " +
+			"INNER JOIN favourites ON favourites.manga_id = manga.manga_id " +
+			"WHERE favourites.deleted_at = 0 AND manga.cover_url IS NOT NULL AND manga.cover_url != ''",
+	)
+	abstract suspend fun findFavouriteCoverUrls(): List<String>
+
 	data class MangaIdUrlTuple(
 		@ColumnInfo(name = "manga_id") val mangaId: Long,
 		@ColumnInfo(name = "url") val url: String,
@@ -87,7 +94,9 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun findByIds(ids: Collection<Long>): List<FavouriteManga>
 
 	@Query(
-		"SELECT COUNT(DISTINCT manga_id) AS cnt, COALESCE(MAX(created_at), 0) AS max_ts " +
+		"SELECT COUNT(DISTINCT manga_id) AS cnt, COALESCE(MAX(created_at), 0) AS max_ts, " +
+			"COALESCE((SELECT COUNT(*) FROM scrobblings), 0) AS scrobble_cnt, " +
+			"COALESCE((SELECT COUNT(*) FROM bridge_source_manga), 0) AS bridge_cnt " +
 			"FROM favourites WHERE deleted_at = 0",
 	)
 	abstract suspend fun findLibraryFingerprint(): LibraryFingerprint
@@ -95,6 +104,8 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	data class LibraryFingerprint(
 		@ColumnInfo(name = "cnt") val count: Int,
 		@ColumnInfo(name = "max_ts") val latestCreatedAt: Long,
+		@ColumnInfo(name = "scrobble_cnt") val scrobbleCount: Int = 0,
+		@ColumnInfo(name = "bridge_cnt") val bridgeCount: Int = 0,
 	)
 
 	@Query(
@@ -153,6 +164,14 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	): Flow<List<FavouriteManga>> = observeAll(0L, order, filterOptions, limit, pinned)
 
 	@Transaction
+	@Query(
+		"SELECT * FROM favourites WHERE deleted_at = 0 " +
+			"AND (manga_id > :lastMangaId OR (manga_id = :lastMangaId AND category_id > :lastCatId)) " +
+			"ORDER BY manga_id ASC, category_id ASC LIMIT :limit",
+	)
+	abstract suspend fun findRawKeyset(lastMangaId: Long, lastCatId: Long, limit: Int): List<FavouriteManga>
+
+	@Transaction
 	@Query("SELECT * FROM favourites WHERE deleted_at = 0 ORDER BY created_at DESC LIMIT :limit OFFSET :offset")
 	abstract suspend fun findAllRaw(offset: Int, limit: Int): List<FavouriteManga>
 
@@ -177,11 +196,11 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 		pinned: List<Long> = emptyList(),
 	): Flow<List<FavouriteManga>> = observeAllImpl(
 		MangaQueryBuilder(TABLE_FAVOURITES, this)
-			.join("LEFT JOIN manga ON favourites.manga_id = manga.manga_id")
-			.where("deleted_at = 0")
+			.join(buildSortJoins(order))
+			.where("favourites.deleted_at = 0")
 			.where(
 				if (categoryId != 0L) {
-					"category_id = $categoryId"
+					"favourites.category_id = $categoryId"
 				} else {
 					"(SELECT show_in_lib FROM favourite_categories WHERE favourite_categories.category_id = favourites.category_id) = 1"
 				},
@@ -195,12 +214,13 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	suspend fun findCovers(categoryId: Long, order: ListSortOrder): List<Cover> {
 		val orderBy = getOrderBy(order)
+		val joins = buildSortJoins(order)
 
 		@Language("RoomSql")
 		val query = SimpleSQLiteQuery(
 			"SELECT manga.cover_url AS url, manga.source AS source FROM favourites " +
-				"LEFT JOIN manga ON favourites.manga_id = manga.manga_id " +
-				"WHERE favourites.category_id = ? AND deleted_at = 0 ORDER BY $orderBy",
+				"$joins " +
+				"WHERE favourites.category_id = ? AND favourites.deleted_at = 0 ORDER BY $orderBy",
 			arrayOf<Any>(categoryId),
 		)
 		return findCoversImpl(query)
@@ -208,12 +228,13 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 
 	suspend fun findCovers(order: ListSortOrder, limit: Int): List<Cover> {
 		val orderBy = getOrderBy(order)
+		val joins = buildSortJoins(order)
 
 		@Language("RoomSql")
 		val query = SimpleSQLiteQuery(
 			"SELECT manga.cover_url AS url, manga.source AS source FROM favourites " +
-				"LEFT JOIN manga ON favourites.manga_id = manga.manga_id " +
-				"WHERE deleted_at = 0 AND " +
+				"$joins " +
+				"WHERE favourites.deleted_at = 0 AND " +
 				"(SELECT show_in_lib FROM favourite_categories WHERE favourite_categories.category_id = favourites.category_id) = 1 " +
 				"GROUP BY manga.manga_id ORDER BY $orderBy LIMIT ?",
 			arrayOf<Any>(limit),
@@ -256,15 +277,21 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun findPopularSources(categoryId: Long, limit: Int): List<String>
 
 	fun dump(): Flow<FavouriteManga> = flow {
-		val window = 10
-		var offset = 0
+		val window = 200
+		var lastMangaId = Long.MIN_VALUE
+		var lastCatId = Long.MIN_VALUE
 		while (currentCoroutineContext().isActive) {
-			val list = findAllRaw(offset, window)
+			val list = findRawKeyset(lastMangaId, lastCatId, window)
 			if (list.isEmpty()) {
 				break
 			}
-			offset += window
+			val tail = list.last().favourite
+			lastMangaId = tail.mangaId
+			lastCatId = tail.categoryId
 			list.forEach { emit(it) }
+			if (list.size < window) {
+				break
+			}
 		}
 	}
 
@@ -340,10 +367,48 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 		return "$case, $orderBy"
 	}
 
+	private fun buildSortJoins(sortOrder: ListSortOrder): String = buildString {
+		append("LEFT JOIN manga ON favourites.manga_id = manga.manga_id")
+		when (sortOrder.type) {
+			ListSortOrder.Type.UNREAD_COUNT -> {
+				append(" LEFT JOIN (SELECT manga_id, COUNT(*) AS ch_count FROM chapters GROUP BY manga_id) ch_stats ON ch_stats.manga_id = favourites.manga_id")
+				append(" LEFT JOIN history h_prog ON h_prog.manga_id = favourites.manga_id AND h_prog.deleted_at = 0")
+			}
+			ListSortOrder.Type.TOTAL_CHAPTERS -> {
+				append(" LEFT JOIN (SELECT manga_id, COUNT(*) AS ch_count FROM chapters GROUP BY manga_id) ch_stats ON ch_stats.manga_id = favourites.manga_id")
+			}
+			ListSortOrder.Type.LAST_READ,
+			ListSortOrder.Type.PROGRESS, -> {
+				append(" LEFT JOIN history h_prog ON h_prog.manga_id = favourites.manga_id AND h_prog.deleted_at = 0")
+			}
+			ListSortOrder.Type.LATEST_CHAPTER -> {
+				append(" LEFT JOIN (SELECT manga_id, MAX(upload_date) AS max_upload_date FROM chapters GROUP BY manga_id) ch_latest ON ch_latest.manga_id = favourites.manga_id")
+				append(" LEFT JOIN tracks tr_latest ON tr_latest.manga_id = favourites.manga_id")
+			}
+			else -> Unit
+		}
+	}
+
 	private fun getOrderBy(sortOrder: ListSortOrder) = sortOrder.toOrderBy(
 		dateAdded = "favourites.created_at",
-		lastRead = "IFNULL((SELECT updated_at FROM history WHERE history.manga_id = manga.manga_id AND history.deleted_at = 0), 0)",
-		progress = "IFNULL((SELECT percent FROM history WHERE history.manga_id = manga.manga_id AND history.deleted_at = 0), 0)",
+		lastRead = when (sortOrder.type) {
+			ListSortOrder.Type.LAST_READ -> "IFNULL(h_prog.updated_at, 0)"
+			else -> "IFNULL((SELECT updated_at FROM history WHERE history.manga_id = manga.manga_id AND history.deleted_at = 0), 0)"
+		},
+		progress = when (sortOrder.type) {
+			ListSortOrder.Type.UNREAD_COUNT,
+			ListSortOrder.Type.PROGRESS, -> "IFNULL(h_prog.percent, 0)"
+			else -> "IFNULL((SELECT percent FROM history WHERE history.manga_id = manga.manga_id AND history.deleted_at = 0), 0)"
+		},
+		totalChapters = when (sortOrder.type) {
+			ListSortOrder.Type.UNREAD_COUNT,
+			ListSortOrder.Type.TOTAL_CHAPTERS, -> "IFNULL(ch_stats.ch_count, 0)"
+			else -> "(SELECT COUNT(*) FROM chapters WHERE chapters.manga_id = manga.manga_id)"
+		},
+		latestChapterDate = when (sortOrder.type) {
+			ListSortOrder.Type.LATEST_CHAPTER -> "IFNULL(ch_latest.max_upload_date, IFNULL(tr_latest.last_chapter_date, 0))"
+			else -> "IFNULL((SELECT MAX(upload_date) FROM chapters WHERE chapters.manga_id = manga.manga_id), IFNULL((SELECT last_chapter_date FROM tracks WHERE tracks.manga_id = manga.manga_id), 0))"
+		},
 	)
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {

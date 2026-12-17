@@ -68,9 +68,10 @@ object EpubParser {
 		val spine = ArrayList<EpubBook.SpineItem>(opf.spine.size)
 		var untitledCount = 0
 		var lastTitle: String? = null
+		val resolvedNavHref = navHref?.let(resolve)
 		for (idref in opf.spine) {
 			val href = opf.manifest[idref]?.href?.let(resolve) ?: continue
-			if (href == navHref?.let(resolve)) {
+			if (href == resolvedNavHref) {
 				continue // don't show the nav document as a reading chapter
 			}
 			val label = labels[href]
@@ -106,16 +107,23 @@ object EpubParser {
 		)
 	}
 
-	private fun openEpubZip(file: File): ZipFile = try {
-		val zip = ZipFile(file)
-		// Force entry enumeration once to catch non-UTF-8 ZIP header MALFORMED errors up front
-		val entries = zip.entries()
-		while (entries.hasMoreElements()) {
-			entries.nextElement()
+	private fun openEpubZip(file: File): ZipFile {
+		val utf8Zip = try {
+			ZipFile(file)
+		} catch (_: IllegalArgumentException) {
+			return ZipFile(file, Charset.forName("ISO-8859-1"))
 		}
-		zip
-	} catch (_: IllegalArgumentException) {
-		ZipFile(file, Charset.forName("ISO-8859-1"))
+		return try {
+			// Force entry enumeration once to catch non-UTF-8 ZIP header MALFORMED errors up front
+			val entries = utf8Zip.entries()
+			while (entries.hasMoreElements()) {
+				entries.nextElement()
+			}
+			utf8Zip
+		} catch (_: IllegalArgumentException) {
+			runCatching { utf8Zip.close() }
+			ZipFile(file, Charset.forName("ISO-8859-1"))
+		}
 	}
 
 	private fun ZipFile.readEntry(name: String): String? {

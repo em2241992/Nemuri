@@ -8,11 +8,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
@@ -20,27 +18,28 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.ui.theme.NemuriTheme
 import org.nemuri.app.ui.theme.nemuriSpatialSpring
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * Horizontal swipe wrapper with snapping spring-back and threshold haptics.
@@ -78,6 +77,8 @@ fun SnappingSwipeRow(
 	val offsetX = remember { Animatable(0f) }
 	var armedDirection by remember { mutableStateOf(0) }
 
+	val latestOnSwipeRight by rememberUpdatedState(onSwipeRight)
+	val latestOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
 	val dragModifier = Modifier.pointerInput(onSwipeRight != null, onSwipeLeft != null) {
 		detectHorizontalDragGestures(
 			onDragStart = {
@@ -92,8 +93,8 @@ fun SnappingSwipeRow(
 			onDragEnd = {
 				val current = offsetX.value
 				when {
-					current >= thresholdPx && onSwipeRight != null -> onSwipeRight.invoke()
-					current <= -thresholdPx && onSwipeLeft != null -> onSwipeLeft.invoke()
+					current >= thresholdPx -> latestOnSwipeRight?.invoke()
+					current <= -thresholdPx -> latestOnSwipeLeft?.invoke()
 				}
 				armedDirection = 0
 				scope.launch {
@@ -102,12 +103,14 @@ fun SnappingSwipeRow(
 			},
 			onHorizontalDrag = { change, dragAmount ->
 				change.consume()
-				val minTarget = if (onSwipeLeft != null) -maxOffsetPx else 0f
-				val maxTarget = if (onSwipeRight != null) maxOffsetPx else 0f
+				val hasRight = latestOnSwipeRight != null
+				val hasLeft = latestOnSwipeLeft != null
+				val minTarget = if (hasLeft) -maxOffsetPx else 0f
+				val maxTarget = if (hasRight) maxOffsetPx else 0f
 				val target = (offsetX.value + dragAmount).coerceIn(minTarget, maxTarget)
 				val nextDir = when {
-					target >= thresholdPx && onSwipeRight != null -> 1
-					target <= -thresholdPx && onSwipeLeft != null -> -1
+					target >= thresholdPx && hasRight -> 1
+					target <= -thresholdPx && hasLeft -> -1
 					else -> 0
 				}
 				if (nextDir != 0 && nextDir != armedDirection) {
@@ -121,20 +124,30 @@ fun SnappingSwipeRow(
 		)
 	}
 
+	val swipeVisualState by remember(thresholdPx) {
+		derivedStateOf {
+			val px = offsetX.value
+			when {
+				px > 2f -> (if (px >= thresholdPx) 2 else 1)
+				px < -2f -> (if (-px >= thresholdPx) -2 else -1)
+				else -> 0
+			}
+		}
+	}
+
 	Box(
 		modifier = modifier.fillMaxWidth(),
 		contentAlignment = Alignment.Center,
 	) {
-		val currentPx = offsetX.value
-		if (abs(currentPx) > 2f) {
-			val isRight = currentPx > 0f
+		if (swipeVisualState != 0) {
+			val isRight = swipeVisualState > 0
 			val accent = if (isRight) rightTint else leftTint
-			val armed = abs(currentPx) >= thresholdPx
+			val armed = abs(swipeVisualState) == 2
 			Box(
 				modifier = Modifier
 					.matchParentSize()
 					.padding(horizontal = 4.dp, vertical = 3.dp)
-					.clip(RoundedCornerShape(14.dp))
+					.clip(NemuriTheme.shape(14.dp))
 					.background(accent.copy(alpha = if (armed) 0.24f else 0.11f))
 					.padding(horizontal = 18.dp),
 				contentAlignment = if (isRight) Alignment.CenterStart else Alignment.CenterEnd,
@@ -170,7 +183,7 @@ fun SnappingSwipeRow(
 
 		Box(
 			modifier = Modifier
-				.offset { IntOffset(offsetX.value.roundToInt(), 0) }
+				.graphicsLayer { translationX = offsetX.value }
 				.then(dragModifier),
 		) {
 			content()

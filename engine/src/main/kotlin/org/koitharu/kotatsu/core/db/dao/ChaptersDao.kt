@@ -24,6 +24,14 @@ abstract class ChaptersDao {
 	@Query("SELECT manga_id, COUNT(*) AS chapters_count FROM chapters WHERE manga_id IN (:mangaIds) GROUP BY manga_id")
 	abstract suspend fun countByMangaIds(mangaIds: Collection<Long>): List<MangaChapterCountTuple>
 
+	@Query(
+		"SELECT manga_id, MAX(branch_count) AS chapters_count FROM (" +
+			"SELECT manga_id, COALESCE(branch, '') AS b, COUNT(*) AS branch_count " +
+			"FROM chapters WHERE manga_id IN (:mangaIds) GROUP BY manga_id, b" +
+			") GROUP BY manga_id",
+	)
+	abstract suspend fun countMaxBranchByMangaIds(mangaIds: Collection<Long>): List<MangaChapterCountTuple>
+
 	data class MangaChapterCountTuple(
 		@ColumnInfo(name = "manga_id") val mangaId: Long,
 		@ColumnInfo(name = "chapters_count") val chaptersCount: Int,

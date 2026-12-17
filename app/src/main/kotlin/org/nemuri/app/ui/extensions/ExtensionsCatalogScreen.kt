@@ -293,7 +293,7 @@ fun ExtensionsCatalogScreen(
 					color = NemuriTheme.colors.textPrimary,
 				)
 				Text(
-					text = "${uiState.installedItems.size} installed â€¢ ${uiState.stores.size} stores",
+					text = "${uiState.installedItems.size} installed • ${uiState.stores.size} stores",
 					style = MaterialTheme.typography.labelSmall,
 					color = NemuriTheme.colors.textMuted,
 				)
@@ -452,7 +452,7 @@ fun ExtensionsCatalogScreen(
 						Box(modifier = Modifier.weight(1f)) {
 							if (queryField.fieldValue.text.isEmpty()) {
 								Text(
-									text = "Filter extensions or sourcesâ€¦",
+									text = "Filter extensions or sources…",
 									style = MaterialTheme.typography.bodySmall,
 									color = NemuriTheme.colors.textDim,
 								)
@@ -895,14 +895,14 @@ private fun InstalledExtensionsList(
 							Text(
 								text = buildString {
 									append(item.langLabel)
-									append(" â€¢ v")
+									append(" • v")
 									append(item.versionName)
 									if (!item.storeLabel.isNullOrBlank()) {
-										append(" â€¢ ")
+										append(" • ")
 										append(item.storeLabel)
 									}
 									if (!item.isShared && !item.isLnPlugin) {
-										append(" â€¢ Sandbox")
+										append(" • Sandbox")
 									}
 								},
 								style = MaterialTheme.typography.labelSmall,
@@ -1020,7 +1020,7 @@ private fun UpdatesExtensionsList(
 						Column(modifier = Modifier.weight(1f)) {
 							Text(
 								text = if (updateQueue.isActive) {
-									"Updating (${updateQueue.completedCount}/${updateQueue.totalCount})â€¦"
+									"Updating (${updateQueue.completedCount}/${updateQueue.totalCount})…"
 								} else {
 									"${items.size} update(s) ready"
 								},
@@ -1029,7 +1029,7 @@ private fun UpdatesExtensionsList(
 							)
 							Text(
 								text = if (updateQueue.isActive) {
-									updateQueue.statusMessage.ifBlank { "Installing queued extensionsâ€¦" }
+									updateQueue.statusMessage.ifBlank { "Installing queued extensions…" }
 								} else {
 									"Tap Update All to pre-download and install extension builds."
 								},
@@ -1170,14 +1170,14 @@ private fun CatalogExtensionRow(
 					Text(
 						text = buildString {
 							append(item.langLabel)
-							append(" â€¢ v")
+							append(" • v")
 							append(item.versionName)
 							if (item.hasUpdate && !item.installedVersionName.isNullOrBlank()) {
 								append(" (from ")
 								append(item.installedVersionName)
 								append(")")
 							}
-							append(" â€¢ ")
+							append(" • ")
 							append(item.storeLabel)
 						},
 						style = MaterialTheme.typography.labelSmall,
@@ -1311,8 +1311,8 @@ private fun ExtensionInstallerSettingsCard(
 						text = when {
 							!isShizukuInstalled -> "Shizuku app is not installed."
 							isShizukuReady -> "Shizuku binder connected and authorized."
-							isShizukuBinderAlive -> "Shizuku service running â€” tap Authorize to grant permission."
-							else -> "Shizuku service is stopped â€” start Shizuku to install silently."
+							isShizukuBinderAlive -> "Shizuku service running — tap Authorize to grant permission."
+							else -> "Shizuku service is stopped — start Shizuku to install silently."
 						},
 						style = MaterialTheme.typography.labelSmall,
 						color = if (isShizukuReady) NemuriTheme.colors.healthy else NemuriTheme.colors.textMuted,

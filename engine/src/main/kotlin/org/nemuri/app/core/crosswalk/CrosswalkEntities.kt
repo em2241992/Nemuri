@@ -2,9 +2,11 @@ package org.nemuri.app.core.crosswalk
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Fts4
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
 
 @Entity(
 	tableName = "dim_master_crosswalk",
@@ -14,6 +16,7 @@ import androidx.room.PrimaryKey
 		Index(value = ["mal_id"]),
 		Index(value = ["kitsu_id"]),
 		Index(value = ["mangadex_uuid"]),
+		Index(value = ["mangaupdates_id"]),
 	],
 )
 data class MasterCrosswalkEntity(
@@ -46,11 +49,9 @@ data class MasterCrosswalkEntity(
 	val updatedAt: Long = System.currentTimeMillis(),
 )
 
-@Fts4
+@Fts4(contentEntity = MasterCrosswalkEntity::class)
 @Entity(tableName = "dim_master_crosswalk_fts")
 data class MasterCrosswalkFtsEntity(
-	@ColumnInfo(name = "master_work_id")
-	val masterWorkId: Long,
 	@ColumnInfo(name = "normalized_aliases_fts")
 	val normalizedAliasesFts: String,
 )
@@ -58,9 +59,22 @@ data class MasterCrosswalkFtsEntity(
 @Entity(
 	tableName = "bridge_source_manga",
 	primaryKeys = ["master_work_id", "manga_id"],
+	foreignKeys = [
+		ForeignKey(
+			entity = MasterCrosswalkEntity::class,
+			parentColumns = ["master_work_id"],
+			childColumns = ["master_work_id"],
+			onDelete = ForeignKey.CASCADE,
+		),
+		ForeignKey(
+			entity = MangaEntity::class,
+			parentColumns = ["manga_id"],
+			childColumns = ["manga_id"],
+			onDelete = ForeignKey.CASCADE,
+		),
+	],
 	indices = [
 		Index(value = ["manga_id"]),
-		Index(value = ["master_work_id"]),
 	],
 )
 data class BridgeSourceMangaEntity(

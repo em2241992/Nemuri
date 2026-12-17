@@ -92,59 +92,14 @@ fun <T> Modifier.gridDragRangeSelect(
 	onSelectionChange: (Set<T>) -> Unit,
 ): Modifier = composed {
 	if (!enabled) return@composed this
-	val context = LocalContext.current
-	val scope = rememberCoroutineScope()
-	val edgeBandPx = with(LocalDensity.current) { 56.dp.toPx() }
-	val latestIds by rememberUpdatedState(orderedIds)
-	val latestSelected by rememberUpdatedState(selectedIds)
-	val latestCallback by rememberUpdatedState(onSelectionChange)
+	val context2 = LocalContext.current
+	val scope2 = rememberCoroutineScope()
+	val edgePx = with(LocalDensity.current) { 56.dp.toPx() }
+	val idsState by rememberUpdatedState(orderedIds)
+	val selState by rememberUpdatedState(selectedIds)
+	val cbState by rememberUpdatedState(onSelectionChange)
 
-	pointerInput(gridState) {
-		var autoScrollJob: Job? = null
-		fun stopAutoScroll() {
-			autoScrollJob?.cancel()
-			autoScrollJob = null
-		}
-
-		fun findGridIndexAt(position: Offset): Int? {
-			val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-				position.x >= info.offset.x &&
-					position.x <= info.offset.x + info.size.width &&
-					position.y >= info.offset.y &&
-					position.y <= info.offset.y + info.size.height
-			}
-			val id = hit?.key ?: return null
-			val idx = latestIds.indexOfFirst { it == id }
-			return idx.takeIf { it >= 0 }
-		}
-
-		detectDragGesturesAfterLongPress(
-			onDragStart = { startOffset ->
-				val anchorIdx = findGridIndexAt(startOffset) ?: return@detectDragGesturesAfterLongPress
-				val anchorId = latestIds[anchorIdx]
-				val targetSelect = anchorId !in latestSelected
-				NemuriHaptics.heavyClick(context)
-				latestCallback(
-					if (targetSelect) latestSelected + anchorId else latestSelected - anchorId,
-				)
-
-				autoScrollJob?.cancel()
-				autoScrollJob = null
-			},
-			onDragCancel = { stopAutoScroll() },
-			onDragEnd = { stopAutoScroll() },
-			onDrag = { _, _ -> },
-		)
-	}.let { baseModifier ->
-		// Track pointer coordinates synchronously via stateful closure inside a single detectDragGesturesAfterLongPress block
-		val context2 = LocalContext.current
-		val scope2 = rememberCoroutineScope()
-		val edgePx = with(LocalDensity.current) { 56.dp.toPx() }
-		val idsState by rememberUpdatedState(orderedIds)
-		val selState by rememberUpdatedState(selectedIds)
-		val cbState by rememberUpdatedState(onSelectionChange)
-
-		this.pointerInput(gridState, enabled) {
+	pointerInput(gridState, enabled) {
 			var anchorIndex = -1
 			var lastHoveredIndex = -1
 			var baseSelection = emptySet<T>()
@@ -248,7 +203,6 @@ fun <T> Modifier.gridDragRangeSelect(
 					updateAutoScroll()
 				},
 			)
-		}
 	}
 }
 

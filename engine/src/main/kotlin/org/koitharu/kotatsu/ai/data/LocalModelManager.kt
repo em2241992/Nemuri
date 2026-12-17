@@ -21,6 +21,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Provider
@@ -43,120 +44,102 @@ class LocalModelManager @Inject constructor(
 
 	private val allCatalogEntries: List<LocalLlmCatalogEntry> = listOf(
 		LocalLlmCatalogEntry(
-			id = "gemma4_e2b_it",
-			title = "Gemma 4 E2B Instruct",
-			subtitle = "Recommended LiteRT NPU/GPU • ~2.41 GB • 8 GB+ RAM",
-			fileName = "gemma-4-E2B-it.litertlm",
-			downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm?download=true",
-			approxSizeBytes = 2_588_147_712L,
-			minRamMb = 2200,
+			id = "qwen3_1_7b_int4",
+			title = "Qwen 3 1.7B Instruct INT4",
+			subtitle = "Recommended balanced LiteRT-LM (great CJK & recaps) • ~932 MB • 6 GB+ RAM",
+			fileName = "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+			downloadUrl = "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm?download=true",
+			approxSizeBytes = 977_184_032L,
+			minRamMb = 1400,
 			isRecommended = true,
 			hardwareBadge = "[NPU / GPU]",
+			isRecommendedForRecaps = true,
+		),
+		LocalLlmCatalogEntry(
+			id = "gemma4_e2b_it",
+			title = "Gemma 4 E2B IT (Vision)",
+			subtitle = "Multimodal LiteRT NPU/GPU for Text + Offline Page OCR Vision • ~2.37 GB",
+			fileName = "gemma-4-E2B-it.litertlm",
+			downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm?download=true",
+			approxSizeBytes = 2_481_831_936L,
+			minRamMb = 2400,
+			isRecommended = true,
+			hardwareBadge = "[NPU / GPU]",
+			supportsVision = true,
+			isRecommendedForRecaps = true,
 		),
 		LocalLlmCatalogEntry(
 			id = "qwen3_0_6b_int4",
-			title = "Qwen 3 0.6B Instruct INT4",
-			subtitle = "Ultra-fast ungated LiteRT NPU/GPU • ~328 MB • 4 GB+ RAM",
+			title = "Qwen 3 0.6B INT4 (Compact)",
+			subtitle = "Ultra-light fast LiteRT-LM for low-RAM devices • ~328 MB • 4 GB+ RAM",
 			fileName = "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
 			downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm?download=true",
 			approxSizeBytes = 343_490_560L,
 			minRamMb = 900,
 			hardwareBadge = "[NPU / GPU]",
+			isRecommendedForRecaps = false,
 		),
 		LocalLlmCatalogEntry(
-			id = "smollm2_360m_it",
-			title = "SmolLM2 360M Instruct",
-			subtitle = "Ultra-light LiteRT NPU/GPU • ~356 MB • 6 GB+ RAM",
-			fileName = "SmolLM2_360M_instruct.litertlm",
-			downloadUrl = "https://huggingface.co/litert-community/SmolLM2-360M-Instruct/resolve/main/SmolLM2_360M_instruct.litertlm?download=true",
-			approxSizeBytes = 373_719_040L,
-			minRamMb = 900,
-			hardwareBadge = "[NPU / GPU]",
+			id = "qwen3_5_2b_int8",
+			title = "Qwen 3.5 2B INT8 (GPU)",
+			subtitle = "Hybrid GatedDeltaNet GPU-composite LiteRT-LM • ~1.95 GB • 8 GB+ RAM",
+			fileName = "Qwen3.5-2B_int8_gpu_composite_v0200.litertlm",
+			downloadUrl = "https://huggingface.co/litert-community/Qwen3.5-2B/resolve/main/Qwen3.5-2B_int8_gpu_composite_v0200.litertlm?download=true",
+			approxSizeBytes = 2_042_986_496L,
+			minRamMb = 2200,
+			hardwareBadge = "[GPU / CPU]",
+			isRecommendedForRecaps = true,
 		),
 		LocalLlmCatalogEntry(
-			id = "qwen2_5_coder_1_5b_int4",
-			title = "Qwen 2.5 1.5B INT4",
-			subtitle = "Balanced 4-bit LiteRT NPU/GPU • ~1.04 GB • 8 GB+ RAM",
-			fileName = "Qwen2.5-Coder-1.5B-Instruct_int4.litertlm",
-			downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-Coder-1.5B-Instruct/resolve/main/Qwen2.5-Coder-1.5B-Instruct_int4.litertlm?download=true",
-			approxSizeBytes = 1_118_076_928L,
-			minRamMb = 1400,
-			hardwareBadge = "[NPU / GPU]",
+			id = "qwen3_5_4b_int4",
+			title = "Qwen 3.5 4B INT4 (Flagship)",
+			subtitle = "Flagship reasoning & detailed recaps (Adreno GPU composite) • ~2.57 GB • 12 GB RAM",
+			fileName = "Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm",
+			downloadUrl = "https://huggingface.co/litert-community/Qwen3.5-4B/resolve/main/Qwen3.5-4B_mixed_int4_gpu_composite_v0200.litertlm?download=true",
+			approxSizeBytes = 2_698_231_808L,
+			minRamMb = 3600,
+			hardwareBadge = "[GPU / CPU]",
+			isRecommendedForRecaps = true,
 		),
 		LocalLlmCatalogEntry(
-			id = "lfm3_1_7b_int4",
-			title = "Liquid LFM3 1.7B INT4",
-			subtitle = "High-quality LiteRT NPU/GPU recap synthesis • ~1.34 GB",
-			fileName = "LFM3-1.7B_mixed_int4_ekv2048.litertlm",
-			downloadUrl = "https://huggingface.co/litert-community/LFM3-1.7B-LiteRT/resolve/main/LFM3-1.7B_mixed_int4_ekv2048.litertlm?download=true",
-			approxSizeBytes = 1_441_620_928L,
-			minRamMb = 1600,
+			id = "gemma4_e4b_it",
+			title = "Gemma 4 E4B IT (Flagship Vision)",
+			subtitle = "Flagship Multimodal Text + Manga Vision encoder • ~3.32 GB • 12 GB+ RAM",
+			fileName = "gemma-4-E4B-it.litertlm",
+			downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm?download=true",
+			approxSizeBytes = 3_486_040_064L,
+			minRamMb = 4400,
 			hardwareBadge = "[NPU / GPU]",
+			supportsVision = true,
+			isRecommendedForRecaps = true,
 		),
 		LocalLlmCatalogEntry(
 			id = "qwen2_5_1_5b_it_q8",
 			title = "Qwen 2.5 1.5B Instruct Q8",
-			subtitle = "High precision 8-bit LiteRT NPU/GPU • ~1.49 GB • 8–12 GB+ RAM",
+			subtitle = "Legacy 8-bit LiteRT NPU/GPU fallback • ~1.49 GB • 8–12 GB+ RAM",
 			fileName = "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
 			downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm?download=true",
 			approxSizeBytes = 1_597_922_856L,
 			minRamMb = 1800,
 			hardwareBadge = "[NPU / GPU]",
+			isRecommendedForRecaps = true,
 		),
 		LocalLlmCatalogEntry(
-			id = "deepseek_r1_qwen_1_5b_q8",
-			title = "DeepSeek-R1 Distill Qwen 1.5B Q8",
-			subtitle = "Ungated LiteRT NPU/GPU reasoning • ~1.71 GB • 8 GB+ RAM",
-			fileName = "DeepSeek-R1-Distill-Qwen-1.5B_multi-prefill-seq_q8_ekv4096.litertlm",
-			downloadUrl = "https://huggingface.co/litert-community/DeepSeek-R1-Distill-Qwen-1.5B/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B_multi-prefill-seq_q8_ekv4096.litertlm?download=true",
-			approxSizeBytes = 1_833_451_520L,
-			minRamMb = 2000,
-			hardwareBadge = "[NPU / GPU]",
-		),
-		LocalLlmCatalogEntry(
-			id = "qwen2_5_1_5b_gguf",
-			title = "Qwen 2.5 1.5B Instruct GGUF (Q4_K_M)",
-			subtitle = "Portable GGUF Q4_K_M • Auto-bridged Adreno GPU / CPU • ~1.04 GB",
-			fileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-			downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf?download=true",
-			approxSizeBytes = 1_117_320_736L,
-			minRamMb = 1400,
-			hardwareBadge = "[GPU / CPU]",
-		),
-		LocalLlmCatalogEntry(
-			id = "qwen2_5_3b_gguf",
-			title = "Qwen 2.5 3B Instruct GGUF (Q4_K_M)",
-			subtitle = "Rich narrative recap GGUF Q4_K_M • Adreno GPU / CPU • ~1.96 GB",
-			fileName = "qwen2.5-3b-instruct-q4_k_m.gguf",
-			downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf?download=true",
-			approxSizeBytes = 2_104_932_768L,
-			minRamMb = 2400,
-			hardwareBadge = "[GPU / CPU]",
-		),
-		LocalLlmCatalogEntry(
-			id = "smollm2_1_7b_gguf",
-			title = "SmolLM2 1.7B Instruct GGUF (Q4_K_M)",
-			subtitle = "Fast GGUF Q4_K_M • Auto-bridged Adreno GPU / CPU • ~1.01 GB",
-			fileName = "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
-			downloadUrl = "https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/main/SmolLM2-1.7B-Instruct-Q4_K_M.gguf?download=true",
-			approxSizeBytes = 1_055_609_824L,
-			minRamMb = 1400,
-			hardwareBadge = "[GPU / CPU]",
-		),
-		LocalLlmCatalogEntry(
-			id = "llama3_2_1b_gguf",
-			title = "Llama 3.2 1B Instruct GGUF (Q4_K_M)",
-			subtitle = "Compact GGUF Q4_K_M • Auto-bridged Adreno GPU / CPU • ~770 MB",
-			fileName = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
-			downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf?download=true",
-			approxSizeBytes = 807_694_464L,
-			minRamMb = 1200,
-			hardwareBadge = "[GPU / CPU]",
+			id = EMBEDDING_MODEL_ID,
+			title = "EmbeddingGemma 2 270M (Resonance)",
+			subtitle = "Dedicated offline semantic vector model for Story Resonance search • ~157 MB",
+			fileName = "embeddinggemma-2-text-270m.litertlm",
+			downloadUrl = "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/main/embeddinggemma-2-text-270m.litertlm?download=true",
+			approxSizeBytes = 164_626_432L,
+			minRamMb = 800,
+			hardwareBadge = "[EMBED]",
+			isEmbeddingModel = true,
+			isRecommendedForRecaps = false,
 		),
 		LocalLlmCatalogEntry(
 			id = CUSTOM_MODEL_ID,
-			title = "Custom Imported Model (.litertlm / .task / .gguf)",
-			subtitle = "Import a user-provided .litertlm, .task, or .gguf model from storage",
+			title = "Custom Imported Model (.litertlm / .task)",
+			subtitle = "Import a user-provided LiteRT-LM (.litertlm or .task) model from storage",
 			fileName = "custom_user_model.litertlm",
 			downloadUrl = null,
 			approxSizeBytes = 0L,
@@ -169,10 +152,9 @@ class LocalModelManager @Inject constructor(
 		get() = allCatalogEntries.filter { isSocCompatible(it.requiredSocModel) }.map { entry ->
 			if (entry.id == CUSTOM_MODEL_ID) {
 				val customFile = resolveCustomModelFile()
-				val isCustomGguf = customFile?.name?.endsWith(".gguf", ignoreCase = true) == true
 				entry.copy(
 					fileName = customFile?.name ?: entry.fileName,
-					hardwareBadge = if (isCustomGguf) "[GPU / CPU]" else "[NPU / GPU]",
+					hardwareBadge = "[NPU / GPU]",
 				)
 			} else {
 				entry
@@ -238,13 +220,20 @@ class LocalModelManager @Inject constructor(
 		modelsDir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
 
 	fun resolveActiveReadyModel(): Pair<LocalLlmCatalogEntry, File>? {
-		val selectedId = settings.aiLocalModelId
+		val selectedId = normalizeModelId(settings.aiLocalModelId)
 		if (selectedId.isNotBlank()) {
-			getModelFile(selectedId)?.let { file ->
-				findEntry(selectedId)?.let { return it to file }
+			val selectedEntry = findEntry(selectedId)
+			if (selectedEntry != null && !selectedEntry.isEmbeddingModel) {
+				getModelFile(selectedId)?.let { file ->
+					if (settings.aiLocalModelId != selectedId) {
+						settings.aiLocalModelId = selectedId
+					}
+					return selectedEntry to file
+				}
 			}
 		}
 		for (entry in catalog) {
+			if (entry.isEmbeddingModel) continue
 			getModelFile(entry.id)?.let { file ->
 				if (settings.aiLocalModelId != entry.id) {
 					settings.aiLocalModelId = entry.id
@@ -261,6 +250,23 @@ class LocalModelManager @Inject constructor(
 		}
 		return null
 	}
+
+	fun resolveReadyVisionModel(): Pair<LocalLlmCatalogEntry, File>? {
+		val selectedId = normalizeModelId(settings.aiLocalModelId)
+		if (selectedId.isNotBlank()) {
+			val selectedEntry = findEntry(selectedId)
+			if (selectedEntry != null && selectedEntry.supportsVision) {
+				getModelFile(selectedId)?.let { return selectedEntry to it }
+			}
+		}
+		for (entry in catalog) {
+			if (!entry.supportsVision) continue
+			getModelFile(entry.id)?.let { return entry to it }
+		}
+		return null
+	}
+
+	fun resolveReadyEmbeddingModel(): File? = getModelFile(EMBEDDING_MODEL_ID)
 
 	suspend fun downloadModel(modelId: String): Result<File> = withContext(Dispatchers.IO) {
 		val entry = findEntry(modelId)
@@ -313,6 +319,9 @@ class LocalModelManager @Inject constructor(
 
 				var copied = 0L
 				var lastEmitAt = 0L
+				val header = ByteArray(64)
+				var headerLen = 0
+				val digest = MessageDigest.getInstance("SHA-256")
 				val buffer = ByteArray(64 * 1024)
 				body.byteStream().use { input ->
 					FileOutputStream(partFile).use { output ->
@@ -322,6 +331,12 @@ class LocalModelManager @Inject constructor(
 							}
 							val read = input.read(buffer)
 							if (read < 0) break
+							if (headerLen < header.size) {
+								val take = minOf(header.size - headerLen, read)
+								System.arraycopy(buffer, 0, header, headerLen, take)
+								headerLen += take
+							}
+							digest.update(buffer, 0, read)
 							output.write(buffer, 0, read)
 							copied += read
 							val now = System.currentTimeMillis()
@@ -336,6 +351,15 @@ class LocalModelManager @Inject constructor(
 				if (copied < MIN_VALID_MODEL_BYTES) {
 					error("Downloaded file is unexpectedly small ($copied bytes)")
 				}
+				ModelFileValidator.validateMagicHeader(header, headerLen, entry.fileName)?.let { err ->
+					error(err)
+				}
+				ModelFileValidator.verifySha256(
+					ModelFileValidator.sha256Hex(digest.digest()),
+					entry.expectedSha256,
+				)?.let { err ->
+					error(err)
+				}
 				if (targetFile.exists()) {
 					targetFile.delete()
 				}
@@ -343,7 +367,9 @@ class LocalModelManager @Inject constructor(
 					partFile.copyTo(targetFile, overwrite = true)
 					partFile.delete()
 				}
-				settings.aiLocalModelId = modelId
+				if (!entry.isEmbeddingModel) {
+					settings.aiLocalModelId = modelId
+				}
 				_inventoryVersion.update { it + 1 }
 				_downloadState.value = LocalModelDownloadState()
 				targetFile
@@ -375,7 +401,7 @@ class LocalModelManager @Inject constructor(
 			val input = context.contentResolver.openInputStream(uri)
 				?: error("Unable to open selected file")
 			var copied = 0L
-			var headerPrefix = ByteArray(4)
+			val headerPrefix = ByteArray(64)
 			var headerBytesRead = 0
 			val buffer = ByteArray(64 * 1024)
 			input.use { stream ->
@@ -383,8 +409,8 @@ class LocalModelManager @Inject constructor(
 					while (true) {
 						val read = stream.read(buffer)
 						if (read < 0) break
-						if (headerBytesRead < 4) {
-							val toCopy = minOf(4 - headerBytesRead, read)
+						if (headerBytesRead < headerPrefix.size) {
+							val toCopy = minOf(headerPrefix.size - headerBytesRead, read)
 							System.arraycopy(buffer, 0, headerPrefix, headerBytesRead, toCopy)
 							headerBytesRead += toCopy
 						}
@@ -397,15 +423,21 @@ class LocalModelManager @Inject constructor(
 			if (copied < MIN_VALID_MODEL_BYTES) {
 				error("Selected file is smaller than 1 MB and is not a valid LLM model")
 			}
-			val isGgufMagic = headerBytesRead == 4 &&
+			val isGgufMagic = headerBytesRead >= 4 &&
 				headerPrefix[0] == 'G'.code.toByte() &&
 				headerPrefix[1] == 'G'.code.toByte() &&
 				headerPrefix[2] == 'U'.code.toByte() &&
 				headerPrefix[3] == 'F'.code.toByte()
-			val targetFileName = when {
-				isGgufMagic || displayName.endsWith(".gguf", ignoreCase = true) -> CUSTOM_GGUF_FILE
-				displayName.endsWith(".task", ignoreCase = true) -> CUSTOM_TASK_FILE
-				else -> CUSTOM_LITERTLM_FILE
+			if (isGgufMagic || displayName.endsWith(".gguf", ignoreCase = true)) {
+				error("Direct .gguf weights are not supported by LiteRT-LM; serve GGUF models via Ollama or LM Studio instead.")
+			}
+			val targetFileName = if (displayName.endsWith(".task", ignoreCase = true)) {
+				CUSTOM_TASK_FILE
+			} else {
+				CUSTOM_LITERTLM_FILE
+			}
+			ModelFileValidator.validateMagicHeader(headerPrefix, headerBytesRead, targetFileName)?.let { err ->
+				error(err)
 			}
 			// Remove any previously imported custom format so only one active custom slot exists on disk.
 			CUSTOM_MODEL_FILENAMES.forEach { oldName ->
@@ -479,14 +511,25 @@ class LocalModelManager @Inject constructor(
 
 	companion object {
 		const val CUSTOM_MODEL_ID = "custom_imported"
+		const val EMBEDDING_MODEL_ID = "embeddinggemma_2_270m"
 		private const val CUSTOM_LITERTLM_FILE = "custom_user_model.litertlm"
 		private const val CUSTOM_TASK_FILE = "custom_user_model.task"
-		private const val CUSTOM_GGUF_FILE = "custom_user_model.gguf"
 		private val CUSTOM_MODEL_FILENAMES = listOf(
 			CUSTOM_LITERTLM_FILE,
 			CUSTOM_TASK_FILE,
-			CUSTOM_GGUF_FILE,
 		)
 		private const val MIN_VALID_MODEL_BYTES = 1_048_576L
+
+		fun normalizeModelId(modelId: String): String = when (modelId.trim()) {
+			"qwen2_5_coder_1_5b_int4",
+			"smollm2_360m_it",
+			"deepseek_r1_qwen_1_5b_q8",
+			"lfm3_1_7b_int4",
+			"qwen2_5_1_5b_gguf",
+			"qwen2_5_3b_gguf",
+			"smollm2_1_7b_gguf",
+			"llama3_2_1b_gguf", -> "qwen3_1_7b_int4"
+			else -> modelId.trim()
+		}
 	}
 }

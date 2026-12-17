@@ -1,8 +1,6 @@
 package org.nemuri.app.core.crosswalk
 
 import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
@@ -65,39 +63,21 @@ abstract class CrosswalkDao {
 	@Query("SELECT * FROM dim_master_crosswalk WHERE mangaupdates_id = :mangaUpdatesId LIMIT 1")
 	abstract suspend fun findByMangaUpdatesId(mangaUpdatesId: String): MasterCrosswalkEntity?
 
-	@Query("SELECT DISTINCT master_work_id FROM dim_master_crosswalk_fts WHERE dim_master_crosswalk_fts MATCH :ftsQuery LIMIT :limit")
+	@Query("SELECT docid FROM dim_master_crosswalk_fts WHERE dim_master_crosswalk_fts MATCH :ftsQuery LIMIT :limit")
 	abstract suspend fun searchMasterIdsFts(ftsQuery: String, limit: Int = 12): List<Long>
 
 	@Upsert
 	abstract suspend fun upsertMaster(entity: MasterCrosswalkEntity): Long
 
-	@Query("DELETE FROM dim_master_crosswalk_fts WHERE master_work_id = :masterWorkId")
-	abstract suspend fun deleteFtsForMaster(masterWorkId: Long)
-
-	@Insert(onConflict = OnConflictStrategy.REPLACE)
-	abstract suspend fun insertFts(entity: MasterCrosswalkFtsEntity)
-
 	@Transaction
 	open suspend fun upsertMasterWithFts(entity: MasterCrosswalkEntity): Long {
-		val assignedId = if (entity.masterWorkId > 0L) {
+		return if (entity.masterWorkId > 0L) {
 			upsertMaster(entity)
 			entity.masterWorkId
 		} else {
 			val insertedId = upsertMaster(entity)
 			if (insertedId > 0L) insertedId else (findBySlug(entity.titleSlug)?.masterWorkId ?: 0L)
 		}
-		if (assignedId > 0L) {
-			deleteFtsForMaster(assignedId)
-			if (entity.normalizedAliasesFts.isNotBlank()) {
-				insertFts(
-					MasterCrosswalkFtsEntity(
-						masterWorkId = assignedId,
-						normalizedAliasesFts = entity.normalizedAliasesFts,
-					),
-				)
-			}
-		}
-		return assignedId
 	}
 
 	@Upsert

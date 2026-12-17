@@ -17,7 +17,7 @@ import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.core.ai.AiPromptVault
 import org.nemuri.app.core.crosswalk.TitleNormalizer
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -51,7 +51,12 @@ class CharacterCodexUseCase @Inject constructor(
 	@BaseHttpClient private val okHttpClientProvider: Provider<OkHttpClient>,
 ) {
 
-	private val characterRosterCache = ConcurrentHashMap<Long, List<String>>()
+	private val characterRosterCache = Collections.synchronizedMap(
+		object : LinkedHashMap<Long, List<String>>(64, 0.75f, true) {
+			override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, List<String>>?): Boolean =
+				size > MAX_ROSTER_CACHE_SIZE
+		},
+	)
 
 	suspend fun prepareContext(
 		manga: Manga,
@@ -70,13 +75,23 @@ class CharacterCodexUseCase @Inject constructor(
 			val chLabel = chapterTitleMap[bm.chapterId] ?: "Saved marker"
 			bm.chapterId to "$chLabel (p.${bm.page + 1})"
 		}
-		buildQuarantinedContext(
+		val slice = buildQuarantinedContext(
 			orderedChapters = orderedChapters,
 			currentChapterId = currentChapterId,
 			synopsisText = stripHtml(descriptionText?.toString().orEmpty()),
 			bookmarkChaptersAndNotes = bookmarkEntries,
 			quarantineLocked = quarantineLocked,
 		)
+		val cachedRosterNames = characterRosterCache[manga.id]
+			.orEmpty()
+			.mapNotNull { line ->
+				line.removePrefix("- ").substringBefore(" (").substringBefore(" [").trim().takeIf { it.isNotEmpty() }
+			}
+		if (cachedRosterNames.isEmpty()) {
+			slice
+		} else {
+			slice.copy(suggestedEntities = (cachedRosterNames + slice.suggestedEntities).distinct().take(8))
+		}
 	}
 
 	suspend fun lookupEntity(
@@ -117,12 +132,11 @@ class CharacterCodexUseCase @Inject constructor(
 		val plainSynopsis = stripHtml(descriptionText?.toString().orEmpty())
 
 		val generated = if (aiRouter.isAiEnabled()) {
-			val knownRoster = characterRosterCache[manga.id]
-				?: fetchCanonicalCharacterRoster(manga.title, manga.altTitles.toList()).also { fetched ->
-					if (fetched.isNotEmpty()) {
-						characterRosterCache[manga.id] = fetched
-					}
-				}
+			val knownRoster = getOrFetchCanonicalCharacterRoster(
+				mangaId = manga.id,
+				title = manga.title,
+				altTitles = manga.altTitles.toList(),
+			)
 			val (systemPrompt, userPrompt) = AiPromptVault.buildCharacterCodexPrompt(
 				mangaTitle = manga.title,
 				entityQuery = trimmed,
@@ -132,9 +146,10 @@ class CharacterCodexUseCase @Inject constructor(
 				readBookmarkNotes = contextSlice.quarantinedBookmarkNotes,
 				knownCharacterRoster = knownRoster,
 				canonicalAltTitles = manga.altTitles.toList(),
+				quarantineLocked = quarantineLocked,
 			)
-			withTimeoutOrNull(18_000L) {
-				runCatchingCancellable { aiRouter.generate(systemPrompt, userPrompt, maxTokens = 180).getOrNull() }.getOrNull()
+			withTimeoutOrNull(45_000L) {
+				runCatchingCancellable { aiRouter.generate(systemPrompt, userPrompt, maxTokens = 240).getOrNull() }.getOrNull()
 			}
 		} else {
 			null
@@ -151,6 +166,21 @@ class CharacterCodexUseCase @Inject constructor(
 			engineUsed = generated?.engineUsed ?: "Local Codex",
 			isAiGenerated = generated != null,
 		)
+	}
+
+	suspend fun getOrFetchCanonicalCharacterRoster(
+		mangaId: Long,
+		title: String,
+		altTitles: List<String> = emptyList(),
+	): List<String> {
+		synchronized(characterRosterCache) {
+			if (characterRosterCache.containsKey(mangaId)) {
+				return characterRosterCache[mangaId].orEmpty()
+			}
+		}
+		val fetched = fetchCanonicalCharacterRoster(title, altTitles)
+		characterRosterCache[mangaId] = fetched
+		return fetched
 	}
 
 	suspend fun fetchCanonicalCharacterRoster(
@@ -256,6 +286,7 @@ class CharacterCodexUseCase @Inject constructor(
 
 	companion object {
 
+		private const val MAX_ROSTER_CACHE_SIZE = 200
 		private const val ANILIST_ROSTER_TIMEOUT_MS = 2_500L
 		private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 		private val CAP_ENTITY_REGEX = Regex("""\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})?)\b""")

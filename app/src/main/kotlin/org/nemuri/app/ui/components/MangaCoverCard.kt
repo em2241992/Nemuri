@@ -217,12 +217,16 @@ fun MangaCoverImage(
 		}
 	}
 
-	var showMonogram by remember(shelfThumbFile, coverUrl) {
-		mutableStateOf(imageRequest == null)
+	val gradientBrush = remember(gradientColors) {
+		Brush.verticalGradient(colors = gradientColors)
 	}
+	var loadFailed by remember(shelfThumbFile, coverUrl) {
+		mutableStateOf(false)
+	}
+	val showMonogram = imageRequest == null || loadFailed
 
 	Box(
-		modifier = modifier.background(Brush.verticalGradient(colors = gradientColors)),
+		modifier = modifier.background(gradientBrush),
 		contentAlignment = Alignment.Center,
 	) {
 		if (showMonogram) {
@@ -237,14 +241,21 @@ fun MangaCoverImage(
 				model = imageRequest,
 				contentDescription = manga?.title,
 				contentScale = contentScale,
-				onLoading = { showMonogram = true },
-				onSuccess = { showMonogram = false },
-				onError = { showMonogram = true },
+				onSuccess = { if (loadFailed) loadFailed = false },
+				onError = { loadFailed = true },
 				modifier = Modifier.fillMaxSize(),
 			)
 		}
 	}
 }
+
+private val CompactCoverScrimBrush = Brush.verticalGradient(
+	colors = listOf(
+		Color.Transparent,
+		Color.Black.copy(alpha = 0.72f),
+		Color.Black.copy(alpha = 0.92f),
+	),
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -318,15 +329,7 @@ fun MangaCompactGridCard(
 			modifier = Modifier
 				.fillMaxWidth()
 				.align(Alignment.BottomCenter)
-				.background(
-					Brush.verticalGradient(
-						colors = listOf(
-							Color.Transparent,
-							Color.Black.copy(alpha = 0.72f),
-							Color.Black.copy(alpha = 0.92f),
-						),
-					),
-				)
+				.background(CompactCoverScrimBrush)
 				.padding(
 					start = hInset,
 					end = hInset,

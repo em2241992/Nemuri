@@ -183,7 +183,7 @@ fun GlobalSearchScreen(
 					Box(modifier = Modifier.weight(1f)) {
 						if (queryField.fieldValue.text.isEmpty()) {
 							Text(
-								text = "Search titles, tags, or ask by Resonanceâ€¦",
+								text = "Search titles, tags, or ask by Resonance…",
 								style = MaterialTheme.typography.bodyMedium,
 								color = NemuriTheme.colors.textDim,
 								maxLines = 1,
@@ -437,7 +437,7 @@ fun GlobalSearchScreen(
 				if (uiState.isSearching) {
 					item {
 						Text(
-							text = "Searched ${uiState.completedCount} of ${uiState.totalCount} sources â€¢ ${uiState.sections.size} with matches",
+							text = "Searched ${uiState.completedCount} of ${uiState.totalCount} sources • ${uiState.sections.size} with matches",
 							style = MaterialTheme.typography.labelSmall,
 							color = NemuriTheme.colors.cyan,
 							modifier = Modifier.padding(horizontal = 16.dp),

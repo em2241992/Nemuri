@@ -422,7 +422,10 @@ private fun NemuriAppRoot(
 										"tab-${targetDest.tab.name}"
 									} else {
 										"dest-${targetDest.hashCode()}"
-									}.also { key -> seenDestKeys[targetDest] = key }
+									}
+								}
+								LaunchedEffect(targetDest, stateKey) {
+									seenDestKeys[targetDest] = stateKey
 								}
 								saveableStateHolder.SaveableStateProvider(stateKey) {
 									when (targetDest) {
@@ -461,6 +464,9 @@ private fun NemuriAppRoot(
 												},
 												onOpenMigrate = { mangaId ->
 													navController.navigate(AppDestination.MigrateManga(mangaId))
+												},
+												onOpenBatchMigrate = { ids ->
+													navController.navigate(AppDestination.BrokenSourcesWizard(ids))
 												},
 												onOpenExplore = { navController.selectTab(AppTab.EXPLORE) },
 												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
@@ -541,7 +547,7 @@ private fun NemuriAppRoot(
 											)
 
 											AppTab.ENHANCE -> EnhanceHubScreen(
-												onOpenBrokenSources = { navController.navigate(AppDestination.BrokenSourcesWizard) },
+												onOpenBrokenSources = { navController.navigate(AppDestination.BrokenSourcesWizard()) },
 												onOpenDuplicates = { navController.navigate(AppDestination.DuplicateScanner) },
 												onOpenStats = { navController.navigate(AppDestination.ReadingStats) },
 												onOpenReadingSettings = {
@@ -641,6 +647,7 @@ private fun NemuriAppRoot(
 										)
 
 										is AppDestination.BrokenSourcesWizard -> BrokenSourcesScreen(
+											preselectedMangaIds = targetDest.preselectedMangaIds,
 											onOpenManualMigrate = { id ->
 												navController.navigate(AppDestination.MigrateManga(id))
 											},
@@ -837,9 +844,14 @@ private fun NemuriAppRoot(
 					}
 				}
 
+				val toastBottom = if (shellState.isIncognito && !isOnboardingActive && !isWideLayout) {
+					dockToastBottom + 44.dp
+				} else {
+					dockToastBottom
+				}
 				NemuriCapsuleToastHost(
 					toastManager = shellViewModel.toastManager,
-					bottomPadding = dockToastBottom,
+					bottomPadding = toastBottom,
 					modifier = Modifier.align(Alignment.BottomCenter),
 				)
 			}

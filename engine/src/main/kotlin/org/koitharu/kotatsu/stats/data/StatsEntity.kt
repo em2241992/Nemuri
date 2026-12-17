@@ -3,11 +3,15 @@ package org.koitharu.kotatsu.stats.data
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Index
 import org.koitharu.kotatsu.history.data.HistoryEntity
 
 @Entity(
 	tableName = "stats",
 	primaryKeys = ["manga_id", "started_at"],
+	indices = [
+		Index(value = ["started_at"]),
+	],
 	foreignKeys = [
 		ForeignKey(
 			entity = HistoryEntity::class,

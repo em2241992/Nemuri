@@ -703,6 +703,7 @@ private fun LazyListScope.libraryCareTabContent(
 			exactCount = uiState.duplicatePairsCount,
 			variantCount = uiState.editionVariantPairsCount,
 			reviewCount = uiState.needsReviewPairsCount,
+			isScanning = uiState.isScanningDuplicates,
 			onOpenDuplicates = onOpenDuplicates,
 		)
 	}
@@ -1000,6 +1001,7 @@ private fun DuplicateGuardStatusCard(
 	exactCount: Int,
 	variantCount: Int,
 	reviewCount: Int,
+	isScanning: Boolean = false,
 	onOpenDuplicates: () -> Unit,
 ) {
 	val cardShape = NemuriTheme.shape(16.dp)
@@ -1073,13 +1075,17 @@ private fun DuplicateGuardStatusCard(
 			) {
 				InlineStatPill(
 					label = "Exact Duplicates",
-					value = if (exactCount == 0) "0 (Clean)" else "$exactCount pair(s)",
-					accent = if (exactCount == 0) NemuriTheme.colors.healthy else NemuriTheme.colors.cyan,
+					value = when {
+						isScanning && exactCount == 0 -> "Scanning…"
+						exactCount == 0 -> "0 (Clean)"
+						else -> "$exactCount pair(s)"
+					},
+					accent = if (!isScanning && exactCount == 0) NemuriTheme.colors.healthy else NemuriTheme.colors.cyan,
 					modifier = Modifier.weight(1f),
 				)
 				InlineStatPill(
 					label = "Edition Variants",
-					value = if (variantCount == 0) "0" else "$variantCount variant(s)",
+					value = if (isScanning && variantCount == 0) "Scanning…" else if (variantCount == 0) "0" else "$variantCount variant(s)",
 					accent = if (variantCount == 0) NemuriTheme.colors.textSecondary else MaterialTheme.colorScheme.secondary,
 					modifier = Modifier.weight(1f),
 				)

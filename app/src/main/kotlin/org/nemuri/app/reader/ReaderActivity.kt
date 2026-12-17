@@ -44,6 +44,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -121,6 +123,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.filled.OpenInFull
@@ -164,6 +167,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -723,6 +727,7 @@ private fun ReaderRootScreen(
 				MangaReaderViewport(
 					uiState = uiState,
 					viewModel = viewModel,
+					showHud = showHud,
 					isScrubberDragging = isDraggingScrubber || isTrackScrubbing,
 					zoomCommandToken = zoomCommandToken,
 					zoomCommandDelta = zoomCommandDelta,
@@ -757,6 +762,7 @@ private fun ReaderRootScreen(
 			val activePage = uiState.pages.getOrNull(uiState.currentPageIndex)
 			ReaderOcrLensOverlay(
 				pageKey = activePage?.id ?: uiState.currentPageIndex,
+				pageId = activePage?.id,
 				isSpotLensActive = uiState.isOcrLensActive,
 				isFullPageVisible = uiState.isFullPageTranslateVisible,
 				isTranslatingSpot = uiState.isTranslatingSpot,
@@ -785,7 +791,7 @@ private fun ReaderRootScreen(
 			(showHud || (uiState.isStatusHudPinned && !tempHudHiddenInFullscreen))
 		val showTopMicroBar = uiState.isTopInfoStripEnabled && !showHud && !uiState.isLoading
 		val (hudClockText, hudBatteryPercent) = rememberReaderClockAndBattery(
-			listenForBroadcasts = showTopMicroBar || showHud,
+			listenForBroadcasts = showTopMicroBar || showHud || showStatusHud,
 		)
 
 		// Persistent Top Micro Info Strip (visible strictly when reading with HUD hidden)
@@ -940,7 +946,7 @@ private fun ReaderRootScreen(
 							},
 						) {
 							Icon(
-								imageVector = Icons.Default.AutoAwesome,
+								imageVector = Icons.Rounded.AutoStories,
 								contentDescription = "Where Was I? & Character Codex",
 								tint = NemuriTheme.colors.textSecondary,
 							)
@@ -2024,6 +2030,7 @@ private fun resolveTapZoneAction(
 private fun MangaReaderViewport(
 	uiState: ReaderUiState,
 	viewModel: ReaderViewModel,
+	showHud: Boolean,
 	isScrubberDragging: Boolean,
 	zoomCommandToken: Int,
 	zoomCommandDelta: Int,
@@ -2069,16 +2076,26 @@ private fun MangaReaderViewport(
 		val listState = rememberLazyListState(
 			initialFirstVisibleItemIndex = uiState.currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
 		)
-		var webtoonZoom by remember { mutableStateOf(1f) }
-		var webtoonPanX by remember { mutableStateOf(0f) }
-		var webtoonViewportWidthPx by remember { mutableStateOf(1f) }
+		var webtoonZoom by remember { mutableFloatStateOf(1f) }
+		var webtoonPanX by remember { mutableFloatStateOf(0f) }
+		var webtoonPanY by remember { mutableFloatStateOf(0f) }
+		var webtoonViewportWidthPx by remember { mutableFloatStateOf(1f) }
+		var webtoonViewportHeightPx by remember { mutableFloatStateOf(1f) }
+		var isPinchingWebtoon by remember { mutableStateOf(false) }
 		val animatedWebtoonZoom by animateFloatAsState(
 			targetValue = webtoonZoom,
+			animationSpec = if (isPinchingWebtoon) snap() else spring(),
 			label = "webtoon_zoom",
 		)
 		val animatedWebtoonPanX by animateFloatAsState(
 			targetValue = webtoonPanX,
+			animationSpec = if (isPinchingWebtoon) snap() else spring(),
 			label = "webtoon_pan_x",
+		)
+		val animatedWebtoonPanY by animateFloatAsState(
+			targetValue = webtoonPanY,
+			animationSpec = if (isPinchingWebtoon) snap() else spring(),
+			label = "webtoon_pan_y",
 		)
 
 		LaunchedEffect(zoomCommandToken) {
@@ -2086,8 +2103,10 @@ private fun MangaReaderViewport(
 				val step = if (zoomCommandDelta > 0) 0.35f else -0.35f
 				val nextZoom = (webtoonZoom + step).coerceIn(0.65f, 3.5f)
 				webtoonZoom = nextZoom
-				val maxPan = ((nextZoom - 1f).coerceAtLeast(0f) * webtoonViewportWidthPx * 0.5f).coerceAtLeast(0f)
-				webtoonPanX = if (nextZoom <= 1.02f) 0f else webtoonPanX.coerceIn(-maxPan, maxPan)
+				val maxPanX = ((nextZoom - 1f).coerceAtLeast(0f) * webtoonViewportWidthPx * 0.5f).coerceAtLeast(0f)
+				val maxPanY = ((nextZoom - 1f).coerceAtLeast(0f) * webtoonViewportHeightPx * 0.5f).coerceAtLeast(0f)
+				webtoonPanX = if (nextZoom <= 1.02f) 0f else webtoonPanX.coerceIn(-maxPanX, maxPanX)
+				webtoonPanY = if (nextZoom <= 1.02f) 0f else webtoonPanY.coerceIn(-maxPanY, maxPanY)
 			}
 		}
 
@@ -2152,43 +2171,68 @@ private fun MangaReaderViewport(
 		BoxWithConstraints(
 			modifier = Modifier
 				.fillMaxSize()
-				.onSizeChanged { webtoonViewportWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+				.onSizeChanged {
+					webtoonViewportWidthPx = it.width.toFloat().coerceAtLeast(1f)
+					webtoonViewportHeightPx = it.height.toFloat().coerceAtLeast(1f)
+				}
 				.pointerInput(Unit) {
 					awaitEachGesture {
-						do {
-							val event = awaitPointerEvent()
-							if (event.changes.size >= 2) {
-								val zoomChange = event.calculateZoom()
-								val pan = event.calculatePan()
-								val nextZoom = (webtoonZoom * zoomChange).coerceIn(0.65f, 3.5f)
-								val maxPan = ((nextZoom - 1f).coerceAtLeast(0f) * size.width * 0.5f).coerceAtLeast(0f)
-								webtoonZoom = nextZoom
-								webtoonPanX = if (nextZoom <= 1.02f) 0f else (webtoonPanX + pan.x).coerceIn(-maxPan, maxPan)
-								event.changes.forEach { it.consume() }
-							} else if (webtoonZoom > 1.04f) {
-								val pan = event.calculatePan()
-								if (kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.15f) {
-									val maxPan = ((webtoonZoom - 1f) * size.width * 0.5f).coerceAtLeast(0f)
-									webtoonPanX = (webtoonPanX + pan.x).coerceIn(-maxPan, maxPan)
+						try {
+							do {
+								val event = awaitPointerEvent()
+								if (event.changes.size >= 2) {
+									isPinchingWebtoon = true
+									val zoomChange = event.calculateZoom()
+									val pan = event.calculatePan()
+									val nextZoom = (webtoonZoom * zoomChange).coerceIn(0.65f, 3.5f)
+									val maxPanX = ((nextZoom - 1f).coerceAtLeast(0f) * size.width * 0.5f).coerceAtLeast(0f)
+									val maxPanY = ((nextZoom - 1f).coerceAtLeast(0f) * size.height * 0.5f).coerceAtLeast(0f)
+									webtoonZoom = nextZoom
+									webtoonPanX = if (nextZoom <= 1.02f) 0f else (webtoonPanX + pan.x).coerceIn(-maxPanX, maxPanX)
+									webtoonPanY = if (nextZoom <= 1.02f) 0f else (webtoonPanY + pan.y).coerceIn(-maxPanY, maxPanY)
 									event.changes.forEach { it.consume() }
+								} else if (webtoonZoom > 1.04f) {
+									val pan = event.calculatePan()
+									val maxPanX = ((webtoonZoom - 1f) * size.width * 0.5f).coerceAtLeast(0f)
+									val maxPanY = ((webtoonZoom - 1f) * size.height * 0.5f).coerceAtLeast(0f)
+									val horizontalDominant = kotlin.math.abs(pan.x) > kotlin.math.abs(pan.y) * 1.15f
+									val atTopBound = !listState.canScrollBackward && pan.y > 0f
+									val atBottomBound = !listState.canScrollForward && pan.y < 0f
+									if (horizontalDominant || atTopBound || atBottomBound) {
+										isPinchingWebtoon = true
+										if (horizontalDominant) {
+											webtoonPanX = (webtoonPanX + pan.x).coerceIn(-maxPanX, maxPanX)
+										}
+										if (atTopBound || atBottomBound) {
+											webtoonPanY = (webtoonPanY + pan.y).coerceIn(-maxPanY, maxPanY)
+										}
+										event.changes.forEach { it.consume() }
+									}
 								}
-							}
-						} while (event.changes.any { it.pressed })
+							} while (event.changes.any { it.pressed })
+						} finally {
+							isPinchingWebtoon = false
+						}
 					}
 				}
 				.pointerInput(currentTapZoneMode, currentSmartZoom) {
 					detectTapGestures(
 						onDoubleTap = if (currentSmartZoom) {
 							{ offset ->
+								isPinchingWebtoon = false
 								if (webtoonZoom > 1.15f) {
 									webtoonZoom = 1f
 									webtoonPanX = 0f
+									webtoonPanY = 0f
 								} else {
 									val targetZoom = 2.0f
-									val maxPan = ((targetZoom - 1f) * size.width * 0.5f).coerceAtLeast(0f)
-									val focalPan = (size.width * 0.5f - offset.x) * (targetZoom - 1f)
+									val maxPanX = ((targetZoom - 1f) * size.width * 0.5f).coerceAtLeast(0f)
+									val maxPanY = ((targetZoom - 1f) * size.height * 0.5f).coerceAtLeast(0f)
+									val focalPanX = (size.width * 0.5f - offset.x) * (targetZoom - 1f)
+									val focalPanY = (size.height * 0.5f - offset.y) * (targetZoom - 1f)
 									webtoonZoom = targetZoom
-									webtoonPanX = focalPan.coerceIn(-maxPan, maxPan)
+									webtoonPanX = focalPanX.coerceIn(-maxPanX, maxPanX)
+									webtoonPanY = focalPanY.coerceIn(-maxPanY, maxPanY)
 								}
 							}
 						} else {
@@ -2196,7 +2240,7 @@ private fun MangaReaderViewport(
 						},
 						onLongPress = { offset ->
 							val unscaledY = if (webtoonZoom > 1.01f && size.height > 0) {
-								(offset.y - size.height * 0.5f) / webtoonZoom + size.height * 0.5f
+								(offset.y - webtoonPanY - size.height * 0.5f) / webtoonZoom + size.height * 0.5f
 							} else {
 								offset.y
 							}
@@ -2224,9 +2268,11 @@ private fun MangaReaderViewport(
 				modifier = Modifier
 					.fillMaxSize()
 					.graphicsLayer {
-						scaleX = animatedWebtoonZoom
-						scaleY = animatedWebtoonZoom
-						translationX = animatedWebtoonPanX
+						val z = if (isPinchingWebtoon) webtoonZoom else animatedWebtoonZoom
+						scaleX = z
+						scaleY = z
+						translationX = if (isPinchingWebtoon) webtoonPanX else animatedWebtoonPanX
+						translationY = if (isPinchingWebtoon) webtoonPanY else animatedWebtoonPanY
 					},
 			) {
 				items(
@@ -2461,7 +2507,7 @@ private fun MangaReaderViewport(
 						onFindAlternative = migrateAction,
 						modifier = Modifier.fillMaxSize(),
 					)
-					if (slot.isWidePage && uiState.wideSplitMode != WideSplitMode.OFF) {
+					if (showHud && slot.isWidePage && uiState.wideSplitMode != WideSplitMode.OFF) {
 						val isSplit = slot.splitHalf != null
 						val pillShape = NemuriTheme.pillShape()
 						Surface(
@@ -3129,9 +3175,9 @@ private fun NovelReaderViewport(
 
 	LaunchedEffect(listState, uiState.novelBlocks) {
 		onRegisterVolumeHandler { forward ->
-			val target = (listState.firstVisibleItemIndex + if (forward) 3 else -3)
-				.coerceIn(0, (uiState.novelBlocks.size - 1).coerceAtLeast(0))
-			coroutineScope.launch { listState.animateScrollToItem(target) }
+			val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
+			val deltaPx = viewportPx * 0.82f * if (forward) 1f else -1f
+			coroutineScope.launch { listState.animateScrollBy(deltaPx) }
 		}
 	}
 
@@ -3182,13 +3228,12 @@ private fun NovelReaderViewport(
 							when (resolveTapZoneAction(nx, ny, currentTapZoneMode, isRtl = false, isWebtoon = true)) {
 								TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
 								TapZoneAction.PREV -> {
-									val target = (listState.firstVisibleItemIndex - 4).coerceAtLeast(0)
-									coroutineScope.launch { listState.animateScrollToItem(target) }
+									val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
+									coroutineScope.launch { listState.animateScrollBy(-viewportPx * 0.82f) }
 								}
 								TapZoneAction.NEXT -> {
-									val maxIdx = (latestBlocksSize - 1).coerceAtLeast(0)
-									val target = (listState.firstVisibleItemIndex + 4).coerceAtMost(maxIdx)
-									coroutineScope.launch { listState.animateScrollToItem(target) }
+									val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
+									coroutineScope.launch { listState.animateScrollBy(viewportPx * 0.82f) }
 								}
 							}
 						},
@@ -5205,16 +5250,9 @@ private fun applyShaderToSsiv(
 	} else {
 		UpscaleEffect.MIN_SCALE
 	}
-	val rawDownscaleRatio = if (ssiv.sWidth > 0 && ssiv.width > 0) {
-		(ssiv.sWidth.toFloat() / ssiv.width.toFloat()).coerceAtLeast(1f)
-	} else {
-		1f
-	}
-	val effectiveAntiMoire = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && rawDownscaleRatio > 1.15f && !isPowerSave) {
-		((rawDownscaleRatio * 10f).roundToInt() / 10f)
-	} else {
-		1f
-	}
+	// SSIV already enables hardware mipmaps (setHasMipMap(true)) on decoded tiles; applying a
+	// screen-space blur after rasterization softens crisp text and 2x neural output.
+	val effectiveAntiMoire = 1f
 	val quantizedWarmth = (colorWarmth.coerceIn(0f, 1f) * 100f).roundToInt()
 	val desired = AppliedShaderState(
 		shaderKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && config.isActive && !isPowerSave) {

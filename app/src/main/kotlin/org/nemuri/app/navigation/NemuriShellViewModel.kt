@@ -20,18 +20,13 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ColorScheme
-import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
 import org.koitharu.kotatsu.history.data.HistoryRepository
-import org.koitharu.kotatsu.lnreader.LnPluginManager
-import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.settings.sources.catalog.ExtensionStoreManager
-import org.koitharu.kotatsu.sync.SyncFeature
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.nemuri.app.core.cache.ChapterPageManifestCache
 import org.nemuri.app.core.cache.MangaSeedCache
@@ -49,14 +44,6 @@ data class NemuriShellUiState(
 	val unreadFeedCount: Int = 0,
 	val hasExtensionUpdates: Boolean = false,
 	val recentReads: List<Manga> = emptyList(),
-	val libraryCount: Int = 0,
-	val enabledSourcesCount: Int = 0,
-	val installedExtensionsCount: Int = 0,
-	val failedExtensionsCount: Int = 0,
-	val installedLnPluginsCount: Int = 0,
-	val extensionStoresCount: Int = 0,
-	val roomSchemaVersion: Int = 0,
-	val syncAvailable: Boolean = SyncFeature.IS_AVAILABLE,
 )
 
 private data class ThemeAndBehaviorPrefs(
@@ -67,40 +54,27 @@ private data class ThemeAndBehaviorPrefs(
 	val isOnboardingCompleted: Boolean,
 )
 
-private data class ExtensionTelemetry(
-	val enabledSourcesCount: Int,
-	val installedExtensionsCount: Int,
-	val failedExtensionsCount: Int,
-	val installedLnPluginsCount: Int,
-	val extensionStoresCount: Int,
-)
-
 @HiltViewModel
 class NemuriShellViewModel @Inject constructor(
 	@ApplicationContext private val appContext: Context,
 	private val settings: AppSettings,
-	private val databaseProvider: Provider<MangaDatabase>,
 	private val mangaDataRepository: MangaDataRepository,
-	private val coverVaultManager: CoverVaultManager,
+	private val coverVaultManagerProvider: Provider<CoverVaultManager>,
 	trackingRepository: TrackingRepository,
 	extensionStoreManager: ExtensionStoreManager,
 	historyRepository: HistoryRepository,
-	favouritesRepository: FavouritesRepository,
-	sourcesRepository: MangaSourcesRepository,
-	mihonExtensionManager: MihonExtensionManager,
-	lnPluginManager: LnPluginManager,
+	favouritesRepositoryProvider: Provider<FavouritesRepository>,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
 	val navController = NemuriNavController()
-	private val schemaVersionFlow = MutableStateFlow(0)
 	private val onboardingGuardResolved = MutableStateFlow(settings.hasOnboardingDecisionRecorded)
 
 	init {
 		viewModelScope.launch(Dispatchers.IO) {
 			if (!settings.hasOnboardingDecisionRecorded) {
 				val hasExistingUserLibraryOrHistory = runCatching {
-					val favCount = favouritesRepository.observeMangaCount().first()
+					val favCount = favouritesRepositoryProvider.get().observeMangaCount().first()
 					val hasHistory = historyRepository.observeAll(1).first().isNotEmpty()
 					favCount > 0 || hasHistory
 				}.getOrDefault(false)
@@ -108,11 +82,6 @@ class NemuriShellViewModel @Inject constructor(
 					settings.isOnboardingCompleted = true
 				}
 				onboardingGuardResolved.value = true
-			}
-			runCatching {
-				databaseProvider.get().openHelper.readableDatabase.version
-			}.onSuccess { version ->
-				schemaVersionFlow.value = version
 			}
 		}
 	}
@@ -145,43 +114,22 @@ class NemuriShellViewModel @Inject constructor(
 		)
 	}
 
-	private val extensionTelemetryFlow = combine(
-		sourcesRepository.observeEnabledSources(),
-		mihonExtensionManager.installedExtensions,
-		mihonExtensionManager.failedExtensions,
-		lnPluginManager.sources,
-		extensionStoreManager.states,
-	) { enabledSources, installedMihon, failedMihon, lnSources, stores ->
-		ExtensionTelemetry(
-			enabledSourcesCount = enabledSources.size,
-			installedExtensionsCount = installedMihon.size,
-			failedExtensionsCount = failedMihon.size,
-			installedLnPluginsCount = lnSources.size,
-			extensionStoresCount = stores.size,
-		)
-	}
-
 	private val contentStatsFlow = combine(
 		trackingRepository.observeUnreadUpdatesCount(),
 		extensionStoreManager.hasUpdates,
 		historyRepository.observeAll(4),
-		favouritesRepository.observeMangaCount(),
-		schemaVersionFlow,
-	) { unreadFeed, hasUpdates, recent, libCount, schemaVer ->
+	) { unreadFeed, hasUpdates, recent ->
 		ContentTelemetry(
 			unreadFeedCount = unreadFeed,
 			hasExtensionUpdates = hasUpdates,
 			recentReads = recent,
-			libraryCount = libCount,
-			roomSchemaVersion = schemaVer,
 		)
 	}
 
 	val uiState: StateFlow<NemuriShellUiState> = combine(
 		prefStateFlow,
-		extensionTelemetryFlow,
 		contentStatsFlow,
-	) { prefs, ext, content ->
+	) { prefs, content ->
 		NemuriShellUiState(
 			themeMode = prefs.themeMode,
 			isAmoled = prefs.isAmoled,
@@ -191,14 +139,6 @@ class NemuriShellViewModel @Inject constructor(
 			unreadFeedCount = content.unreadFeedCount,
 			hasExtensionUpdates = content.hasExtensionUpdates,
 			recentReads = content.recentReads,
-			libraryCount = content.libraryCount,
-			enabledSourcesCount = ext.enabledSourcesCount,
-			installedExtensionsCount = ext.installedExtensionsCount,
-			failedExtensionsCount = ext.failedExtensionsCount,
-			installedLnPluginsCount = ext.installedLnPluginsCount,
-			extensionStoresCount = ext.extensionStoresCount,
-			roomSchemaVersion = content.roomSchemaVersion,
-			syncAvailable = SyncFeature.IS_AVAILABLE,
 		)
 	}
 		.flowOn(Dispatchers.IO)
@@ -220,10 +160,6 @@ class NemuriShellViewModel @Inject constructor(
 
 	fun completeOnboarding() {
 		settings.isOnboardingCompleted = true
-	}
-
-	fun resetOnboarding() {
-		settings.isOnboardingCompleted = false
 	}
 
 	fun toggleIncognito() {
@@ -258,7 +194,7 @@ class NemuriShellViewModel @Inject constructor(
 						context = appContext,
 						recentReads = uiState.value.recentReads,
 						isIncognito = isIncognito,
-						resolveCoverFile = { manga -> coverVaultManager.getShelfThumbFile(manga.coverUrl) },
+						resolveCoverFile = { manga -> coverVaultManagerProvider.get().getShelfThumbFile(manga.coverUrl) },
 					)
 				}
 		}
@@ -268,7 +204,5 @@ class NemuriShellViewModel @Inject constructor(
 		val unreadFeedCount: Int,
 		val hasExtensionUpdates: Boolean,
 		val recentReads: List<Manga>,
-		val libraryCount: Int,
-		val roomSchemaVersion: Int,
 	)
 }

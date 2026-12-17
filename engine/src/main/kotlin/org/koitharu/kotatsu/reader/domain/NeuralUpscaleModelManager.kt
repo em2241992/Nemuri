@@ -14,12 +14,14 @@ import okhttp3.Call
 import okhttp3.OkHttpClient
 import org.koitharu.kotatsu.ai.data.AiSecretStore
 import org.koitharu.kotatsu.ai.data.HuggingFaceDownloadHelper
+import org.koitharu.kotatsu.ai.data.ModelFileValidator
 import org.koitharu.kotatsu.core.network.BaseHttpClient
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.nemuri.app.core.ai.AiModelRegistry
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import javax.inject.Inject
@@ -154,6 +156,7 @@ class NeuralUpscaleModelManager @Inject constructor(
 				val downloadDest = if (isZipAsset) zipPartFile else partFile
 				var copied = 0L
 				var lastEmit = 0L
+				val directDigest = if (!isZipAsset) MessageDigest.getInstance("SHA-256") else null
 				val buffer = ByteArray(32 * 1024)
 				body.byteStream().use { input ->
 					FileOutputStream(downloadDest).use { output ->
@@ -161,6 +164,7 @@ class NeuralUpscaleModelManager @Inject constructor(
 							if (downloadCancelled) error("Download cancelled")
 							val read = input.read(buffer)
 							if (read < 0) break
+							directDigest?.update(buffer, 0, read)
 							output.write(buffer, 0, read)
 							copied += read
 							val now = System.currentTimeMillis()
@@ -194,6 +198,20 @@ class NeuralUpscaleModelManager @Inject constructor(
 					}
 				} else if (copied < MIN_VALID_MODEL_BYTES) {
 					error("Downloaded model file is invalid ($copied bytes)")
+				}
+
+				ModelFileValidator.validateFileHeader(partFile, entry.fileName)?.let { err ->
+					error(err)
+				}
+				if (!entry.expectedSha256.isNullOrBlank()) {
+					val actualSha = if (directDigest != null) {
+						ModelFileValidator.sha256Hex(directDigest.digest())
+					} else {
+						ModelFileValidator.sha256File(partFile)
+					}
+					ModelFileValidator.verifySha256(actualSha, entry.expectedSha256)?.let { err ->
+						error(err)
+					}
 				}
 
 				if (targetFile.exists()) targetFile.delete()
@@ -267,6 +285,9 @@ class NeuralUpscaleModelManager @Inject constructor(
 			val onnxFile = File(dir, "custom_upscaler.onnx")
 			val tfliteFile = File(dir, CUSTOM_TFLITE_FILE_NAME)
 			val targetFile = if (isTflite) tfliteFile else onnxFile
+			ModelFileValidator.validateFileHeader(stagingFile, targetFile.name)?.let { err ->
+				error(err)
+			}
 			val otherFile = if (isTflite) onnxFile else tfliteFile
 			otherFile.delete()
 			if (targetFile.exists()) targetFile.delete()
@@ -309,8 +330,12 @@ class NeuralUpscaleModelManager @Inject constructor(
 
 		fun normalizeModelId(modelId: String): String = when (modelId.trim()) {
 			"realcugan_2x_conservative" -> "real_cugan_2x_conservative"
-			"quicksrnet_medium_fp16", "quicksrnet_large_fp16" -> "quicksr_small_fp_tflite"
-			"quicksrnet_medium_int8", "quicksrnet_small_int8" -> "quicksr_small_int8_tflite"
+			"quicksr_small_fp_tflite",
+			"quicksr_small_int8_tflite",
+			"quicksrnet_medium_fp16",
+			"quicksrnet_large_fp16",
+			"quicksrnet_medium_int8",
+			"quicksrnet_small_int8", -> "span_2x_manga"
 			else -> modelId
 		}
 	}

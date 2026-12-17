@@ -219,9 +219,9 @@ internal fun LazyListScope.shadersAndPageTabContent(
 					color = NemuriTheme.colors.textPrimary,
 				)
 				Slider(
-					value = uiState.readerShaderStrength,
+					value = uiState.readerShaderStrength.coerceIn(0.3f, 1.0f),
 					onValueChange = viewModel::setReaderShaderStrength,
-					valueRange = 0f..1f,
+					valueRange = 0.3f..1f,
 					enabled = UpscaleEffect.isSupported && shaderFilterActive,
 					colors = SliderDefaults.colors(
 						thumbColor = NemuriTheme.colors.cyan,
@@ -433,7 +433,8 @@ internal fun LazyListScope.npuUpscalerTabContent(
 	viewModel: EnhanceHubViewModel,
 ) {
 	item {
-		HubSectionOverline("NEURAL 2X SUPER-RESOLUTION & 7-MODEL STUDIO")
+		val builtInUpscalerCount = AiModelRegistry.upscalerModels.count { it.downloadUrl != null }
+		HubSectionOverline("NEURAL 2X SUPER-RESOLUTION & $builtInUpscalerCount-MODEL STUDIO")
 	}
 
 	item {
@@ -526,7 +527,7 @@ internal fun LazyListScope.npuUpscalerTabContent(
 				HubLabeledChipRow(
 					title = "Look-Ahead Queue",
 					subtitle = "Rolling buffer pages prioritized below active page",
-					options = listOf(0 to "Off (Default)", 1 to "1 pg", 2 to "2 pgs", 3 to "3 pgs"),
+					options = listOf(0 to "Off", 1 to "1 pg (Default)", 2 to "2 pgs", 3 to "3 pgs"),
 					selected = uiState.npuLookaheadPages,
 					enabled = uiState.isNeuralUpscaleSupported,
 					onSelect = viewModel::setNpuLookaheadPages,
@@ -575,9 +576,10 @@ internal fun LazyListScope.npuUpscalerTabContent(
 					verticalArrangement = Arrangement.spacedBy(6.dp),
 				) {
 					listOf(
-						"span_2x_manga" to "SPAN 2x Manga",
 						"real_cugan_2x_conservative" to "Real-CUGAN 2x",
+						"swin_unet_art_scan_2x" to "Swin-UNet Scan",
 						"waifu2x_cunet_art_2x" to "Waifu2x CUNet",
+						"span_2x_manga" to "SPAN 2x",
 					).forEach { (id, label) ->
 						val selected = uiState.neuralMangaDefaultModelId == id
 						val shape = NemuriTheme.pillShape()
@@ -610,8 +612,8 @@ internal fun LazyListScope.npuUpscalerTabContent(
 					verticalArrangement = Arrangement.spacedBy(6.dp),
 				) {
 					listOf(
+						"span_2x_manga" to "SPAN 2x Color",
 						"real_cugan_2x_conservative" to "Real-CUGAN 2x",
-						"quicksr_small_fp_tflite" to "QuickSRNet FP16",
 						"waifu2x_cunet_art_2x" to "Waifu2x CUNet",
 					).forEach { (id, label) ->
 						val selected = uiState.neuralWebtoonDefaultModelId == id
@@ -643,7 +645,8 @@ internal fun LazyListScope.npuUpscalerTabContent(
 				viewModel.importCustomNeuralModel(uri)
 			}
 		}
-		SettingsGroupCard("Inline 7-Model Catalog (${AiModelRegistry.upscalerModels.size} Built-In + Custom)") {
+		val builtInCount = AiModelRegistry.upscalerModels.count { it.downloadUrl != null }
+		SettingsGroupCard("Neural Upscaler Catalog ($builtInCount Built-In + Custom)") {
 			val dlState = uiState.neuralDownloadState
 			dlState.error?.takeIf { it.isNotBlank() }?.let { dlError ->
 				Text(
@@ -1527,6 +1530,19 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 													modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
 												)
 											}
+											if (item.supportsVision) {
+												Surface(
+													color = NemuriTheme.colors.tealContainer.copy(alpha = 0.7f),
+													shape = NemuriTheme.pillShape(),
+												) {
+													Text(
+														text = "VISION",
+														style = MaterialTheme.typography.labelSmall,
+														color = NemuriTheme.colors.cyan,
+														modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+													)
+												}
+											}
 											if (item.isRecommended) {
 												Surface(
 													color = NemuriTheme.colors.healthy.copy(alpha = 0.16f),
@@ -1555,12 +1571,21 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 												verticalAlignment = Alignment.CenterVertically,
 												horizontalArrangement = Arrangement.spacedBy(2.dp),
 											) {
-												TextButton(onClick = { viewModel.selectLocalModel(item.id) }) {
+												if (item.isEmbeddingModel) {
 													Text(
-														text = if (item.isSelected) "Active" else "Use",
-														color = if (item.isSelected) NemuriTheme.colors.healthy else NemuriTheme.colors.cyan,
+														text = "Auto",
 														style = MaterialTheme.typography.labelMedium,
+														color = NemuriTheme.colors.healthy,
+														modifier = Modifier.padding(horizontal = 8.dp),
 													)
+												} else {
+													TextButton(onClick = { viewModel.selectLocalModel(item.id) }) {
+														Text(
+															text = if (item.isSelected) "Active" else "Use",
+															color = if (item.isSelected) NemuriTheme.colors.healthy else NemuriTheme.colors.cyan,
+															style = MaterialTheme.typography.labelMedium,
+														)
+													}
 												}
 												IconButton(
 													onClick = { viewModel.deleteLocalModel(item.id) },

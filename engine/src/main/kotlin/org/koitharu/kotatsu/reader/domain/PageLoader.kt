@@ -574,7 +574,7 @@ class PageLoader @Inject constructor(
 				// Add extension-provided headers (e.g. Referer) before setting Accept,
 				// so our Accept always wins if the extension also sets one.
 				extraHeaders?.forEach { (name, value) -> addHeader(name, value) }
-				header(CommonHeaders.ACCEPT, "image/webp,image/png;q=0.9,image/jpeg,*/*;q=0.8")
+				header(CommonHeaders.ACCEPT, "image/jxl,image/avif,image/webp,image/png;q=0.9,image/jpeg;q=0.85,*/*;q=0.8")
 			}
 			.cacheControl(CommonHeaders.CACHE_CONTROL_NO_STORE)
 			.tag(MangaSource::class.java, mangaSource)

@@ -206,7 +206,7 @@ class ReplicaApplier @Inject constructor(
 		}
 
 		inChunks(changes.scrobblings.upserts) { s ->
-			if (!canWrite(SyncTriggers.SCROBBLINGS, s.key, s.v)) return@inChunks
+			if (!canWrite(SyncTriggers.SCROBBLINGS, s.key, s.v) || !ensureManga(s.mangaId)) return@inChunks
 			database.getScrobblingDao().upsert(
 				ScrobblingEntity(s.scrobbler, s.id, s.mangaId, s.targetId, s.status, s.chapter, s.comment, s.rating),
 			)

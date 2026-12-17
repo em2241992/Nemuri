@@ -92,8 +92,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clipToBounds
-import kotlin.math.roundToInt
 import org.nemuri.app.ui.components.NemuriCenteredDialog
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -155,6 +153,7 @@ fun LibraryScreen(
 	onOpenExplore: () -> Unit,
 	onOpenSettings: () -> Unit,
 	onOpenMigrate: (Long) -> Unit = {},
+	onOpenBatchMigrate: (List<Long>) -> Unit = {},
 	viewModel: LibraryViewModel = viewModel(),
 ) {
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -544,7 +543,7 @@ fun LibraryScreen(
 			) {
 			when {
 				!uiState.isLoaded -> {
-					NemuriLoadingState(message = "Loading libraryâ€¦")
+					NemuriLoadingState(message = "Loading library…")
 				}
 
 				uiState.items.isEmpty() -> {
@@ -604,7 +603,7 @@ fun LibraryScreen(
 									progress = item.progress,
 									isSelected = selected,
 									isDownloaded = item.isDownloaded,
-									tagsSummary = item.manga.tags.take(3).joinToString(" â€¢ ") { it.title }.takeIf { it.isNotBlank() },
+									tagsSummary = item.manga.tags.take(3).joinToString(" • ") { it.title }.takeIf { it.isNotBlank() },
 									sharedCoverKey = shareKey,
 									onClick = {
 										if (isSelectionMode) {
@@ -793,14 +792,18 @@ fun LibraryScreen(
 						label = "Download",
 						onClick = viewModel::downloadSelected,
 					)
-					if (uiState.selectedIds.size == 1) {
-						val firstId = uiState.selectedIds.first()
+					if (uiState.selectedIds.isNotEmpty()) {
+						val selectedSnapshot = uiState.selectedIds.toList()
 						ContextualBarAction(
 							icon = Icons.Default.SwapHoriz,
-							label = "Migrate",
+							label = if (selectedSnapshot.size == 1) "Migrate" else "Batch Migrate",
 							onClick = {
 								viewModel.clearSelection()
-								onOpenMigrate(firstId)
+								if (selectedSnapshot.size == 1) {
+									onOpenMigrate(selectedSnapshot.first())
+								} else {
+									onOpenBatchMigrate(selectedSnapshot)
+								}
 							},
 						)
 					}
@@ -819,7 +822,7 @@ fun LibraryScreen(
 		val isVisualDiagram = layoutPrefs.selectionMenuStyle == SelectionMenuStyle.VISUAL_DIAGRAM
 		NemuriModalSheet(
 			title = "Library Display",
-			subtitle = "${uiState.items.size} title(s) â€¢ ${effectiveCardStyle.label}",
+			subtitle = "${uiState.items.size} title(s) • ${effectiveCardStyle.label}",
 			onDismiss = { showDisplaySheet = false },
 		) {
 			Column(
@@ -938,7 +941,7 @@ fun LibraryScreen(
 							val (style, listMode, shortLabel) = triple
 							val selected = effectiveCardStyle == style
 							LibrarySheetCompactRow(
-								label = "$shortLabel â€” $sub",
+								label = "$shortLabel — $sub",
 								selected = selected,
 								onClick = {
 									appSettings.mangaCardStyle = style
@@ -1209,7 +1212,7 @@ fun LibraryScreen(
 				)
 				val sortChoices = listOf(
 					ListSortOrder.NEWEST to "Date Added",
-					ListSortOrder.ALPHABETIC to "Alphabetical Aâ€“Z",
+					ListSortOrder.ALPHABETIC to "Alphabetical A–Z",
 					ListSortOrder.LAST_READ to "Last Read",
 					ListSortOrder.NEW_CHAPTERS to "Unread / New Chapters",
 					ListSortOrder.LATEST_CHAPTER to "Latest Chapter",

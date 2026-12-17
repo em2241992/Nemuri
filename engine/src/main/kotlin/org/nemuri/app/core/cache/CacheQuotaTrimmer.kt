@@ -145,12 +145,8 @@ object CacheQuotaTrimmer {
 				nowMs = nowMs,
 				graceMs = graceMs,
 			)
-			freed += trimDirectoriesToQuota(
-				dirs = resolvePageCacheDirs(appCtx),
-				maxBytes = MAX_PAGE_CACHE_BYTES,
-				nowMs = nowMs,
-				graceMs = graceMs,
-			)
+			// Page cache (CacheDir.PAGES) is managed by LocalStorageCache (DiskLruCache) with its own
+			// journal; deleting raw files externally corrupts the LRU index.
 			val activeHashes = protectedCoverHashes ?: resolveProtectedLibraryCoverHashes(appCtx)
 			freed += trimOrphanCovers(
 				context = appCtx,
@@ -301,13 +297,12 @@ object CacheQuotaTrimmer {
 				context.applicationContext,
 				CacheQuotaDbEntryPoint::class.java,
 			).mangaDatabase()
-			val seeds = db.getFavouritesDao().findDuplicateSeeds()
-			val mangaDao = db.getMangaDao()
-			val hashes = HashSet<String>(seeds.size)
-			for (seed in seeds) {
-				val coverUrl = mangaDao.find(seed.mangaId)?.toManga()?.coverUrl?.trim()
-				if (!coverUrl.isNullOrEmpty()) {
-					hashes.add(sha256Hex(coverUrl))
+			val coverUrls = db.getFavouritesDao().findFavouriteCoverUrls()
+			val hashes = HashSet<String>(coverUrls.size)
+			for (rawUrl in coverUrls) {
+				val trimmed = rawUrl.trim()
+				if (trimmed.isNotEmpty()) {
+					hashes.add(sha256Hex(trimmed))
 				}
 			}
 			hashes

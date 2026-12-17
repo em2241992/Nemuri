@@ -41,7 +41,9 @@ class MangaQueryBuilder(
 	}
 
 	fun build() = buildString {
-		append("SELECT * FROM ")
+		append("SELECT ")
+		append(table)
+		append(".* FROM ")
 		append(table)
 		extraJoins?.let {
 			append(' ')

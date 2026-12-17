@@ -43,6 +43,7 @@ import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.core.util.ext.mangaExtra
 import org.koitharu.kotatsu.core.util.ext.stableMangaCoverKey
 import org.koitharu.kotatsu.core.util.ext.toBitmapOrNull
+import org.koitharu.kotatsu.favourites.data.toManga
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
@@ -100,8 +101,8 @@ class CoverVaultManager @Inject constructor(
 	private val databaseProvider: Provider<MangaDatabase>,
 	private val imageLoaderProvider: Provider<ImageLoader>,
 	private val mangaDataRepositoryProvider: Provider<MangaDataRepository>,
-	private val modelManager: NeuralUpscaleModelManager,
-	private val runner: NeuralUpscaleRunner,
+	private val modelManagerProvider: Provider<NeuralUpscaleModelManager>,
+	private val runnerProvider: Provider<NeuralUpscaleRunner>,
 ) {
 
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
@@ -221,11 +222,13 @@ class CoverVaultManager @Inject constructor(
 	}
 
 	suspend fun optimizeAndDedupeLibraryCovers(): CoverOptimizeResult = withContext(Dispatchers.IO) {
-		val seeds = databaseProvider.get().getFavouritesDao().findDuplicateSeeds()
-		val activeHashes = HashSet<String>(seeds.size)
+		val favourites = databaseProvider.get().getFavouritesDao().findAll()
+		val activeHashes = HashSet<String>(favourites.size)
 		var created = 0
-		for (seed in seeds) {
-			val full = databaseProvider.get().getMangaDao().find(seed.mangaId)?.toManga() ?: continue
+		val seenMangaIds = HashSet<Long>(favourites.size)
+		for (fav in favourites) {
+			if (!seenMangaIds.add(fav.manga.id)) continue
+			val full = fav.toManga()
 			val url = full.coverUrl?.trim()?.takeIf { it.isNotEmpty() } ?: continue
 			val hash = sha256Hex(url)
 			activeHashes.add(hash)
@@ -270,13 +273,23 @@ class CoverVaultManager @Inject constructor(
 	suspend fun restoreCover2x(sourceFile: File): CoverRestoreResult? = withContext(Dispatchers.Default) {
 		val decoded = decodeBoundedCover(sourceFile, MAX_RESTORE_INPUT_SIDE) ?: return@withContext null
 		try {
+			val runner = runnerProvider.get()
+			val modelManager = modelManagerProvider.get()
 			// Tier 1: NPU
 			if (runner.isSupported) {
-				val npuModel = findDownloadedModel(listOf("waifu2x_cunet_art_2x", "real_cugan_2x_conservative"))
+				val npuModel = findDownloadedModel(
+					modelManager,
+					listOf("span_2x_manga", "waifu2x_cunet_art_2x", "real_cugan_2x_conservative", "swin_unet_art_scan_2x"),
+				)
 					?: modelManager.resolveActiveReadyModel(isWebtoon = false)
 				if (npuModel != null) {
 					val out = runCatchingCancellable {
-						runner.upscaleBitmap2x(decoded, npuModel.second, NeuralAccelerator.NPU)
+						runner.upscaleBitmap2x(
+							decoded,
+							npuModel.second,
+							NeuralAccelerator.NPU,
+							expectedScale = npuModel.first.nativeScale,
+						)
 					}.getOrNull()
 					if (out != null) {
 						return@withContext CoverRestoreResult(
@@ -288,11 +301,19 @@ class CoverVaultManager @Inject constructor(
 				}
 
 				// Tier 2: GPU Compute
-				val gpuModel = findDownloadedModel(listOf("span_2x_manga", "quicksr_small_fp_tflite"))
+				val gpuModel = findDownloadedModel(
+					modelManager,
+					listOf("span_2x_manga", "waifu2x_cunet_art_2x", "real_cugan_2x_conservative"),
+				)
 					?: modelManager.resolveActiveReadyModel(isWebtoon = false)
 				if (gpuModel != null) {
 					val out = runCatchingCancellable {
-						runner.upscaleBitmap2x(decoded, gpuModel.second, NeuralAccelerator.GPU)
+						runner.upscaleBitmap2x(
+							decoded,
+							gpuModel.second,
+							NeuralAccelerator.GPU,
+							expectedScale = gpuModel.first.nativeScale,
+						)
 					}.getOrNull()
 					if (out != null) {
 						return@withContext CoverRestoreResult(
@@ -311,17 +332,25 @@ class CoverVaultManager @Inject constructor(
 					return@withContext CoverRestoreResult(
 						bitmap = shaderOut,
 						tierLabel = "Tier 3 • GPU Shader 2x",
-						backendLabel = "ArtCNN + Crisp Ink",
+						backendLabel = "ArtCNN 2x",
 					)
 				}
 			}
 
-			// Tier 4: CPU Floor (INT8 neural model if present, else Lanczos-3 + Unsharp Mask)
+			// Tier 4: CPU Floor (neural model if present, else Lanczos-3 + Unsharp Mask)
 			if (runner.isSupported) {
-				val cpuModel = findDownloadedModel(listOf("quicksr_small_int8_tflite"))
+				val cpuModel = findDownloadedModel(
+					modelManager,
+					listOf("span_2x_manga", "real_cugan_2x_conservative", "waifu2x_cunet_art_2x"),
+				)
 				if (cpuModel != null) {
 					val cpuNeuralOut = runCatchingCancellable {
-						runner.upscaleBitmap2x(decoded, cpuModel.second, NeuralAccelerator.CPU)
+						runner.upscaleBitmap2x(
+							decoded,
+							cpuModel.second,
+							NeuralAccelerator.CPU,
+							expectedScale = cpuModel.first.nativeScale,
+						)
 					}.getOrNull()
 					if (cpuNeuralOut != null) {
 						return@withContext CoverRestoreResult(
@@ -588,7 +617,7 @@ class CoverVaultManager @Inject constructor(
 		}
 	}
 
-	private fun findDownloadedModel(candidateIds: List<String>) =
+	private fun findDownloadedModel(modelManager: NeuralUpscaleModelManager, candidateIds: List<String>) =
 		candidateIds.firstNotNullOfOrNull { id ->
 			val entry = modelManager.catalog.firstOrNull { it.id == id } ?: return@firstNotNullOfOrNull null
 			val file = modelManager.getModelFile(id) ?: return@firstNotNullOfOrNull null
@@ -617,7 +646,7 @@ class CoverVaultManager @Inject constructor(
 		if (targetW <= 0 || targetH <= 0 || targetW.toLong() * targetH.toLong() > MAX_RESTORED_PIXELS) return null
 		val effect = UpscaleEffect.create(
 			scale = 2.0f,
-			config = ReaderShaderConfig(preset = ReaderShaderPreset.ARTCNN, inkLevels = true, strength = 0.85f),
+			config = ReaderShaderConfig(preset = ReaderShaderPreset.ARTCNN, inkLevels = false, strength = 0.65f),
 		) ?: return null
 		val argb = if (source.config == Bitmap.Config.ARGB_8888) {
 			source

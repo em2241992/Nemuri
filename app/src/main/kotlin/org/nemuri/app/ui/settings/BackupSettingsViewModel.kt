@@ -25,6 +25,8 @@ import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.backup.local.domain.ExternalBackupStorage
 import org.koitharu.kotatsu.backup.local.ui.periodical.PeriodicalBackupWorker
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationUseCase
+import org.koitharu.kotatsu.kotatsumigration.ui.KotatsuMigrationService
 import org.nemuri.app.ui.components.NemuriToastManager
 import java.io.IOException
 import java.util.zip.ZipInputStream
@@ -61,6 +63,7 @@ class BackupSettingsViewModel @Inject constructor(
 	private val mihonBackupExporterProvider: Provider<MihonBackupExporter>,
 	private val externalBackupStorageProvider: Provider<ExternalBackupStorage>,
 	private val periodicalBackupScheduler: PeriodicalBackupWorker.Scheduler,
+	private val kotatsuMigrationUseCaseProvider: Provider<KotatsuMigrationUseCase>,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
@@ -180,16 +183,33 @@ class BackupSettingsViewModel @Inject constructor(
 						)
 					}
 					val sectionsToRestore = selectedSections + BackupSection.INDEX
-					input.buffered().use { stream ->
+					val composite = input.buffered().use { stream ->
 						ZipInputStream(stream).use { zip ->
 							localBackupRepositoryProvider.get().restoreBackup(zip, sectionsToRestore, collector)
 						}
 					}
+					val legacyKotatsuCount = if (!composite.isAllFailed) {
+						runCatching {
+							val candidates = kotatsuMigrationUseCaseProvider.get().scan()
+							if (candidates.isNotEmpty()) {
+								KotatsuMigrationService.start(context.applicationContext)
+							}
+							candidates.size
+						}.getOrDefault(0)
+					} else {
+						0
+					}
+					composite to legacyKotatsuCount
 				}
 			}
-			result.onSuccess { composite ->
+			result.onSuccess { (composite, legacyKotatsuCount) ->
+				val migrationNote = if (legacyKotatsuCount > 0) {
+					" Started migrating $legacyKotatsuCount legacy Kotatsu title(s) to Mihon extensions."
+				} else {
+					""
+				}
 				val summary = when {
-					composite.isAllSuccess -> "Restored backup (${composite.size} entries processed)."
+					composite.isAllSuccess -> "Restored backup (${composite.size} entries processed).$migrationNote"
 					composite.isAllFailed -> {
 						val reason = composite.failures.firstOrNull()?.localizedMessage
 						if (!reason.isNullOrBlank()) {
@@ -198,7 +218,7 @@ class BackupSettingsViewModel @Inject constructor(
 							"Restore failed (${composite.failures.size} error(s))."
 						}
 					}
-					else -> "Restored with ${composite.failures.size} warning(s) out of ${composite.size} entries."
+					else -> "Restored with ${composite.failures.size} warning(s) out of ${composite.size} entries.$migrationNote"
 				}
 				workingState.value = workingState.value.copy(
 					isWorking = false,
