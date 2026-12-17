@@ -349,6 +349,13 @@ fun ReaderEnhanceSheet(
 						style = MaterialTheme.typography.labelLarge,
 						color = primary,
 					)
+					if (uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel && uiState.shaderConfig.preset != ReaderShaderPreset.OFF) {
+						Text(
+							text = "Auto-bypassed on NPU 2x pages (applies to raw / >1400px pages only to avoid double-upscaling lag)",
+							style = MaterialTheme.typography.labelSmall,
+							color = NemuriTheme.colors.textMuted,
+						)
+					}
 					Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
 						ReaderShaderPreset.entries.chunked(2).forEach { rowPresets ->
 							Row(

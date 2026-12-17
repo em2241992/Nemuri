@@ -60,4 +60,40 @@ class TitleSignatureParserTest {
 		assertFalse(TitleSignatureParser.hasAuthorConflict(tokensA, tokensB))
 		assertTrue(TitleSignatureParser.hasAuthorConflict(tokensA, tokensC))
 	}
+
+	@Test
+	fun midTitleParentheticalLikeMotoIsPreservedAndFlaggedAsSpinoff() {
+		val moto = TitleSignatureParser.parse("Karakai Jouzu no (Moto) Takagi-san")
+		val base = TitleSignatureParser.parse("Karakai Jouzu no Takagi-san")
+
+		assertFalse(moto.cleanCoreTitle == base.cleanCoreTitle)
+		assertTrue(EditionFlag.SPINOFF in moto.editionFlags)
+		assertTrue(TitleSignatureParser.isHardVeto(false, false, moto, base))
+	}
+
+	@Test
+	fun magazineAndPreSerializedBracketsRouteToOriginVariantEdition() {
+		val mag = TitleSignatureParser.parse("Ienai Himitsu No Aishikata (Magazine)")
+		val magBase = TitleSignatureParser.parse("Ienai Himitsu No Aishikata")
+		assertEquals(magBase.cleanCoreTitle, mag.cleanCoreTitle)
+		assertTrue(EditionFlag.ORIGIN_VARIANT in mag.editionFlags)
+		assertTrue(TitleSignatureParser.hasEditionDifference(mag, magBase))
+
+		val pre = TitleSignatureParser.parse("Shokuba no Onnanoko ni Toushi Suru Hanashi (Pre-Serialized)")
+		val preBase = TitleSignatureParser.parse("Shokuba no Onnanoko ni Toushi Suru Hanashi")
+		assertEquals(preBase.cleanCoreTitle, pre.cleanCoreTitle)
+		assertTrue(EditionFlag.ORIGIN_VARIANT in pre.editionFlags)
+		assertTrue(TitleSignatureParser.hasEditionDifference(pre, preBase))
+	}
+
+	@Test
+	fun strictSubtitleExtensionDetectsSequelSubtitleWithoutBreakingTranslations() {
+		val orig = TitleSignatureParser.parse("Masamune-kun no Revenge")
+		val seq = TitleSignatureParser.parse("Masamune-kun no Revenge -engagement-")
+		val enTrans = TitleSignatureParser.parse("The Person Sitting Next to Me Looking at Me with Perverted Eyes")
+		val jpTrans = TitleSignatureParser.parse("Tonari no Seki no Yatsu ga Souiu Me de Mitekuru")
+
+		assertTrue(TitleSignatureParser.hasStrictSubtitleExtension(orig, seq))
+		assertFalse(TitleSignatureParser.hasStrictSubtitleExtension(enTrans, jpTrans))
+	}
 }

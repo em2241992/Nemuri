@@ -129,6 +129,7 @@ object UpscaleEffect {
 		scale: Float,
 		config: ReaderShaderConfig,
 		antiMoireDownscaleRatio: Float = 1f,
+		preferSinglePass: Boolean = false,
 	): RenderEffect? = runCatching {
 		if (!config.isActive && antiMoireDownscaleRatio <= 1.15f) return null
 		val strength = config.strength.coerceIn(0.3f, 1.0f)
@@ -161,7 +162,7 @@ object UpscaleEffect {
 		when (config.preset) {
 			ReaderShaderPreset.OFF -> Unit
 			ReaderShaderPreset.ANIME4K -> {
-				val passes = if (scale >= 3f) 3 else 2
+				val passes = if (preferSinglePass) 1 else if (scale >= 3f) 3 else 2
 				repeat(passes) {
 					appendPass(ANIME4K_AGSL) {
 						setFloatUniform("strength", strength)
@@ -172,9 +173,11 @@ object UpscaleEffect {
 
 			ReaderShaderPreset.ARTCNN -> {
 				// Pass 1: Structure-tensor directional line-art interpolation preserving natural stroke weights
-				appendPass(ARTCNN_DIRECTIONAL_AGSL) {
-					setFloatUniform("strength", strength)
-					setFloatUniform("px", px)
+				if (!preferSinglePass) {
+					appendPass(ARTCNN_DIRECTIONAL_AGSL) {
+						setFloatUniform("strength", strength)
+						setFloatUniform("px", px)
+					}
 				}
 				// Pass 2: CNN-style anti-ringing residual feature refinement protecting fine text & screentones
 				appendPass(ARTCNN_RESIDUAL_AGSL) {
@@ -185,8 +188,10 @@ object UpscaleEffect {
 
 			ReaderShaderPreset.FSR_1 -> {
 				// EASU edge-directed smoothing/interpolation pass
-				appendPass(FSR_EASU_AGSL) {
-					setFloatUniform("px", px)
+				if (!preferSinglePass) {
+					appendPass(FSR_EASU_AGSL) {
+						setFloatUniform("px", px)
+					}
 				}
 				// RCAS Robust Contrast-Adaptive Sharpening pass (halo-free)
 				appendPass(FSR_RCAS_AGSL) {

@@ -192,6 +192,7 @@ class LibraryDuplicateCache @Inject constructor(
 			val crosswalkBridges = runCatching { db.getCrosswalkDao().findAllBridges() }.getOrDefault(emptyList())
 			val trackerMap = HashMap<Long, MutableSet<Long>>()
 			for (row in scrobbleRows) {
+				if (row.targetId <= 0L) continue
 				val key = (row.scrobbler.toLong() shl 48) xor row.targetId
 				trackerMap.getOrPut(row.mangaId) { HashSet(2) }.add(key)
 			}
@@ -321,20 +322,17 @@ class LibraryDuplicateCache @Inject constructor(
 						}
 						val sharesTracker = isTrackerBucket ||
 							(pa.trackers.isNotEmpty() && pb.trackers.any { it in pa.trackers })
-						if (!sharesTracker && TitleSignatureParser.hasAuthorConflict(pa.authorTokens, pb.authorTokens)) {
+						if (TitleSignatureParser.hasAuthorConflict(pa.authorTokens, pb.authorTokens)) {
 							continue
 						}
-						var hasValidCoreMatch = sharesTracker
-						if (!sharesTracker) {
-							hasValidCoreMatch = pa.allSigs.any { sigA ->
-								pb.allSigs.any { sigB ->
-									sigA.cleanCoreTitle.isNotBlank() &&
-										sigA.cleanCoreTitle == sigB.cleanCoreTitle &&
-										!TitleSignatureParser.isHardVeto(pa.isNovel, pb.isNovel, sigA, sigB)
-								}
+						val hasValidCoreMatch = pa.allSigs.any { sigA ->
+							pb.allSigs.any { sigB ->
+								sigA.cleanCoreTitle.isNotBlank() &&
+									sigA.cleanCoreTitle == sigB.cleanCoreTitle &&
+									!TitleSignatureParser.isHardVeto(pa.isNovel, pb.isNovel, sigA, sigB)
 							}
-							if (!hasValidCoreMatch && !isCrosswalkBucket) continue
 						}
+						if (!sharesTracker && !hasValidCoreMatch && !isCrosswalkBucket) continue
 
 						val key = pairKey(pa.mangaId, pb.mangaId)
 						if (!seenPairKeys.add(key)) continue
@@ -352,6 +350,16 @@ class LibraryDuplicateCache @Inject constructor(
 								bucket = DuplicateConfidenceBucket.EDITIONS_VARIANTS,
 								reason = reason,
 								isEditionVariant = true,
+							)
+						} else if (sharesTracker && !hasValidCoreMatch &&
+							TitleSignatureParser.hasStrictSubtitleExtension(pa.primarySig, pb.primarySig)
+						) {
+							tier1CrosswalkReviewRaw += RawPair(
+								idxA = pa.index,
+								idxB = pb.index,
+								bucket = DuplicateConfidenceBucket.NEEDS_REVIEW,
+								reason = "Shared Tracker • Subtitle Differs",
+								isEditionVariant = false,
 							)
 						} else if (isCrosswalkBucket && !sharesTracker && !hasValidCoreMatch) {
 							tier1CrosswalkReviewRaw += RawPair(

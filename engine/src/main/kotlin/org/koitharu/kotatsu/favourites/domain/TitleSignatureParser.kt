@@ -46,7 +46,12 @@ object TitleSignatureParser {
 	)
 
 	private val ORIGIN_VARIANT_REGEX = Regex(
-		"""\b(original[\s-]*webcomic|web[\s-]*comic|pre[\s-]*seriali[sz]ation|one[\s-]*shot|oneshot|pilot(?:\s+chapter|\s+ver\.?)?|draft[\s-]*version|prototype)\b""",
+		"""\b(original[\s-]*webcomic|web[\s-]*comic|pre[\s-]*seriali[sz](?:ation|ed)|one[\s-]*shot|oneshot|pilot(?:\s+chapter|\s+ver\.?)?|draft[\s-]*version|prototype)\b""",
+		RegexOption.IGNORE_CASE,
+	)
+
+	private val BRACKET_ORIGIN_EDITION_REGEX = Regex(
+		"""^(?:magazine|seriali[sz](?:ation|ed)|pre[\s-]*seriali[sz](?:ation|ed)|tankou?bon|web[\s-]*(?:comic|ver\.?|version|edition)|twitter|pixiv|doujin(?:shi)?|self[\s-]*published)(?:\s+(?:ver\.?|version|edition))?$""",
 		RegexOption.IGNORE_CASE,
 	)
 
@@ -101,6 +106,7 @@ object TitleSignatureParser {
 	)
 
 	private val STOP_WORDS = setOf("the", "a", "an")
+	private val BRACKET_NOISE_LANG_TOKENS = setOf("en", "eng", "jp", "jpn", "kr", "kor", "cn", "chn", "raw", "scan", "scans")
 	private val APOSTROPHE_REGEX = Regex("""['’`]""")
 	private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{N}]+""")
 	private val WHITESPACE_REGEX = Regex("""\s+""")
@@ -191,18 +197,52 @@ object TitleSignatureParser {
 			working = COLON_RE_REGEX.replace(working, " ")
 		}
 
-		// Strip bracketed annotations while preserving sequel, year, and novel/edition markers
-		working = BRACKET_SEGMENT_REGEX.replace(working) { match ->
+		// Strip bracketed annotations while preserving sequel, year, edition markers, and mid-title parentheticals
+		val workingSnapshot = working
+		working = BRACKET_SEGMENT_REGEX.replace(workingSnapshot) { match ->
 			val inner = match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.trim().orEmpty()
 			val sequelInside = extractSequelMarker(inner)
+			val isOriginInside = BRACKET_ORIGIN_EDITION_REGEX.matches(inner)
+			if (isOriginInside) {
+				flags.add(EditionFlag.ORIGIN_VARIANT)
+			}
+			val isYearInside = BRACKET_YEAR_REGEX.matches(inner)
+			val isSequelNumInside = BRACKET_SEQUEL_NUM_REGEX.matches(inner)
 			if (sequelInside != null && partMarker == null) {
 				partMarker = sequelInside
-			} else if (BRACKET_YEAR_REGEX.matches(inner) && yearMarker == null) {
+			} else if (isYearInside && yearMarker == null) {
 				yearMarker = inner
-			} else if (BRACKET_SEQUEL_NUM_REGEX.matches(inner) && partMarker == null) {
+			} else if (isSequelNumInside && partMarker == null) {
 				partMarker = romanToIntString(inner)
 			}
-			" "
+
+			val innerWords = inner
+				.lowercase(Locale.ROOT)
+				.replace(NON_ALNUM_REGEX, " ")
+				.trim()
+				.split(WHITESPACE_REGEX)
+				.filter { it.isNotBlank() }
+			val isKnownMetadataBracket = sequelInside != null ||
+				isYearInside ||
+				isSequelNumInside ||
+				isOriginInside ||
+				COLORED_REGEX.containsMatchIn(inner) ||
+				UNCENSORED_REGEX.containsMatchIn(inner) ||
+				ORIGIN_VARIANT_REGEX.containsMatchIn(inner) ||
+				SPINOFF_REGEX.containsMatchIn(inner) ||
+				NOVEL_TITLE_MARKER_REGEX.containsMatchIn(inner) ||
+				(innerWords.isNotEmpty() && innerWords.all { it in NOISE_WORDS || it in BRACKET_NOISE_LANG_TOKENS })
+
+			val hasBefore = workingSnapshot.substring(0, match.range.first).any(Char::isLetterOrDigit)
+			val hasAfter = workingSnapshot.substring(match.range.last + 1).any(Char::isLetterOrDigit)
+			if (hasBefore && hasAfter && !isKnownMetadataBracket) {
+				if (inner.equals("moto", ignoreCase = true)) {
+					flags.add(EditionFlag.SPINOFF)
+				}
+				" $inner "
+			} else {
+				" "
+			}
 		}
 
 		if (partMarker == null) {
@@ -336,6 +376,15 @@ object TitleSignatureParser {
 		return edA != edB
 	}
 
+	fun hasStrictSubtitleExtension(sigA: ParsedTitleSignature, sigB: ParsedTitleSignature): Boolean {
+		val a = sigA.wordTokens
+		val b = sigB.wordTokens
+		if (a.size < 2 || b.size < 2 || a.size == b.size) return false
+		val shorter = if (a.size < b.size) a else b
+		val longer = if (a.size < b.size) b else a
+		return longer.subList(0, shorter.size) == shorter
+	}
+
 	fun hasAuthorConflict(authorA: String?, authorB: String?): Boolean =
 		hasAuthorConflict(tokenizeAuthor(authorA), tokenizeAuthor(authorB))
 
@@ -394,7 +443,10 @@ object TitleSignatureParser {
 
 	private fun isOriginVariantTag(tag: String): Boolean {
 		val lower = tag.trim().lowercase(Locale.ROOT)
-		return lower == "oneshot" || lower == "one-shot" || lower == "pre-serialization" || lower == "original webcomic"
+		return lower == "oneshot" || lower == "one-shot" || lower == "pre-serialization" ||
+			lower == "pre-serialized" || lower == "magazine" || lower == "serialization" ||
+			lower == "serialized" || lower == "original webcomic" || lower == "webcomic" ||
+			lower == "twitter" || lower == "pixiv"
 	}
 
 	private fun isSpinoffTag(tag: String): Boolean {

@@ -2727,6 +2727,8 @@ private fun SsivPageView(
 	var errorText by remember(stitchKey) { mutableStateOf<String?>(null) }
 	var errorThrowable by remember(stitchKey) { mutableStateOf<Throwable?>(null) }
 	var imageReady by remember(stitchKey) { mutableStateOf(false) }
+	var isResolvedNpuUpscaled by remember(stitchKey) { mutableStateOf(false) }
+	val latestIsNpuUpscaled by rememberUpdatedState(isResolvedNpuUpscaled)
 
 	LaunchedEffect(pageRetrySignal) {
 		if (pageRetrySignal > 0 && errorText != null) {
@@ -2745,12 +2747,15 @@ private fun SsivPageView(
 				.onSuccess { rawPair ->
 					val preUpscaled = peekUpscaledPage?.invoke(rawPair.first, rawPair.second)
 					if (preUpscaled != null) {
+						isResolvedNpuUpscaled = true
 						resolved = preUpscaled
 					} else {
+						isResolvedNpuUpscaled = false
 						resolved = rawPair
 						upscalePage(page, rawPair.first, rawPair.second)
 							.onSuccess { upscaledPair ->
 								if (upscaledPair.first != rawPair.first) {
+									isResolvedNpuUpscaled = true
 									resolved = upscaledPair
 								}
 							}
@@ -2766,6 +2771,7 @@ private fun SsivPageView(
 					if (resolved?.first != newPair.first) {
 						imageReady = false
 					}
+					isResolvedNpuUpscaled = false
 					resolved = newPair
 				}
 				.onFailure { err ->
@@ -2878,6 +2884,8 @@ private fun SsivPageView(
 										latestColorFilter,
 										latestColorWarmth,
 										latestAmoledNight,
+										isNpuUpscaled = latestIsNpuUpscaled,
+										isWebtoon = isWebtoonMode,
 									)
 								}
 
@@ -2955,7 +2963,15 @@ private fun SsivPageView(
 							?.withInterruptible(true)
 							?.start()
 					}
-					applyShaderToSsiv(ssiv, shaderConfig, colorFilter, colorWarmth, isAmoledNightMode)
+					applyShaderToSsiv(
+						ssiv,
+						shaderConfig,
+						colorFilter,
+						colorWarmth,
+						isAmoledNightMode,
+						isNpuUpscaled = isResolvedNpuUpscaled,
+						isWebtoon = isWebtoon,
+					)
 				},
 				onRelease = { it.recycle() },
 				modifier = Modifier.fillMaxSize(),
@@ -5141,6 +5157,7 @@ private data class AppliedShaderState(
 	val colorFilter: ReaderColorFilter = ReaderColorFilter.EMPTY,
 	val quantizedWarmth: Int = 0,
 	val isAmoledNightMode: Boolean = false,
+	val preferSinglePass: Boolean = false,
 )
 
 private class SsivHolderState(
@@ -5242,6 +5259,8 @@ private fun applyShaderToSsiv(
 	colorFilter: ReaderColorFilter = ReaderColorFilter.EMPTY,
 	colorWarmth: Float = 0f,
 	isAmoledNightMode: Boolean = false,
+	isNpuUpscaled: Boolean = false,
+	isWebtoon: Boolean = false,
 ) {
 	val pm = ssiv.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
 	val isPowerSave = pm?.isPowerSaveMode == true
@@ -5250,13 +5269,25 @@ private fun applyShaderToSsiv(
 	} else {
 		UpscaleEffect.MIN_SCALE
 	}
+	var effectiveConfig = if (isNpuUpscaled && config.preset != ReaderShaderPreset.OFF) {
+		// Prevent double-upscaling lag (NPU 2x already reconstructed pixels; preserve Ink+ / Descreen only).
+		config.copy(preset = ReaderShaderPreset.OFF)
+	} else {
+		config
+	}
+	val viewPixels = ssiv.width.toLong() * ssiv.height.toLong()
+	if (isWebtoon && (ssiv.height > 2800 || viewPixels > 5_500_000L)) {
+		// Tall Webtoon strips allocate huge chained HWUI offscreen FBOs every frame if multi-tap AGSL is active.
+		effectiveConfig = effectiveConfig.copy(preset = ReaderShaderPreset.OFF, descreen = false)
+	}
+	val preferSinglePass = isWebtoon
 	// SSIV already enables hardware mipmaps (setHasMipMap(true)) on decoded tiles; applying a
 	// screen-space blur after rasterization softens crisp text and 2x neural output.
 	val effectiveAntiMoire = 1f
 	val quantizedWarmth = (colorWarmth.coerceIn(0f, 1f) * 100f).roundToInt()
 	val desired = AppliedShaderState(
-		shaderKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && config.isActive && !isPowerSave) {
-			config to fitScale
+		shaderKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && effectiveConfig.isActive && !isPowerSave) {
+			effectiveConfig to fitScale
 		} else {
 			null
 		},
@@ -5264,6 +5295,7 @@ private fun applyShaderToSsiv(
 		colorFilter = colorFilter,
 		quantizedWarmth = quantizedWarmth,
 		isAmoledNightMode = isAmoledNightMode,
+		preferSinglePass = preferSinglePass,
 	)
 	val holder = ssivState(ssiv)
 	if (holder.shaderState == desired) return
@@ -5275,7 +5307,12 @@ private fun applyShaderToSsiv(
 		val upscaleEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
 			(desired.shaderKey != null || effectiveAntiMoire > 1.15f)
 		) {
-			UpscaleEffect.create(fitScale, config, antiMoireDownscaleRatio = effectiveAntiMoire)
+			UpscaleEffect.create(
+				fitScale,
+				effectiveConfig,
+				antiMoireDownscaleRatio = effectiveAntiMoire,
+				preferSinglePass = preferSinglePass,
+			)
 		} else {
 			null
 		}
