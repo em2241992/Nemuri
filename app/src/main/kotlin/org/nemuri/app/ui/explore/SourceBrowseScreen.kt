@@ -255,7 +255,7 @@ fun SourceBrowseScreen(
 									isSearchExpanded = false
 								}
 							},
-							modifier = Modifier.size(28.dp),
+							modifier = Modifier.size(40.dp),
 						) {
 							Icon(
 								imageVector = Icons.Default.Close,
@@ -559,7 +559,11 @@ fun SourceBrowseScreen(
 					horizontalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 					verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 				) {
-					itemsIndexed(uiState.items, key = { _, manga -> manga.id }) { index, manga ->
+					itemsIndexed(
+						items = uiState.items,
+						key = { _, manga -> manga.id },
+						contentType = { _, _ -> if (useComfortable) "browse_comfortable_card" else "browse_compact_card" },
+					) { index, manga ->
 						if (index >= uiState.items.lastIndex - 6 && uiState.hasMorePages && !uiState.isLoadingMore) {
 							LaunchedEffect(uiState.items.size) {
 								viewModel.loadNextPage()
@@ -603,11 +607,11 @@ fun SourceBrowseScreen(
 					}
 
 					if (uiState.isLoadingMore) {
-						item(span = { GridItemSpan(maxLineSpan) }) {
+						item(span = { GridItemSpan(maxLineSpan) }, contentType = "pagination_spinner") {
 							BrowsePaginationSpinner()
 						}
 					} else if (uiState.errorMessage != null) {
-						item(span = { GridItemSpan(maxLineSpan) }) {
+						item(span = { GridItemSpan(maxLineSpan) }, contentType = "pagination_retry") {
 							BrowsePaginationRetryRow(
 								message = uiState.errorMessage!!,
 								onRetry = viewModel::loadNextPage,
@@ -623,7 +627,11 @@ fun SourceBrowseScreen(
 					contentPadding = PaddingValues(layoutPrefs.gutterDensity.outerPaddingDp.dp),
 					verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 				) {
-					lazyColumnItemsIndexed(uiState.items, key = { _, manga -> manga.id }) { index, manga ->
+					lazyColumnItemsIndexed(
+						items = uiState.items,
+						key = { _, manga -> manga.id },
+						contentType = { _, _ -> "browse_list_row" },
+					) { index, manga ->
 						if (index >= uiState.items.lastIndex - 6 && uiState.hasMorePages && !uiState.isLoadingMore) {
 							LaunchedEffect(uiState.items.size) {
 								viewModel.loadNextPage()
@@ -664,9 +672,9 @@ fun SourceBrowseScreen(
 					}
 
 					if (uiState.isLoadingMore) {
-						item { BrowsePaginationSpinner() }
+						item(contentType = "pagination_spinner") { BrowsePaginationSpinner() }
 					} else if (uiState.errorMessage != null) {
-						item {
+						item(contentType = "pagination_retry") {
 							BrowsePaginationRetryRow(
 								message = uiState.errorMessage!!,
 								onRetry = viewModel::loadNextPage,

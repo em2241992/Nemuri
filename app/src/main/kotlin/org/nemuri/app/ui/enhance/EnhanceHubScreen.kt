@@ -93,7 +93,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-private enum class EnhanceHubTab(
+enum class EnhanceHubTab(
 	val label: String,
 	val icon: ImageVector,
 ) {
@@ -112,12 +112,20 @@ fun EnhanceHubScreen(
 	onOpenReadingSettings: () -> Unit,
 	onOpenAiSettings: () -> Unit,
 	onOpenSettings: () -> Unit,
+	pendingTab: EnhanceHubTab? = null,
+	onPendingTabConsumed: () -> Unit = {},
 	viewModel: EnhanceHubViewModel = viewModel(),
 ) {
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val context = LocalContext.current
 	val bottomPadding = rememberRootTabBottomPadding()
 	var selectedTab by rememberSaveable { mutableStateOf(EnhanceHubTab.OVERVIEW) }
+	LaunchedEffect(pendingTab) {
+		if (pendingTab != null) {
+			selectedTab = pendingTab
+			onPendingTabConsumed()
+		}
+	}
 	var hubSearchQuery by rememberSaveable { mutableStateOf("") }
 	var showAiPreviewSheet by rememberSaveable { mutableStateOf(false) }
 	var showRecapDialog by rememberSaveable { mutableStateOf(false) }

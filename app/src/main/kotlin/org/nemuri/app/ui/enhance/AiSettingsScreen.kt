@@ -966,21 +966,36 @@ fun AiSettingsScreen(
 						modifier = Modifier.padding(14.dp),
 						verticalArrangement = Arrangement.spacedBy(10.dp),
 					) {
-						Button(
-							onClick = viewModel::testActiveBackend,
-							enabled = !state.isTestingConnection,
-							colors = ButtonDefaults.buttonColors(containerColor = NemuriTheme.colors.cyan, contentColor = NemuriTheme.colors.onCyan),
-							shape = NemuriTheme.shapes.chipShape,
+						Row(
 							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(8.dp),
+							verticalAlignment = Alignment.CenterVertically,
 						) {
+							Button(
+								onClick = viewModel::testActiveBackend,
+								enabled = !state.isTestingConnection,
+								colors = ButtonDefaults.buttonColors(containerColor = NemuriTheme.colors.cyan, contentColor = NemuriTheme.colors.onCyan),
+								shape = NemuriTheme.shapes.chipShape,
+								modifier = Modifier.weight(1f),
+							) {
+								if (state.isTestingConnection) {
+									CircularProgressIndicator(color = NemuriTheme.colors.onCyan, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+									Spacer(Modifier.width(8.dp))
+									Text("Testing (up to 90s cold start)…")
+								} else {
+									Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+									Spacer(Modifier.width(8.dp))
+									Text("Test Active AI Backend")
+								}
+							}
 							if (state.isTestingConnection) {
-								CircularProgressIndicator(color = NemuriTheme.colors.onCyan, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-								Spacer(Modifier.width(8.dp))
-								Text("Testing (up to 90s cold start)…")
-							} else {
-								Icon(Icons.Default.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
-								Spacer(Modifier.width(8.dp))
-								Text("Test Active AI Backend")
+								OutlinedButton(
+									onClick = viewModel::cancelActiveBackendTest,
+									border = BorderStroke(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.7f)),
+									shape = NemuriTheme.shapes.chipShape,
+								) {
+									Text("Cancel", color = NemuriTheme.colors.danger)
+								}
 							}
 						}
 						state.testResult?.let { res ->

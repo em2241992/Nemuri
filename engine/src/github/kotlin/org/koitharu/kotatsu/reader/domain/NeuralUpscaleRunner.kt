@@ -1583,7 +1583,7 @@ class NeuralUpscaleRunner @Inject constructor(
 	) {
 		val fx = if (dstX0 > 0 && coreStartX >= scaleStep) min(featherX, min(dstX0, coreStartX / scaleStep)) else 0
 		val fy = if (dstY0 > 0 && coreStartY >= scaleStep) min(featherY, min(dstY0, coreStartY / scaleStep)) else 0
-		fun sampleChannel(ox: Int, oy: Int): Triple<Int, Int, Int> = if (scaleStep == 2) {
+		fun samplePackedRgb(ox: Int, oy: Int): Int = if (scaleStep == 2) {
 			val sy0 = (coreStartY + oy * 2).coerceIn(0, outH - 1)
 			val sy1 = (sy0 + 1).coerceIn(0, outH - 1)
 			val sx0 = (coreStartX + ox * 2).coerceIn(0, outW - 1)
@@ -1592,20 +1592,18 @@ class NeuralUpscaleRunner @Inject constructor(
 			val i01 = sy0 * outW + sx1
 			val i10 = sy1 * outW + sx0
 			val i11 = sy1 * outW + sx1
-			Triple(
-				((outFloat[i00] + outFloat[i01] + outFloat[i10] + outFloat[i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-				((outFloat[planeG + i00] + outFloat[planeG + i01] + outFloat[planeG + i10] + outFloat[planeG + i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-				((outFloat[planeB + i00] + outFloat[planeB + i01] + outFloat[planeB + i10] + outFloat[planeB + i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-			)
+			val r = ((outFloat[i00] + outFloat[i01] + outFloat[i10] + outFloat[i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+			val g = ((outFloat[planeG + i00] + outFloat[planeG + i01] + outFloat[planeG + i10] + outFloat[planeG + i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+			val b = ((outFloat[planeB + i00] + outFloat[planeB + i01] + outFloat[planeB + i10] + outFloat[planeB + i11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+			(r shl 16) or (g shl 8) or b
 		} else {
 			val sy = (coreStartY + oy).coerceIn(0, outH - 1)
 			val sx = (coreStartX + ox).coerceIn(0, outW - 1)
 			val idx = sy * outW + sx
-			Triple(
-				(outFloat[idx] * 255f + 0.5f).toInt().coerceIn(0, 255),
-				(outFloat[planeG + idx] * 255f + 0.5f).toInt().coerceIn(0, 255),
-				(outFloat[planeB + idx] * 255f + 0.5f).toInt().coerceIn(0, 255),
-			)
+			val r = (outFloat[idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
+			val g = (outFloat[planeG + idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
+			val b = (outFloat[planeB + idx] * 255f + 0.5f).toInt().coerceIn(0, 255)
+			(r shl 16) or (g shl 8) or b
 		}
 
 		if (fx > 0) {
@@ -1613,7 +1611,10 @@ class NeuralUpscaleRunner @Inject constructor(
 			for (oy in 0 until outTileH) {
 				val dstRow = (dstY0 + oy) * dstW
 				for (ox in -fx until 0) {
-					val (r, g, b) = sampleChannel(ox, oy)
+					val rgb = samplePackedRgb(ox, oy)
+					val r = (rgb ushr 16) and 0xFF
+					val g = (rgb ushr 8) and 0xFF
+					val b = rgb and 0xFF
 					val w = (ox + fx + 1) / denomX
 					dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, w)
 				}
@@ -1626,7 +1627,10 @@ class NeuralUpscaleRunner @Inject constructor(
 				val dstRow = (dstY0 + oy) * dstW
 				val wy = (oy + fy + 1) / denomY
 				for (ox in -fx until outTileW) {
-					val (r, g, b) = sampleChannel(ox, oy)
+					val rgb = samplePackedRgb(ox, oy)
+					val r = (rgb ushr 16) and 0xFF
+					val g = (rgb ushr 8) and 0xFF
+					val b = rgb and 0xFF
 					val wx = if (ox < 0 && fx > 0) (ox + fx + 1) / denomX else 1f
 					dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, wy * wx)
 				}
@@ -1905,7 +1909,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		) {
 			val fx = if (dstX0 > 0 && coreStartX >= scaleStep) min(featherX, min(dstX0, coreStartX / scaleStep)) else 0
 			val fy = if (dstY0 > 0 && coreStartY >= scaleStep) min(featherY, min(dstY0, coreStartY / scaleStep)) else 0
-			fun sampleChannel(ox: Int, oy: Int): Triple<Int, Int, Int> = if (scaleStep == 2) {
+			fun samplePackedRgb(ox: Int, oy: Int): Int = if (scaleStep == 2) {
 				val sy0 = (coreStartY + oy * 2).coerceIn(0, outH - 1)
 				val sy1 = (sy0 + 1).coerceIn(0, outH - 1)
 				val sx0 = (coreStartX + ox * 2).coerceIn(0, outW - 1)
@@ -1914,27 +1918,28 @@ class NeuralUpscaleRunner @Inject constructor(
 				val i01 = sy0 * outW + sx1
 				val i10 = sy1 * outW + sx0
 				val i11 = sy1 * outW + sx1
-				Triple(
-					((halfBitsToFloat(outHalf[i00]) + halfBitsToFloat(outHalf[i01]) + halfBitsToFloat(outHalf[i10]) + halfBitsToFloat(outHalf[i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-					((halfBitsToFloat(outHalf[planeG + i00]) + halfBitsToFloat(outHalf[planeG + i01]) + halfBitsToFloat(outHalf[planeG + i10]) + halfBitsToFloat(outHalf[planeG + i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-					((halfBitsToFloat(outHalf[planeB + i00]) + halfBitsToFloat(outHalf[planeB + i01]) + halfBitsToFloat(outHalf[planeB + i10]) + halfBitsToFloat(outHalf[planeB + i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-				)
+				val r = ((halfBitsToFloat(outHalf[i00]) + halfBitsToFloat(outHalf[i01]) + halfBitsToFloat(outHalf[i10]) + halfBitsToFloat(outHalf[i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+				val g = ((halfBitsToFloat(outHalf[planeG + i00]) + halfBitsToFloat(outHalf[planeG + i01]) + halfBitsToFloat(outHalf[planeG + i10]) + halfBitsToFloat(outHalf[planeG + i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+				val b = ((halfBitsToFloat(outHalf[planeB + i00]) + halfBitsToFloat(outHalf[planeB + i01]) + halfBitsToFloat(outHalf[planeB + i10]) + halfBitsToFloat(outHalf[planeB + i11])) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+				(r shl 16) or (g shl 8) or b
 			} else {
 				val sy = (coreStartY + oy).coerceIn(0, outH - 1)
 				val sx = (coreStartX + ox).coerceIn(0, outW - 1)
 				val idx = sy * outW + sx
-				Triple(
-					(halfBitsToFloat(outHalf[idx]) * 255f + 0.5f).toInt().coerceIn(0, 255),
-					(halfBitsToFloat(outHalf[planeG + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255),
-					(halfBitsToFloat(outHalf[planeB + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255),
-				)
+				val r = (halfBitsToFloat(outHalf[idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+				val g = (halfBitsToFloat(outHalf[planeG + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+				val b = (halfBitsToFloat(outHalf[planeB + idx]) * 255f + 0.5f).toInt().coerceIn(0, 255)
+				(r shl 16) or (g shl 8) or b
 			}
 			if (fx > 0) {
 				val denomX = (fx + 1).toFloat()
 				for (oy in 0 until outTileH) {
 					val dstRow = (dstY0 + oy) * dstW
 					for (ox in -fx until 0) {
-						val (r, g, b) = sampleChannel(ox, oy)
+						val rgb = samplePackedRgb(ox, oy)
+						val r = (rgb ushr 16) and 0xFF
+						val g = (rgb ushr 8) and 0xFF
+						val b = rgb and 0xFF
 						val w = (ox + fx + 1) / denomX
 						dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, w)
 					}
@@ -1947,7 +1952,10 @@ class NeuralUpscaleRunner @Inject constructor(
 					val dstRow = (dstY0 + oy) * dstW
 					val wy = (oy + fy + 1) / denomY
 					for (ox in -fx until outTileW) {
-						val (r, g, b) = sampleChannel(ox, oy)
+						val rgb = samplePackedRgb(ox, oy)
+						val r = (rgb ushr 16) and 0xFF
+						val g = (rgb ushr 8) and 0xFF
+						val b = rgb and 0xFF
 						val wx = if (ox < 0 && fx > 0) (ox + fx + 1) / denomX else 1f
 						dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, wy * wx)
 					}
@@ -2082,7 +2090,7 @@ class NeuralUpscaleRunner @Inject constructor(
 			val step = if (modelScale == 4) 2 else 1
 			val fx = if (dstX0 > 0 && coreStartX >= step) min(featherX, min(dstX0, coreStartX / step)) else 0
 			val fy = if (dstY0 > 0 && coreStartY >= step) min(featherY, min(dstY0, coreStartY / step)) else 0
-			fun sampleNhwcRgb(ox: Int, oy: Int): Triple<Int, Int, Int> = if (modelScale == 4) {
+			fun sampleNhwcPackedRgb(ox: Int, oy: Int): Int = if (modelScale == 4) {
 				val sy0 = (coreStartY + oy * 2).coerceIn(0, outH - 1)
 				val sy1 = (sy0 + 1).coerceIn(0, outH - 1)
 				val sx0 = (coreStartX + ox * 2).coerceIn(0, outW - 1)
@@ -2092,38 +2100,34 @@ class NeuralUpscaleRunner @Inject constructor(
 				val b10 = (sy1 * outW + sx0) * 3
 				val b11 = (sy1 * outW + sx1) * 3
 				if (outFloat != null) {
-					Triple(
-						((outFloat[b00] + outFloat[b01] + outFloat[b10] + outFloat[b11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-						((outFloat[b00 + 1] + outFloat[b01 + 1] + outFloat[b10 + 1] + outFloat[b11 + 1]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-						((outFloat[b00 + 2] + outFloat[b01 + 2] + outFloat[b10 + 2] + outFloat[b11 + 2]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-					)
+					val r = ((outFloat[b00] + outFloat[b01] + outFloat[b10] + outFloat[b11]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+					val g = ((outFloat[b00 + 1] + outFloat[b01 + 1] + outFloat[b10 + 1] + outFloat[b11 + 1]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+					val b = ((outFloat[b00 + 2] + outFloat[b01 + 2] + outFloat[b10 + 2] + outFloat[b11 + 2]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+					(r shl 16) or (g shl 8) or b
 				} else {
 					val bArr = outBytes!!
 					val lut = outDequantLut!!
-					Triple(
-						((lut[bArr[b00].toInt() and 0xFF] + lut[bArr[b01].toInt() and 0xFF] + lut[bArr[b10].toInt() and 0xFF] + lut[bArr[b11].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-						((lut[bArr[b00 + 1].toInt() and 0xFF] + lut[bArr[b01 + 1].toInt() and 0xFF] + lut[bArr[b10 + 1].toInt() and 0xFF] + lut[bArr[b11 + 1].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-						((lut[bArr[b00 + 2].toInt() and 0xFF] + lut[bArr[b01 + 2].toInt() and 0xFF] + lut[bArr[b10 + 2].toInt() and 0xFF] + lut[bArr[b11 + 2].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255),
-					)
+					val r = ((lut[bArr[b00].toInt() and 0xFF] + lut[bArr[b01].toInt() and 0xFF] + lut[bArr[b10].toInt() and 0xFF] + lut[bArr[b11].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+					val g = ((lut[bArr[b00 + 1].toInt() and 0xFF] + lut[bArr[b01 + 1].toInt() and 0xFF] + lut[bArr[b10 + 1].toInt() and 0xFF] + lut[bArr[b11 + 1].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+					val b = ((lut[bArr[b00 + 2].toInt() and 0xFF] + lut[bArr[b01 + 2].toInt() and 0xFF] + lut[bArr[b10 + 2].toInt() and 0xFF] + lut[bArr[b11 + 2].toInt() and 0xFF]) * 63.75f + 0.5f).toInt().coerceIn(0, 255)
+					(r shl 16) or (g shl 8) or b
 				}
 			} else {
 				val sy = (coreStartY + oy).coerceIn(0, outH - 1)
 				val sx = (coreStartX + ox).coerceIn(0, outW - 1)
 				val base = (sy * outW + sx) * 3
 				if (outFloat != null) {
-					Triple(
-						(outFloat[base] * 255f + 0.5f).toInt().coerceIn(0, 255),
-						(outFloat[base + 1] * 255f + 0.5f).toInt().coerceIn(0, 255),
-						(outFloat[base + 2] * 255f + 0.5f).toInt().coerceIn(0, 255),
-					)
+					val r = (outFloat[base] * 255f + 0.5f).toInt().coerceIn(0, 255)
+					val g = (outFloat[base + 1] * 255f + 0.5f).toInt().coerceIn(0, 255)
+					val b = (outFloat[base + 2] * 255f + 0.5f).toInt().coerceIn(0, 255)
+					(r shl 16) or (g shl 8) or b
 				} else {
 					val bArr = outBytes!!
 					val lut = outDequantLut!!
-					Triple(
-						(lut[bArr[base].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255),
-						(lut[bArr[base + 1].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255),
-						(lut[bArr[base + 2].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255),
-					)
+					val r = (lut[bArr[base].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255)
+					val g = (lut[bArr[base + 1].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255)
+					val b = (lut[bArr[base + 2].toInt() and 0xFF] * 255f + 0.5f).toInt().coerceIn(0, 255)
+					(r shl 16) or (g shl 8) or b
 				}
 			}
 
@@ -2132,7 +2136,10 @@ class NeuralUpscaleRunner @Inject constructor(
 				for (oy in 0 until outTileH) {
 					val dstRow = (dstY0 + oy) * dstW
 					for (ox in -fx until 0) {
-						val (r, g, b) = sampleNhwcRgb(ox, oy)
+						val rgb = sampleNhwcPackedRgb(ox, oy)
+						val r = (rgb ushr 16) and 0xFF
+						val g = (rgb ushr 8) and 0xFF
+						val b = rgb and 0xFF
 						val w = (ox + fx + 1) / denomX
 						dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, w)
 					}
@@ -2145,7 +2152,10 @@ class NeuralUpscaleRunner @Inject constructor(
 					val dstRow = (dstY0 + oy) * dstW
 					val wy = (oy + fy + 1) / denomY
 					for (ox in -fx until outTileW) {
-						val (r, g, b) = sampleNhwcRgb(ox, oy)
+						val rgb = sampleNhwcPackedRgb(ox, oy)
+						val r = (rgb ushr 16) and 0xFF
+						val g = (rgb ushr 8) and 0xFF
+						val b = rgb and 0xFF
 						val wx = if (ox < 0 && fx > 0) (ox + fx + 1) / denomX else 1f
 						dstPixels[dstRow + dstX0 + ox] = blendArgbCompat(dstPixels[dstRow + dstX0 + ox], r, g, b, wy * wx)
 					}

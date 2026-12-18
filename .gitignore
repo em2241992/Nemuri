@@ -37,3 +37,6 @@ google-services.json
 
 # Local VS Code / IDE workspace
 *.code-workspace
+
+# Local diagnostic screenshots
+Screenshot/

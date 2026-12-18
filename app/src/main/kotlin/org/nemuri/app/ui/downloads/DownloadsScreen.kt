@@ -285,6 +285,8 @@ private fun DownloadItemCard(
 				MangaCoverImage(
 					manga = item.manga,
 					coverUrl = item.manga?.coverUrl,
+					targetWidthPx = 160,
+					targetHeightPx = 224,
 					modifier = Modifier
 						.size(width = 48.dp, height = 66.dp)
 						.clip(NemuriTheme.shape(8.dp)),

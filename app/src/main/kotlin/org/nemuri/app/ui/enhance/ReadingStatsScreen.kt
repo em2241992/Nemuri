@@ -450,6 +450,8 @@ private fun StatsTitleRow(
 			MangaCoverImage(
 				manga = manga,
 				coverUrl = manga.coverUrl,
+				targetWidthPx = 160,
+				targetHeightPx = 224,
 				modifier = Modifier
 					.size(width = 46.dp, height = 66.dp)
 					.clip(NemuriTheme.shape(8.dp)),

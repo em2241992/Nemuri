@@ -1026,6 +1026,8 @@ fun BrokenSourcesScreen(
 										MangaCoverImage(
 											manga = cand.manga,
 											coverUrl = cand.manga.coverUrl,
+											targetWidthPx = 160,
+											targetHeightPx = 224,
 											modifier = Modifier
 												.size(width = 46.dp, height = 66.dp)
 												.clip(NemuriTheme.shape(8.dp)),
@@ -1155,6 +1157,8 @@ fun BrokenSourcesScreen(
 								MangaCoverImage(
 									manga = cand,
 									coverUrl = cand.coverUrl,
+									targetWidthPx = 144,
+									targetHeightPx = 200,
 									modifier = Modifier
 										.size(width = 40.dp, height = 56.dp)
 										.clip(NemuriTheme.shape(6.dp)),
@@ -1335,6 +1339,8 @@ private fun SmartReplaceProposalCard(
 					MangaCoverImage(
 						manga = proposal.seed,
 						coverUrl = proposal.seed.coverUrl,
+						targetWidthPx = 144,
+						targetHeightPx = 200,
 						modifier = Modifier
 							.size(width = 40.dp, height = 56.dp)
 							.clip(NemuriTheme.shape(6.dp)),
@@ -1373,6 +1379,8 @@ private fun SmartReplaceProposalCard(
 						MangaCoverImage(
 							manga = replacement,
 							coverUrl = replacement.coverUrl,
+							targetWidthPx = 144,
+							targetHeightPx = 200,
 							modifier = Modifier
 								.size(width = 40.dp, height = 56.dp)
 								.clip(NemuriTheme.shape(6.dp)),

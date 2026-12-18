@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -576,15 +578,23 @@ fun ReaderEnhanceSheet(
 
 					var inlineRawUri by remember(currentPage?.id) { mutableStateOf<Uri?>(null) }
 					var inlineEnhancedUri by remember(currentPage?.id, uiState.neuralRevision) { mutableStateOf<Uri?>(null) }
+					var isUpscalingPreview by remember(currentPage?.id, uiState.neuralRevision) { mutableStateOf(false) }
 					LaunchedEffect(currentPage?.id, uiState.neuralRevision, uiState.isNeuralUpscaleEnabled, uiState.hasReadyNeuralModel) {
 						if (currentPage != null) {
 							inlineRawUri = viewModel.loadRawPageImage(currentPage).getOrNull()?.first
-							inlineEnhancedUri = if (uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel) {
-								viewModel.loadPageImage(currentPage, false).getOrNull()?.first
+							if (uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel) {
+								isUpscalingPreview = true
+								inlineEnhancedUri = try {
+									viewModel.loadPageImage(currentPage, false).getOrNull()?.first
+								} finally {
+									isUpscalingPreview = false
+								}
 							} else {
-								null
+								isUpscalingPreview = false
+								inlineEnhancedUri = null
 							}
 						} else {
+							isUpscalingPreview = false
 							inlineRawUri = null
 							inlineEnhancedUri = null
 						}
@@ -601,19 +611,49 @@ fun ReaderEnhanceSheet(
 						)
 					}
 
-					InlineAiUpscaleSplitPreview(
-						shaderConfig = uiState.shaderConfig,
-						isNeuralUpscaleEnabled = uiState.isNeuralUpscaleEnabled,
-						isWarmBedtimeActive = isWarmActive,
-						isAmoledNightMode = uiState.isAmoledNightMode,
-						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
-						activeDelegateBadge = inlineDelegateBadge,
-						previewUri = inlineRawUri,
-						enhancedPreviewUri = inlineEnhancedUri,
-						previewModel = currentPage?.toMangaPage(),
-						aspectRatioValue = 1.05f,
-						onExpandClick = onOpenAiPreview,
-					)
+					Box(modifier = Modifier.fillMaxWidth()) {
+						InlineAiUpscaleSplitPreview(
+							shaderConfig = uiState.shaderConfig,
+							isNeuralUpscaleEnabled = uiState.isNeuralUpscaleEnabled,
+							isWarmBedtimeActive = isWarmActive,
+							isAmoledNightMode = uiState.isAmoledNightMode,
+							isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
+							activeDelegateBadge = inlineDelegateBadge,
+							previewUri = inlineRawUri,
+							enhancedPreviewUri = inlineEnhancedUri,
+							previewModel = currentPage?.toMangaPage(),
+							aspectRatioValue = 1.05f,
+							onExpandClick = onOpenAiPreview,
+						)
+						if (isUpscalingPreview) {
+							Surface(
+								color = NemuriTheme.colors.dock.copy(alpha = 0.90f),
+								shape = NemuriTheme.pillShape(),
+								border = BorderStroke(1.dp, primary.copy(alpha = 0.55f)),
+								modifier = Modifier
+									.align(Alignment.TopEnd)
+									.padding(10.dp),
+							) {
+								Row(
+									modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(6.dp),
+								) {
+									CircularProgressIndicator(
+										color = primary,
+										strokeWidth = 2.dp,
+										modifier = Modifier.size(12.dp),
+									)
+									Text(
+										text = "Upscaling 2x…",
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.textPrimary,
+									)
+								}
+							}
+						}
+					}
 				}
 			}
 		}

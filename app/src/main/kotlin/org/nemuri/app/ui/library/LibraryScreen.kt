@@ -553,7 +553,7 @@ fun LibraryScreen(
 						icon = Icons.Default.LocalLibrary,
 						title = if (isFiltered) "No matching titles" else "Your library is empty",
 						subtitle = if (trimmedQuery.isNotEmpty()) {
-							"No local matches for \"$trimmedQuery\". Search online catalogues instead?"
+							"No local matches for \"$trimmedQuery\". Search online catalogues or reset filters?"
 						} else if (isFiltered) {
 							"Adjust your search query or quick filter."
 						} else {
@@ -568,6 +568,17 @@ fun LibraryScreen(
 							trimmedQuery.isNotEmpty() -> { { onOpenGlobalSearch(trimmedQuery) } }
 							isFiltered -> { { viewModel.setQuickFilter(LibraryQuickFilter.ALL) } }
 							else -> onOpenExplore
+						},
+						secondaryActionLabel = if (trimmedQuery.isNotEmpty()) "Reset Search & Filter" else null,
+						onSecondaryAction = if (trimmedQuery.isNotEmpty()) {
+							{
+								viewModel.setQuery("")
+								if (uiState.quickFilter != LibraryQuickFilter.ALL) {
+									viewModel.setQuickFilter(LibraryQuickFilter.ALL)
+								}
+							}
+						} else {
+							null
 						},
 					)
 				}
@@ -593,7 +604,11 @@ fun LibraryScreen(
 							),
 							verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 						) {
-							items(uiState.items, key = { it.manga.id }) { item ->
+							items(
+								items = uiState.items,
+								key = { it.manga.id },
+								contentType = { "library_list_item" },
+							) { item ->
 								val selected = item.manga.id in uiState.selectedIds
 								val shareKey = "lib-${item.manga.id}"
 								MangaListRow(
@@ -618,7 +633,10 @@ fun LibraryScreen(
 							}
 							val footerQuery = uiState.query.trim()
 							if (footerQuery.isNotEmpty()) {
-								item(key = "library_global_search_footer") {
+								item(
+									key = "library_global_search_footer",
+									contentType = "global_search_footer",
+								) {
 									LibraryGlobalSearchFooterPill(
 										query = footerQuery,
 										onClick = { onOpenGlobalSearch(footerQuery) },
@@ -671,7 +689,13 @@ fun LibraryScreen(
 							horizontalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 							verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 						) {
-							items(uiState.items, key = { it.manga.id }) { item ->
+							items(
+								items = uiState.items,
+								key = { it.manga.id },
+								contentType = {
+									if (effectiveCardStyle == MangaCardStyle.COMFORTABLE) "library_comfortable_card" else "library_compact_card"
+								},
+							) { item ->
 								val selected = item.manga.id in uiState.selectedIds
 								val shareKey = "lib-${item.manga.id}"
 								if (effectiveCardStyle == MangaCardStyle.COMFORTABLE) {
@@ -721,6 +745,7 @@ fun LibraryScreen(
 								item(
 									key = "library_global_search_footer_grid",
 									span = { GridItemSpan(maxLineSpan) },
+									contentType = "global_search_footer",
 								) {
 									LibraryGlobalSearchFooterPill(
 										query = gridFooterQuery,

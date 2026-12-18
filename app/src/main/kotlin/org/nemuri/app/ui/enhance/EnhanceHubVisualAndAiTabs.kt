@@ -957,30 +957,45 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 							color = NemuriTheme.colors.textMuted,
 						)
 					}
-					OutlinedButton(
-						onClick = viewModel::testAiBackend,
-						enabled = !uiState.isTestingAi,
-						border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.65f)),
-						shape = NemuriTheme.shape(10.dp),
-						contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+					Row(
+						horizontalArrangement = Arrangement.spacedBy(6.dp),
+						verticalAlignment = Alignment.CenterVertically,
 					) {
+						OutlinedButton(
+							onClick = viewModel::testAiBackend,
+							enabled = !uiState.isTestingAi,
+							border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.65f)),
+							shape = NemuriTheme.shape(10.dp),
+							contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+						) {
+							if (uiState.isTestingAi) {
+								CircularProgressIndicator(
+									color = NemuriTheme.colors.cyan,
+									strokeWidth = 2.dp,
+									modifier = Modifier.size(14.dp),
+								)
+								Spacer(Modifier.width(6.dp))
+								Text("Ping…", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.cyan)
+							} else {
+								Icon(
+									imageVector = Icons.Default.NetworkCheck,
+									contentDescription = null,
+									tint = NemuriTheme.colors.cyan,
+									modifier = Modifier.size(15.dp),
+								)
+								Spacer(Modifier.width(5.dp))
+								Text("Ping", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.cyan)
+							}
+						}
 						if (uiState.isTestingAi) {
-							CircularProgressIndicator(
-								color = NemuriTheme.colors.cyan,
-								strokeWidth = 2.dp,
-								modifier = Modifier.size(14.dp),
-							)
-							Spacer(Modifier.width(6.dp))
-							Text("Ping…", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.cyan)
-						} else {
-							Icon(
-								imageVector = Icons.Default.NetworkCheck,
-								contentDescription = null,
-								tint = NemuriTheme.colors.cyan,
-								modifier = Modifier.size(15.dp),
-							)
-							Spacer(Modifier.width(5.dp))
-							Text("Ping", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.cyan)
+							OutlinedButton(
+								onClick = viewModel::cancelAiBackendTest,
+								border = BorderStroke(1.dp, NemuriTheme.colors.danger.copy(alpha = 0.7f)),
+								shape = NemuriTheme.shape(10.dp),
+								contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+							) {
+								Text("Cancel", style = MaterialTheme.typography.labelMedium, color = NemuriTheme.colors.danger)
+							}
 						}
 					}
 				}

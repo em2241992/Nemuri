@@ -58,6 +58,8 @@ fun NemuriEmptyState(
 	subtitle: String,
 	actionLabel: String? = null,
 	onAction: (() -> Unit)? = null,
+	secondaryActionLabel: String? = null,
+	onSecondaryAction: (() -> Unit)? = null,
 	modifier: Modifier = Modifier,
 ) {
 	Box(
@@ -100,6 +102,14 @@ fun NemuriEmptyState(
 					shape = NemuriTheme.shape(12.dp),
 				) {
 					Text(actionLabel)
+				}
+			}
+			if (secondaryActionLabel != null && onSecondaryAction != null) {
+				androidx.compose.material3.OutlinedButton(
+					onClick = onSecondaryAction,
+					shape = NemuriTheme.shape(12.dp),
+				) {
+					Text(secondaryActionLabel, color = NemuriTheme.colors.cyan)
 				}
 			}
 		}

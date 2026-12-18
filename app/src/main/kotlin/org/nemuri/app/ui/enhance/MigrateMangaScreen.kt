@@ -132,6 +132,8 @@ fun MigrateMangaScreen(
 							MangaCoverImage(
 								manga = seed,
 								coverUrl = seed.coverUrl,
+								targetWidthPx = 160,
+								targetHeightPx = 224,
 								modifier = Modifier
 									.size(width = 52.dp, height = 74.dp)
 									.clip(NemuriTheme.shape(8.dp)),
@@ -439,6 +441,8 @@ fun MigrateMangaScreen(
 								MangaCoverImage(
 									manga = candidate.manga,
 									coverUrl = candidate.manga.coverUrl,
+									targetWidthPx = 160,
+									targetHeightPx = 224,
 									modifier = Modifier
 										.size(width = 50.dp, height = 72.dp)
 										.clip(NemuriTheme.shape(8.dp)),

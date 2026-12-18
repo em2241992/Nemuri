@@ -857,6 +857,8 @@ private fun DuplicateSideRow(
 		MangaCoverImage(
 			manga = entry.manga,
 			coverUrl = entry.manga.coverUrl,
+			targetWidthPx = 160,
+			targetHeightPx = 224,
 			modifier = Modifier
 				.size(width = 44.dp, height = 62.dp)
 				.clip(NemuriTheme.shape(8.dp)),

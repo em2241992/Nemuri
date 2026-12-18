@@ -805,6 +805,8 @@ private fun ContinuePeekCard(
 						MangaCoverImage(
 							manga = manga,
 							coverUrl = manga.coverUrl,
+							targetWidthPx = 128,
+							targetHeightPx = 180,
 							modifier = Modifier
 								.size(width = 28.dp, height = 38.dp)
 								.clip(recentCoverShape),

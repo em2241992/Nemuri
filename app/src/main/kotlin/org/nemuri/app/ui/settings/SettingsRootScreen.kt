@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Update
@@ -37,6 +38,7 @@ fun SettingsRootScreen(
 	viewModel: SettingsViewModel,
 	onNavigateSection: (SettingsSection) -> Unit,
 	onBack: () -> Unit,
+	onOpenAiSettings: (() -> Unit)? = null,
 	onRerunSetupWizard: () -> Unit = { viewModel.rerunSetupWizard() },
 ) {
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -103,6 +105,15 @@ fun SettingsRootScreen(
 					subtitle = "Mode: ${state.defaultReaderMode.name.lowercase().replaceFirstChar { it.uppercase() }} • Novel font ${state.epubFontSize}%",
 					onClick = { onNavigateSection(SettingsSection.READING) },
 				)
+				if (onOpenAiSettings != null) {
+					SettingsRowDivider()
+					SettingsNavRow(
+						icon = Icons.Default.Psychology,
+						title = "AI Engines & API Keys",
+						subtitle = "Gemini Nano, Local LLM, Cloud API keys & OCR Lens",
+						onClick = onOpenAiSettings,
+					)
+				}
 				SettingsRowDivider()
 				SettingsNavRow(
 					icon = Icons.Default.Extension,

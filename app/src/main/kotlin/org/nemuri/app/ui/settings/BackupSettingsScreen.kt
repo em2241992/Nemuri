@@ -105,11 +105,21 @@ fun BackupSettingsScreen(
 						modifier = Modifier.padding(14.dp),
 						verticalArrangement = Arrangement.spacedBy(8.dp),
 					) {
-						Text(
-							text = state.workingMessage ?: "Processing backup…",
-							style = MaterialTheme.typography.titleSmall,
-							color = NemuriTheme.colors.cyan,
-						)
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.SpaceBetween,
+							verticalAlignment = Alignment.CenterVertically,
+						) {
+							Text(
+								text = state.workingMessage ?: "Processing backup…",
+								style = MaterialTheme.typography.titleSmall,
+								color = NemuriTheme.colors.cyan,
+								modifier = Modifier.weight(1f),
+							)
+							TextButton(onClick = viewModel::cancelActiveOperation) {
+								Text("Cancel", color = NemuriTheme.colors.danger)
+							}
+						}
 						val fraction = state.progressFraction
 						if (fraction != null) {
 							LinearProgressIndicator(

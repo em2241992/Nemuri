@@ -266,6 +266,8 @@ private fun BookmarkItemCard(
 			MangaCoverImage(
 				manga = item.bookmark.manga,
 				coverUrl = item.thumbnailUrl,
+				targetWidthPx = 160,
+				targetHeightPx = 224,
 				modifier = Modifier
 					.size(width = 48.dp, height = 68.dp)
 					.clip(NemuriTheme.shape(9.dp)),

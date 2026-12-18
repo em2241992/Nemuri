@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -282,6 +283,7 @@ class EnhanceHubViewModel @Inject constructor(
 	private val lastCrashReportFlow = MutableStateFlow<NemuriCrashLogger.CrashReportSummary?>(null)
 	@Volatile
 	private var hasAutoMatchedCrosswalk = false
+	private var activeAiTestJob: Job? = null
 
 	init {
 		refreshDiagnosticsInternal(forceDuplicateRescan = false)
@@ -1102,7 +1104,7 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun testAiBackend() {
 		if (aiTestStateFlow.value.isTesting) return
-		viewModelScope.launch(Dispatchers.IO) {
+		activeAiTestJob = viewModelScope.launch(Dispatchers.IO) {
 			aiTestStateFlow.value = EnhanceAiTestState(isTesting = true, result = null)
 			try {
 				val res = runCatchingCancellable {
@@ -1136,6 +1138,13 @@ class EnhanceHubViewModel @Inject constructor(
 				aiTestStateFlow.update { it.copy(isTesting = false) }
 			}
 		}
+	}
+
+	fun cancelAiBackendTest() {
+		activeAiTestJob?.cancel()
+		activeAiTestJob = null
+		aiTestStateFlow.update { it.copy(isTesting = false) }
+		toastManager.show("AI ping cancelled")
 	}
 
 	fun refreshNanoStatus(forceRefresh: Boolean = true) {

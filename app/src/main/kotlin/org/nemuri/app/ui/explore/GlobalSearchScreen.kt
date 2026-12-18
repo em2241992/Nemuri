@@ -208,17 +208,23 @@ fun GlobalSearchScreen(
 						)
 					}
 					if (queryField.fieldValue.text.isNotEmpty()) {
-						Icon(
-							imageVector = Icons.Default.Close,
-							contentDescription = "Clear",
-							tint = NemuriTheme.colors.textMuted,
+						Box(
 							modifier = Modifier
-								.size(18.dp)
+								.size(40.dp)
+								.clip(NemuriTheme.shapes.pillOrSquare)
 								.clickable {
 									queryField.clear()
 									viewModel.submitSearch("")
 								},
-						)
+							contentAlignment = Alignment.Center,
+						) {
+							Icon(
+								imageVector = Icons.Default.Close,
+								contentDescription = "Clear",
+								tint = NemuriTheme.colors.textMuted,
+								modifier = Modifier.size(18.dp),
+							)
+						}
 					}
 				}
 			}
@@ -336,7 +342,7 @@ fun GlobalSearchScreen(
 				verticalArrangement = Arrangement.spacedBy(12.dp),
 			) {
 				if (uiState.recentQueries.isNotEmpty()) {
-					item {
+					item(contentType = "recent_header") {
 						Row(
 							modifier = Modifier.fillMaxWidth(),
 							verticalAlignment = Alignment.CenterVertically,
@@ -359,7 +365,7 @@ fun GlobalSearchScreen(
 							}
 						}
 					}
-					item {
+					item(contentType = "recent_chips") {
 						FlowRow(
 							horizontalArrangement = Arrangement.spacedBy(8.dp),
 							verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -403,7 +409,7 @@ fun GlobalSearchScreen(
 						}
 					}
 				} else {
-					item {
+					item(contentType = "empty_state") {
 						NemuriEmptyState(
 							icon = Icons.Default.Search,
 							title = "Search across your sources",
@@ -435,7 +441,7 @@ fun GlobalSearchScreen(
 				verticalArrangement = Arrangement.spacedBy(16.dp),
 			) {
 				if (uiState.isSearching) {
-					item {
+					item(contentType = "search_progress") {
 						Text(
 							text = "Searched ${uiState.completedCount} of ${uiState.totalCount} sources • ${uiState.sections.size} with matches",
 							style = MaterialTheme.typography.labelSmall,
@@ -446,7 +452,7 @@ fun GlobalSearchScreen(
 				}
 
 				if (uiState.libraryResonanceHits.isNotEmpty()) {
-					item(key = "library_resonance_hits") {
+					item(key = "library_resonance_hits", contentType = "resonance_strip") {
 						Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
 							Row(
 								modifier = Modifier
@@ -530,7 +536,11 @@ fun GlobalSearchScreen(
 					}
 				}
 
-				items(uiState.sections, key = { it.sourceName }) { section ->
+				items(
+					items = uiState.sections,
+					key = { it.sourceName },
+					contentType = { "search_section" },
+				) { section ->
 					Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
 						Row(
 							modifier = Modifier
@@ -614,7 +624,11 @@ fun GlobalSearchScreen(
 							contentPadding = PaddingValues(horizontal = 16.dp),
 							horizontalArrangement = Arrangement.spacedBy(10.dp),
 						) {
-							items(section.items, key = { "${section.sourceName}:${it.id}" }) { manga ->
+							items(
+								items = section.items,
+								key = { "${section.sourceName}:${it.id}" },
+								contentType = { "search_card" },
+							) { manga ->
 								val isSelected = selectedManga.containsKey(manga.id)
 								MangaCompactGridCard(
 									manga = manga,
@@ -641,7 +655,7 @@ fun GlobalSearchScreen(
 				}
 
 				if (uiState.sourceErrors.isNotEmpty()) {
-					item {
+					item(contentType = "source_errors") {
 						Surface(
 							color = NemuriTheme.colors.card,
 							shape = NemuriTheme.shape(14.dp),

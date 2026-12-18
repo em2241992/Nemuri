@@ -1720,13 +1720,14 @@ class MangaDetailsViewModel @Inject constructor(
 		}
 
 		auxiliaryJob = viewModelScope.launch {
-			combine(
+			var cachedDescRaw: String? = null
+			var cachedCleanDesc = ""
+			val baseStateFlow = combine(
 				rawDetailsFlow,
 				controlsFlow,
 				userSnapshotFlow,
-				selectedChaptersFlow,
 				metaFlow,
-			) { details, controls, user, selectedIds, meta ->
+			) { details, controls, user, meta ->
 				val manga = details?.toManga()
 				val chaptersMap = details?.chapters.orEmpty()
 				val availableBranches = chaptersMap.entries.map { (branch, list) ->
@@ -1753,6 +1754,7 @@ class MangaDetailsViewModel @Inject constructor(
 				}
 
 				val trimmedQuery = controls.query.trim()
+				val nowMs = System.currentTimeMillis()
 				val mappedRows = branchChapters.mapIndexedNotNull { index, ch ->
 					val downloaded = ch.source == LocalMangaSource
 					if (controls.downloadedOnly && !downloaded) {
@@ -1768,7 +1770,7 @@ class MangaDetailsViewModel @Inject constructor(
 					val dateLabel = if (ch.uploadDate > 0L) {
 						DateUtils.getRelativeTimeSpanString(
 							ch.uploadDate,
-							System.currentTimeMillis(),
+							nowMs,
 							DateUtils.DAY_IN_MILLIS,
 							DateUtils.FORMAT_ABBREV_RELATIVE,
 						).toString()
@@ -1813,12 +1815,19 @@ class MangaDetailsViewModel @Inject constructor(
 				}
 
 				val descRaw = details?.description?.toString().orEmpty()
-				val cleanDescription = if (descRaw.isBlank()) {
-					""
+				val cleanDescription = if (descRaw == cachedDescRaw) {
+					cachedCleanDesc
 				} else {
-					HtmlCompat.fromHtml(descRaw, HtmlCompat.FROM_HTML_MODE_COMPACT)
-						.toString()
-						.trim()
+					val parsed = if (descRaw.isBlank()) {
+						""
+					} else {
+						HtmlCompat.fromHtml(descRaw, HtmlCompat.FROM_HTML_MODE_COMPACT)
+							.toString()
+							.trim()
+					}
+					cachedDescRaw = descRaw
+					cachedCleanDesc = parsed
+					parsed
 				}
 
 				val formatBadge = when {
@@ -1902,7 +1911,7 @@ class MangaDetailsViewModel @Inject constructor(
 					chaptersSortOrder = controls.sortOrder,
 					isReversed = user.isReversed,
 					downloadedOnly = controls.downloadedOnly,
-					selectedChapterIds = selectedIds,
+					selectedChapterIds = emptySet(),
 					relatedManga = meta.related,
 					isLoading = meta.isLoading && details == null,
 					isRefreshing = meta.isRefreshing,
@@ -1943,7 +1952,13 @@ class MangaDetailsViewModel @Inject constructor(
 					hasCustomCoverOverride = meta.hasCustomCoverOverride,
 				)
 			}.flowOn(Dispatchers.Default)
-				.collect { state ->
+
+			combine(
+				baseStateFlow,
+				selectedChaptersFlow,
+			) { base, selectedIds ->
+				base.copy(selectedChapterIds = selectedIds)
+			}.collect { state ->
 					_uiState.value = state
 					if (state.details?.isLoaded == true) {
 						val targetManga = state.manga

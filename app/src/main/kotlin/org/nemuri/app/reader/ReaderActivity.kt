@@ -1527,13 +1527,14 @@ private fun ReaderRootScreen(
 			)
 		}
 
+		val autoScrollClearance = if (uiState.isAutoScrollEnabled) 64.dp else 0.dp
 		NemuriCapsuleToastHost(
 			toastManager = toastManager,
-			bottomPadding = if (showHud) {
+			bottomPadding = (if (showHud) {
 				if (uiState.scrubberEdge == ReaderScrubberEdge.BOTTOM) 140.dp else 84.dp
 			} else {
 				24.dp
-			},
+			}) + autoScrollClearance,
 			modifier = Modifier.align(Alignment.BottomCenter),
 		)
 	}
@@ -2519,7 +2520,10 @@ private fun MangaReaderViewport(
 							modifier = Modifier
 								.align(Alignment.BottomCenter)
 								.navigationBarsPadding()
-								.padding(bottom = if (uiState.scrubberEdge == ReaderScrubberEdge.BOTTOM) 128.dp else 72.dp)
+								.padding(
+									bottom = (if (uiState.scrubberEdge == ReaderScrubberEdge.BOTTOM) 128.dp else 72.dp) +
+										if (uiState.isAutoScrollEnabled) 56.dp else 0.dp,
+								)
 								.clip(pillShape)
 								.clickable { viewModel.toggleWidePageSplit(firstPage.id, isSplit) },
 						) {
@@ -2880,9 +2884,25 @@ private fun SsivPageView(
 							object : DefaultOnImageEventListener {
 								override fun onReady() {
 									imageReady = true
-									configureSsivScaleAndZoom(this@apply, isWebtoonMode, latestSmartZoom)
+									val view = this@apply
+									configureSsivScaleAndZoom(view, isWebtoonMode, latestSmartZoom)
+									val holder = ssivState(view)
+									val restore = holder.pendingViewportRestore
+									holder.pendingViewportRestore = null
+									if (restore != null && !isWebtoonMode && view.width > 0 && view.height > 0 && view.sWidth > 0 && view.sHeight > 0) {
+										val newFit = minOf(view.width.toFloat() / view.sWidth.toFloat(), view.height.toFloat() / view.sHeight.toFloat())
+										val targetScale = (restore.zoomRatio * newFit).coerceIn(view.minScale, view.maxScale)
+										val targetCenter = PointF(
+											restore.normCenterX * view.sWidth.toFloat(),
+											restore.normCenterY * view.sHeight.toFloat(),
+										)
+										view.animateScaleAndCenter(targetScale, targetCenter)
+											?.withDuration(1L)
+											?.withInterruptible(true)
+											?.start()
+									}
 									applyShaderToSsiv(
-										this@apply,
+										view,
 										latestShaderConfig,
 										latestColorFilter,
 										latestColorWarmth,
@@ -2932,6 +2952,25 @@ private fun SsivPageView(
 						holder.imageKey = tagKey
 						if (isFirstLoad) {
 							imageReady = false
+							holder.pendingViewportRestore = null
+						} else if (!isWebtoon && ssiv.isReady && ssiv.width > 0 && ssiv.height > 0 && ssiv.sWidth > 0 && ssiv.sHeight > 0) {
+							val prevFit = minOf(ssiv.width.toFloat() / ssiv.sWidth.toFloat(), ssiv.height.toFloat() / ssiv.sHeight.toFloat())
+							val center = if (prevFit > 0f && ssiv.scale > prevFit * 1.03f) {
+								ssiv.viewToSourceCoord(ssiv.width * 0.5f, ssiv.height * 0.5f)
+							} else {
+								null
+							}
+							holder.pendingViewportRestore = if (center != null && prevFit > 0f) {
+								SsivViewportRestore(
+									zoomRatio = ssiv.scale / prevFit,
+									normCenterX = (center.x / ssiv.sWidth.toFloat()).coerceIn(0f, 1f),
+									normCenterY = (center.y / ssiv.sHeight.toFloat()).coerceIn(0f, 1f),
+								)
+							} else {
+								null
+							}
+						} else {
+							holder.pendingViewportRestore = null
 						}
 						val isLowRam = (ssiv.context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
 							?.isLowRamDevice == true
@@ -4722,8 +4761,8 @@ private fun ReaderMovableCapsuleScrubber(
 							NemuriHaptics.tick(context, hapticStrength)
 						}
 						lastSnapCandidate = candidate
+						onDragStateChange(true, candidate)
 					}
-					onDragStateChange(true, candidate)
 				},
 				onDragEnd = {
 					val snapped = lastSnapCandidate
@@ -5166,10 +5205,17 @@ private data class AppliedShaderState(
 	val preferSinglePass: Boolean = false,
 )
 
+private data class SsivViewportRestore(
+	val zoomRatio: Float,
+	val normCenterX: Float,
+	val normCenterY: Float,
+)
+
 private class SsivHolderState(
 	var imageKey: String? = null,
 	var shaderState: AppliedShaderState? = null,
 	var lastHandledZoomToken: Int = 0,
+	var pendingViewportRestore: SsivViewportRestore? = null,
 )
 
 private fun ssivState(ssiv: SubsamplingScaleImageView): SsivHolderState =

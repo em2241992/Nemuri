@@ -280,6 +280,8 @@ private fun LocalMangaRow(
 			MangaCoverImage(
 				manga = entry.manga,
 				coverUrl = entry.manga.coverUrl,
+				targetWidthPx = 160,
+				targetHeightPx = 224,
 				modifier = Modifier
 					.size(width = 50.dp, height = 72.dp)
 					.clip(NemuriTheme.shape(9.dp)),

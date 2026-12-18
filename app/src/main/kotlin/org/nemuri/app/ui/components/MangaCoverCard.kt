@@ -149,6 +149,8 @@ fun MangaCoverImage(
 	modifier: Modifier = Modifier,
 	contentScale: ContentScale = ContentScale.Crop,
 	useShelfThumb: Boolean = true,
+	targetWidthPx: Int = NemuriTuningDefaults.COVER_THUMB_WIDTH,
+	targetHeightPx: Int = NemuriTuningDefaults.COVER_THUMB_HEIGHT,
 ) {
 	val context = LocalContext.current
 	val isPreview = LocalInspectionMode.current
@@ -196,7 +198,16 @@ fun MangaCoverImage(
 			?: "?"
 	}
 
-	val imageRequest = remember(context, shelfThumbFile, coverUrl, useShelfThumb, manga?.id, manga?.coverUrl) {
+	val imageRequest = remember(
+		context,
+		shelfThumbFile,
+		coverUrl,
+		useShelfThumb,
+		targetWidthPx,
+		targetHeightPx,
+		manga?.id,
+		manga?.coverUrl,
+	) {
 		if (coverUrl.isNullOrBlank()) {
 			null
 		} else {
@@ -204,7 +215,7 @@ fun MangaCoverImage(
 				.data(shelfThumbFile ?: coverUrl)
 				.size(
 					if (useShelfThumb) {
-						Size(NemuriTuningDefaults.COVER_THUMB_WIDTH, NemuriTuningDefaults.COVER_THUMB_HEIGHT)
+						Size(targetWidthPx, targetHeightPx)
 					} else {
 						Size.ORIGINAL
 					},
@@ -704,6 +715,8 @@ fun MangaListRow(
 			MangaCoverImage(
 				manga = manga,
 				coverUrl = manga.coverUrl,
+				targetWidthPx = 160,
+				targetHeightPx = 224,
 				modifier = Modifier
 					.size(width = 52.dp, height = 74.dp)
 					.clip(thumbShape)

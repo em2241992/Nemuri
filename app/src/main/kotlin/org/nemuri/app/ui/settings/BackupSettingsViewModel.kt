@@ -7,7 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -78,6 +80,20 @@ class BackupSettingsViewModel @Inject constructor(
 	)
 
 	private val workingState = MutableStateFlow(WorkingState())
+	private var activeBackupJob: Job? = null
+
+	fun cancelActiveOperation() {
+		activeBackupJob?.cancel()
+		activeBackupJob = null
+		workingState.value = workingState.value.copy(
+			isWorking = false,
+			workingMessage = null,
+			progressFraction = null,
+			lastSummary = "Backup operation cancelled.",
+			isErrorSummary = false,
+		)
+		toastManager.show("Operation cancelled")
+	}
 
 	val uiState: StateFlow<BackupSettingsUiState> = combine(
 		workingState,
@@ -109,7 +125,7 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun exportNemuriBackup(uri: Uri) {
 		if (workingState.value.isWorking) return
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			workingState.value = workingState.value.copy(
 				isWorking = true,
 				workingMessage = "Creating Nemuri backup…",
@@ -141,6 +157,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Backup exported")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Backup export failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -171,7 +188,7 @@ class BackupSettingsViewModel @Inject constructor(
 			workingMessage = "Restoring Nemuri backup…",
 			progressFraction = null,
 		)
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			val result = runCatching {
 				withContext(Dispatchers.IO) {
 					val input = context.contentResolver.openInputStream(uri)
@@ -229,6 +246,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Backup restore finished")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Restore failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -244,7 +262,7 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun exportMihonBackup(uri: Uri) {
 		if (workingState.value.isWorking) return
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			workingState.value = workingState.value.copy(
 				isWorking = true,
 				workingMessage = "Exporting Mihon backup (.tachibk)…",
@@ -266,6 +284,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Mihon backup exported")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Mihon export failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -280,7 +299,7 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun analyzeMihonBackup(uri: Uri) {
 		if (workingState.value.isWorking) return
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			workingState.value = workingState.value.copy(
 				isWorking = true,
 				workingMessage = "Inspecting .tachibk backup…",
@@ -298,6 +317,7 @@ class BackupSettingsViewModel @Inject constructor(
 					pendingMihonPreview = MihonBackupPreview(uri = uri, report = report),
 				)
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Could not inspect .tachibk file"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -323,7 +343,7 @@ class BackupSettingsViewModel @Inject constructor(
 			workingMessage = "Importing Mihon backup…",
 			progressFraction = null,
 		)
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			val result = runCatching {
 				withContext(Dispatchers.IO) {
 					mihonBackupManagerProvider.get().restoreBackup(preview.uri, options)
@@ -344,6 +364,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Imported ${report.restoredMangaCount} titles")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Mihon import failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -411,7 +432,7 @@ class BackupSettingsViewModel @Inject constructor(
 			workingMessage = "Running scheduled backup now…",
 			progressFraction = null,
 		)
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			val result = runCatching {
 				withContext(Dispatchers.IO) {
 					val tempFile = BackupUtils.createTempFile(context)
@@ -446,6 +467,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Auto-backup snapshot saved")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Scheduled backup failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,

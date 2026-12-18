@@ -173,7 +173,7 @@ fun NemuriTopSearchHeader(
 				) {
 					Box(
 						modifier = Modifier
-							.size(34.dp)
+							.size(40.dp)
 							.clip(innerButtonShape)
 							.clickable(onClick = onSearchIconClick),
 						contentAlignment = Alignment.Center,
@@ -227,7 +227,7 @@ fun NemuriTopSearchHeader(
 					if (searchField.fieldValue.text.isNotEmpty()) {
 						Box(
 							modifier = Modifier
-								.size(32.dp)
+								.size(40.dp)
 								.clip(innerButtonShape)
 								.clickable { searchField.clear() },
 							contentAlignment = Alignment.Center,
@@ -244,7 +244,7 @@ fun NemuriTopSearchHeader(
 					if (searchField.fieldValue.text.isNotBlank() && queryActionIcon != null && onQueryActionClick != null) {
 						Box(
 							modifier = Modifier
-								.size(32.dp)
+								.size(40.dp)
 								.clip(innerButtonShape)
 								.clickable(onClick = onQueryActionClick),
 							contentAlignment = Alignment.Center,
@@ -261,7 +261,7 @@ fun NemuriTopSearchHeader(
 					if (pillTrailingIcon != null && onPillTrailingClick != null) {
 						Box(
 							modifier = Modifier
-								.size(32.dp)
+								.size(40.dp)
 								.clip(innerButtonShape)
 								.clickable(onClick = onPillTrailingClick),
 							contentAlignment = Alignment.Center,

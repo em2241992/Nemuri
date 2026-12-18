@@ -86,7 +86,7 @@ fun NemuriModalSheet(
 					color = NemuriTheme.colors.surfaceElevated,
 					shape = closeShape,
 					modifier = Modifier
-						.size(36.dp)
+						.size(44.dp)
 						.clip(closeShape)
 						.clickable(onClick = onDismiss),
 				) {

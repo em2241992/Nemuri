@@ -241,7 +241,7 @@ fun ExploreScreen(
 			verticalArrangement = Arrangement.spacedBy(if (uiState.isSourcesGridMode) 14.dp else 10.dp),
 		) {
 			if (uiState.showSuggestionsOptIn) {
-				item(key = "explore_suggestions_optin", span = { GridItemSpan(maxLineSpan) }) {
+				item(key = "explore_suggestions_optin", span = { GridItemSpan(maxLineSpan) }, contentType = "optin_card") {
 					NemuriSuggestionsOptInCard(
 						onEnable = viewModel::enablePersonalizedSuggestions,
 						onDismiss = viewModel::dismissSuggestionsPrompt,
@@ -250,7 +250,7 @@ fun ExploreScreen(
 				}
 			}
 			if (uiState.isLoadingSources && uiState.sources.isEmpty()) {
-				item(span = { GridItemSpan(maxLineSpan) }) {
+				item(span = { GridItemSpan(maxLineSpan) }, contentType = "loading") {
 					Row(
 						modifier = Modifier
 							.fillMaxWidth()
@@ -272,7 +272,7 @@ fun ExploreScreen(
 					}
 				}
 			} else if (uiState.sources.isEmpty()) {
-				item(span = { GridItemSpan(maxLineSpan) }) {
+				item(span = { GridItemSpan(maxLineSpan) }, contentType = "empty_state") {
 					val hasHiddenLanguages = uiState.languages.any { !it.isEnabled }
 					val isHiddenOnlyByLang = uiState.allEnabledCount == 0 && hasHiddenLanguages
 					val isKindEmpty = uiState.allEnabledCount > 0 && uiState.sourceQuery.isBlank()
@@ -322,10 +322,14 @@ fun ExploreScreen(
 				}
 			} else {
 				if (pinned.isNotEmpty()) {
-					item(key = "hdr_pinned", span = { GridItemSpan(maxLineSpan) }) {
+					item(key = "hdr_pinned", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
 						SectionHeading("PINNED (${pinned.size})")
 					}
-					items(pinned, key = { "pin:${it.sourceName}" }) { tile ->
+					items(
+						items = pinned,
+						key = { "pin:${it.sourceName}" },
+						contentType = { if (uiState.isSourcesGridMode) "source_grid_tile" else "source_list_card" },
+					) { tile ->
 						if (uiState.isSourcesGridMode) {
 							ExploreSourceSquircleGridCell(
 								tile = tile,
@@ -350,7 +354,7 @@ fun ExploreScreen(
 				}
 
 				if (unpinned.isNotEmpty()) {
-					item(key = "hdr_all", span = { GridItemSpan(maxLineSpan) }) {
+					item(key = "hdr_all", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
 						val label = if (uiState.selectedKind == ExploreCatalogKind.NOVELS) {
 							"NOVEL SOURCES (${unpinned.size})"
 						} else {
@@ -358,7 +362,11 @@ fun ExploreScreen(
 						}
 						SectionHeading(label)
 					}
-					items(unpinned, key = { "src:${it.sourceName}" }) { tile ->
+					items(
+						items = unpinned,
+						key = { "src:${it.sourceName}" },
+						contentType = { if (uiState.isSourcesGridMode) "source_grid_tile" else "source_list_card" },
+					) { tile ->
 						if (uiState.isSourcesGridMode) {
 							ExploreSourceSquircleGridCell(
 								tile = tile,

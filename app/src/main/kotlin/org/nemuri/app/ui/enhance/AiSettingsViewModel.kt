@@ -5,7 +5,9 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -113,6 +115,7 @@ class AiSettingsViewModel @Inject constructor(
 			hasHuggingFaceToken = secretStore.hasHuggingFaceToken(),
 		),
 	)
+	private var activeTestJob: Job? = null
 
 	init {
 		refreshNanoStatus(forceRefresh = false)
@@ -383,7 +386,7 @@ class AiSettingsViewModel @Inject constructor(
 
 	fun testActiveBackend() {
 		if (dynamicState.value.isTestingConnection) return
-		viewModelScope.launch(Dispatchers.IO) {
+		activeTestJob = viewModelScope.launch(Dispatchers.IO) {
 			dynamicState.update { it.copy(isTestingConnection = true, testResult = null) }
 			try {
 				val res = aiRouterProvider.get().testActiveBackend()
@@ -398,10 +401,19 @@ class AiSettingsViewModel @Inject constructor(
 						nanoDiagnosticMessage = latestDiag?.detailMessage ?: state.nanoDiagnosticMessage,
 					)
 				}
+			} catch (e: CancellationException) {
+				throw e
 			} finally {
 				dynamicState.update { it.copy(isTestingConnection = false) }
 			}
 		}
+	}
+
+	fun cancelActiveBackendTest() {
+		activeTestJob?.cancel()
+		activeTestJob = null
+		dynamicState.update { it.copy(isTestingConnection = false) }
+		toastManager.show("AI test cancelled")
 	}
 
 	fun clearAllCachedRecaps() {

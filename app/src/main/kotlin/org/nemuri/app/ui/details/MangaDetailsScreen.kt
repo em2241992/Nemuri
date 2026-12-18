@@ -443,7 +443,7 @@ fun MangaDetailsScreen(
 						contentPadding = PaddingValues(bottom = detailsBottomPadding),
 					) {
 					// Top Hero Header (adapts across Centered Large / Compact / Ultra Compact)
-					item(key = "details_hero") {
+					item(key = "details_hero", contentType = "hero") {
 						val coverKey = sharedCoverKey ?: "details-${manga.id}"
 						val toolbar: @Composable () -> Unit = {
 							DetailsTopToolbar(
@@ -563,7 +563,7 @@ fun MangaDetailsScreen(
 
 					// Challenge / Error inline banner if details loaded partially from cache
 					if (uiState.pendingCloudFlare != null) {
-						item(key = "details_cf_banner") {
+						item(key = "details_cf_banner", contentType = "banner") {
 							val cf = uiState.pendingCloudFlare!!
 							DetailsInlineChallengeBanner(
 								title = "Cloudflare protection active",
@@ -576,7 +576,7 @@ fun MangaDetailsScreen(
 						}
 					} else if (uiState.pendingInteractive != null) {
 						val interactive = uiState.pendingInteractive!!
-						item(key = "details_interactive_banner") {
+						item(key = "details_interactive_banner", contentType = "banner") {
 							DetailsInlineChallengeBanner(
 								title = "Sign-in required",
 								message = uiState.errorMessage ?: "Complete verification in WebView and refresh.",
@@ -590,7 +590,7 @@ fun MangaDetailsScreen(
 						val challengeUrl = uiState.publicUrl.takeIf {
 							it.isNotBlank() && uiState.errorMessage.isLikelyChallengeErrorMessage()
 						}
-						item(key = "details_err_banner") {
+						item(key = "details_err_banner", contentType = "banner") {
 							DetailsInlineChallengeBanner(
 								title = if (challengeUrl != null) "HTTP 403 / Verification required" else "Refresh failed",
 								message = uiState.errorMessage!!,
@@ -610,7 +610,7 @@ fun MangaDetailsScreen(
 
 					// Description & Tags
 					if (uiState.descriptionText.isNotBlank() || manga.tags.isNotEmpty()) {
-						item(key = "details_synopsis") {
+						item(key = "details_synopsis", contentType = "synopsis") {
 							DetailsSynopsisSection(
 								manga = manga,
 								uiState = uiState,
@@ -625,7 +625,7 @@ fun MangaDetailsScreen(
 					// Unified 2-pill AI Strip: Resonance | Where Was I?
 					val showWhereWasI = (uiState.isRecapCardEnabled && uiState.history != null) || uiState.isCharacterCodexEnabled
 					if (uiState.isResonanceEnabled || showWhereWasI) {
-						item(key = "details_ai_recap") {
+						item(key = "details_ai_recap", contentType = "ai_recap") {
 							DetailsAiActionPillsRow(
 								showResonance = uiState.isResonanceEnabled,
 								showWhereWasI = showWhereWasI,
@@ -644,7 +644,7 @@ fun MangaDetailsScreen(
 					}
 
 					// Chapters Header + Search
-					item(key = "details_chapters_header") {
+					item(key = "details_chapters_header", contentType = "chapters_header") {
 						val pillShape = NemuriTheme.pillShape()
 						Column(
 							modifier = Modifier
@@ -777,7 +777,7 @@ fun MangaDetailsScreen(
 					}
 
 					if (uiState.chapters.isEmpty()) {
-						item(key = "details_chapters_empty") {
+						item(key = "details_chapters_empty", contentType = "empty_state") {
 							val isFilteredEmpty = uiState.chapterQuery.isNotBlank() || uiState.downloadedOnly
 							Column(
 								modifier = Modifier
@@ -808,7 +808,11 @@ fun MangaDetailsScreen(
 							}
 						}
 					} else {
-						items(uiState.chapters, key = { it.chapter.id }) { row ->
+						items(
+							items = uiState.chapters,
+							key = { it.chapter.id },
+							contentType = { "chapter_row" },
+						) { row ->
 							val isSelected = row.chapter.id in uiState.selectedChapterIds
 							SnappingSwipeRow(
 								modifier = Modifier.animateItem(),
@@ -860,7 +864,7 @@ fun MangaDetailsScreen(
 
 					// Related Manga
 					if (uiState.relatedManga.isNotEmpty()) {
-						item(key = "details_related") {
+						item(key = "details_related", contentType = "related_strip") {
 							Column(
 								modifier = Modifier
 									.fillMaxWidth()
@@ -880,7 +884,11 @@ fun MangaDetailsScreen(
 									contentPadding = PaddingValues(horizontal = 16.dp),
 									horizontalArrangement = Arrangement.spacedBy(10.dp),
 								) {
-									items(uiState.relatedManga, key = { it.id }) { related ->
+									items(
+										items = uiState.relatedManga,
+										key = { it.id },
+										contentType = { "related_card" },
+									) { related ->
 										MangaCompactGridCard(
 											manga = related,
 											onClick = {
@@ -4058,7 +4066,7 @@ private fun ChapterRowView(
 					row.isDownloaded -> {
 						IconButton(
 							onClick = onDeleteLocalClick,
-							modifier = Modifier.size(32.dp),
+							modifier = Modifier.size(44.dp),
 						) {
 							Icon(
 								imageVector = Icons.Default.CloudDone,
@@ -4072,7 +4080,7 @@ private fun ChapterRowView(
 					showDownloadButton -> {
 						IconButton(
 							onClick = onDownloadClick,
-							modifier = Modifier.size(32.dp),
+							modifier = Modifier.size(44.dp),
 						) {
 							Icon(
 								imageVector = Icons.Default.Download,
@@ -4812,7 +4820,7 @@ private fun MangaDetailsPreviewCanvas(
 			modifier = Modifier.fillMaxSize(),
 			contentPadding = PaddingValues(bottom = 88.dp),
 		) {
-			item(key = "details_hero") {
+			item(key = "details_hero", contentType = "hero") {
 				when (uiState.detailsUiMode) {
 					DetailsUiMode.EXPRESSIVE -> DetailsExpressiveHeader(
 						manga = manga,
@@ -4847,7 +4855,7 @@ private fun MangaDetailsPreviewCanvas(
 				}
 			}
 
-			item(key = "details_synopsis") {
+			item(key = "details_synopsis", contentType = "synopsis") {
 				DetailsSynopsisSection(
 					manga = manga,
 					uiState = uiState,
@@ -4858,7 +4866,7 @@ private fun MangaDetailsPreviewCanvas(
 				)
 			}
 
-			item(key = "details_ai_recap") {
+			item(key = "details_ai_recap", contentType = "ai_recap") {
 				DetailsAiActionPillsRow(
 					showResonance = true,
 					showWhereWasI = true,
@@ -4868,7 +4876,7 @@ private fun MangaDetailsPreviewCanvas(
 				)
 			}
 
-			item(key = "details_chapters_header") {
+			item(key = "details_chapters_header", contentType = "chapters_header") {
 				val pillShape = NemuriTheme.pillShape()
 				Column(
 					modifier = Modifier
@@ -4943,7 +4951,11 @@ private fun MangaDetailsPreviewCanvas(
 				}
 			}
 
-			items(uiState.chapters, key = { it.chapter.id }) { row ->
+			items(
+				items = uiState.chapters,
+				key = { it.chapter.id },
+				contentType = { "chapter_row" },
+			) { row ->
 				ChapterRowView(
 					row = row,
 					isSelectionMode = false,

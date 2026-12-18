@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -98,6 +99,7 @@ import org.nemuri.app.ui.enhance.AiSettingsScreen
 import org.nemuri.app.ui.enhance.BrokenSourcesScreen
 import org.nemuri.app.ui.enhance.DuplicateScannerScreen
 import org.nemuri.app.ui.enhance.EnhanceHubScreen
+import org.nemuri.app.ui.enhance.EnhanceHubTab
 import org.nemuri.app.ui.enhance.MigrateMangaScreen
 import org.nemuri.app.ui.enhance.ReadingStatsScreen
 import org.nemuri.app.ui.explore.ExploreScreen
@@ -302,6 +304,7 @@ private fun NemuriAppRoot(
 	}
 	var backGestureProgress by remember { mutableFloatStateOf(0f) }
 	var backGestureSign by remember { mutableFloatStateOf(1f) }
+	var pendingEnhanceTab by rememberSaveable { mutableStateOf<EnhanceHubTab?>(null) }
 	val tabReselectFlow = remember { MutableSharedFlow<AppTab>(extraBufferCapacity = 4) }
 	val handleSelectTab: (AppTab) -> Unit = { clickedTab ->
 		if (navController.currentDestination is AppDestination.TabRoot &&
@@ -580,6 +583,8 @@ private fun NemuriAppRoot(
 												},
 												onOpenAiSettings = { navController.navigate(AppDestination.AiSettings) },
 												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												pendingTab = pendingEnhanceTab,
+												onPendingTabConsumed = { pendingEnhanceTab = null },
 											)
 										}
 
@@ -781,7 +786,11 @@ private fun NemuriAppRoot(
 												}
 											},
 											onOpenEnhanceHub = {
+												pendingEnhanceTab = EnhanceHubTab.SHADERS_AND_PAGE
 												navController.selectTab(AppTab.ENHANCE)
+											},
+											onOpenAiSettings = {
+												navController.navigate(AppDestination.AiSettings)
 											},
 											onBack = { navController.popBackStack() },
 										)
