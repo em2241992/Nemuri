@@ -14,8 +14,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.github.AppUpdateRepository
@@ -225,6 +227,7 @@ class SettingsViewModel @Inject constructor(
 	private val schemaVersionFlow = MutableStateFlow(0)
 	private val neuralCacheVersion = MutableStateFlow(0)
 	private val crashLogVersionFlow = MutableStateFlow(0)
+	private val syncVersionFlow = MutableStateFlow(0)
 	private val isCheckingAppUpdateFlow = MutableStateFlow(false)
 	private val appUpdateStatusFlow = MutableStateFlow<String?>(null)
 
@@ -267,7 +270,7 @@ class SettingsViewModel @Inject constructor(
 		combine(
 			upscaleModelManager.downloadState,
 			upscaleModelManager.inventoryVersion,
-			combine(neuralCacheVersion, crashLogVersionFlow) { a, b -> a + b },
+			combine(neuralCacheVersion, crashLogVersionFlow, syncVersionFlow) { a, b, c -> a + b + c },
 			pageUpscaleEngine.activeDelegateLabel,
 			pageUpscaleEngine.cacheBytesFlow,
 		) { dl, _, _, activeLabel, cacheBytes -> Triple(dl, activeLabel, cacheBytes) },
@@ -394,11 +397,15 @@ class SettingsViewModel @Inject constructor(
 			isDownloadingAppUpdate = updateSnap.isDownloading,
 			appUpdateDownloadProgress = updateSnap.progress,
 		)
-	}.stateIn(
+	}.flowOn(Dispatchers.IO).stateIn(
 		scope = viewModelScope,
 		started = SharingStarted.WhileSubscribed(5_000),
 		initialValue = SettingsUiState(),
 	)
+
+	fun refreshSyncSnapshot() {
+		syncVersionFlow.update { it + 1 }
+	}
 
 	// Appearance & Layout Studio
 	fun setThemeMode(mode: Int) = settings.setTheme(mode)

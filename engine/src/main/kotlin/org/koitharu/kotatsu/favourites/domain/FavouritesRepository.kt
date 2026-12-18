@@ -87,6 +87,11 @@ class FavouritesRepository @Inject constructor(
 			.map { it.toMangaList() }
 	}
 
+	fun observeAllMangaIds(): Flow<Set<Long>> =
+		db.getFavouritesDao().observeAllMangaIds()
+			.map { ids -> ids.toHashSet() }
+			.distinctUntilChanged()
+
 	suspend fun getManga(categoryId: Long): List<Manga> {
 		val entities = db.getFavouritesDao().findAll(categoryId)
 		return entities.toMangaList()

@@ -69,9 +69,9 @@ data class DuplicatePairItem(
 			DuplicateWinnerStrategy.MOST_CHAPTERS -> compareValuesBy(
 				first,
 				second,
+				{ it.chaptersCount },
 				{ it.isSourceHealthy },
 				{ it.hasLocalDownloads },
-				{ it.chaptersCount },
 				{ it.progressPercent },
 				{ it.rating },
 			)
@@ -130,6 +130,7 @@ data class DuplicateScannerUiState(
 	val editionVariantPairs: List<DuplicatePairItem> = emptyList(),
 	val needsReviewPairs: List<DuplicatePairItem> = emptyList(),
 	val winnerStrategy: DuplicateWinnerStrategy = DuplicateWinnerStrategy.MOST_CHAPTERS,
+	val defaultMigrateProgress: Boolean = true,
 	val isCheckOnAddEnabled: Boolean = true,
 	val ignoredPairsCount: Int = 0,
 	val selectedBatchKeys: Set<String> = emptySet(),
@@ -187,6 +188,7 @@ class DuplicateScannerViewModel @Inject constructor(
 				key == null ||
 					key == AppSettings.KEY_DUPLICATE_WINNER_STRATEGY ||
 					key == AppSettings.KEY_CHECK_DUPLICATES ||
+					key == AppSettings.KEY_MIGRATE_DUPLICATE_PROGRESS ||
 					key == AppSettings.KEY_IGNORED_DUPLICATE_PAIRS ||
 					key == AppSettings.KEY_AI_MODE
 			}
@@ -209,6 +211,7 @@ class DuplicateScannerViewModel @Inject constructor(
 		PreparedScannerBuckets(
 			snap = snap,
 			strategy = strategy,
+			defaultMigrateProgress = settings.isDuplicateProgressMigrated,
 			ignoredCount = ignoredPairKeys.size,
 			exact = snap.exactPairs.prepareVisible(),
 			editions = snap.editionVariantPairs.prepareVisible(),
@@ -221,6 +224,7 @@ class DuplicateScannerViewModel @Inject constructor(
 	private data class PreparedScannerBuckets(
 		val snap: DuplicateScanSnapshot,
 		val strategy: DuplicateWinnerStrategy,
+		val defaultMigrateProgress: Boolean,
 		val ignoredCount: Int,
 		val exact: List<DuplicatePairItem>,
 		val editions: List<DuplicatePairItem>,
@@ -268,6 +272,7 @@ class DuplicateScannerViewModel @Inject constructor(
 			editionVariantPairs = editionVisible,
 			needsReviewPairs = reviewVisible,
 			winnerStrategy = prepared.strategy,
+			defaultMigrateProgress = prepared.defaultMigrateProgress,
 			isCheckOnAddEnabled = prepared.isCheckOnAddEnabled,
 			ignoredPairsCount = prepared.ignoredCount,
 			selectedBatchKeys = sanitizedBatchKeys,
@@ -285,6 +290,7 @@ class DuplicateScannerViewModel @Inject constructor(
 		started = SharingStarted.WhileSubscribed(5_000L),
 		initialValue = DuplicateScannerUiState(
 			winnerStrategy = settings.duplicateWinnerStrategy,
+			defaultMigrateProgress = settings.isDuplicateProgressMigrated,
 			isCheckOnAddEnabled = settings.isDuplicateCheckEnabled,
 			ignoredPairsCount = settings.ignoredDuplicatePairs.size,
 		),

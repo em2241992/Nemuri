@@ -250,6 +250,16 @@ class MainActivity : FragmentActivity() {
 	}
 }
 
+private class DestinationViewModelStoreOwner(
+	override val viewModelStore: androidx.lifecycle.ViewModelStore,
+	private val parent: androidx.lifecycle.ViewModelStoreOwner,
+) : androidx.lifecycle.ViewModelStoreOwner, androidx.lifecycle.HasDefaultViewModelProviderFactory {
+	override val defaultViewModelProviderFactory: androidx.lifecycle.ViewModelProvider.Factory
+		get() = (parent as androidx.lifecycle.HasDefaultViewModelProviderFactory).defaultViewModelProviderFactory
+	override val defaultViewModelCreationExtras: androidx.lifecycle.viewmodel.CreationExtras
+		get() = (parent as androidx.lifecycle.HasDefaultViewModelProviderFactory).defaultViewModelCreationExtras
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun NemuriAppRoot(
@@ -286,6 +296,7 @@ private fun NemuriAppRoot(
 		stale.forEach { dest ->
 			seenDestKeys.remove(dest)?.let { key ->
 				saveableStateHolder.removeState(key)
+				shellViewModel.clearDestinationStore(key)
 			}
 		}
 	}
@@ -414,16 +425,30 @@ private fun NemuriAppRoot(
 							},
 							label = "nemuriNavTransition",
 						) { targetDest ->
-							CompositionLocalProvider(
-								LocalNavAnimatedVisibilityScope provides this@AnimatedContent,
-							) {
-								val stateKey = remember(targetDest) {
-									if (targetDest is AppDestination.TabRoot) {
-										"tab-${targetDest.tab.name}"
-									} else {
-										"dest-${targetDest.hashCode()}"
-									}
+							val stateKey = remember(targetDest) {
+								if (targetDest is AppDestination.TabRoot) {
+									"tab-${targetDest.tab.name}"
+								} else {
+									"dest-${targetDest.hashCode()}"
 								}
+							}
+							val parentOwner = androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current
+							val destOwner = remember(stateKey, parentOwner, targetDest is AppDestination.TabRoot) {
+								if (targetDest !is AppDestination.TabRoot && parentOwner != null) {
+									DestinationViewModelStoreOwner(
+										shellViewModel.getOrCreateDestinationStore(stateKey),
+										parentOwner,
+									)
+								} else {
+									null
+								}
+							}
+							CompositionLocalProvider(
+								*(listOfNotNull(
+									LocalNavAnimatedVisibilityScope provides this@AnimatedContent,
+									destOwner?.let { androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner provides it },
+								).toTypedArray()),
+							) {
 								LaunchedEffect(targetDest, stateKey) {
 									seenDestKeys[targetDest] = stateKey
 								}

@@ -111,8 +111,7 @@ class GlobalSearchViewModel @Inject constructor(
 	init {
 		loadRecentQueries()
 		viewModelScope.launch {
-			favouritesRepository.observeAll(ListSortOrder.ALPHABETIC, emptySet(), Int.MAX_VALUE)
-				.map { list -> list.mapTo(HashSet()) { it.id } }
+			favouritesRepository.observeAllMangaIds()
 				.flowOn(Dispatchers.IO)
 				.catch { }
 				.collect { ids ->

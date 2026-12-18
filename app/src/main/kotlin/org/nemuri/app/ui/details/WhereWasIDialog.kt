@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Refresh
@@ -30,6 +31,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -170,6 +172,12 @@ fun WhereWasIDialog(
 			}
 		},
 	) {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.verticalScroll(rememberScrollState()),
+			verticalArrangement = Arrangement.spacedBy(10.dp),
+		) {
 		// 3-Segment Mode Bar: Brief | Detailed | Who Is This?
 		Surface(
 			color = NemuriTheme.colors.surfaceElevated,
@@ -345,7 +353,18 @@ fun WhereWasIDialog(
 					)
 				}
 				if (focusOrEntityQuery.isNotBlank()) {
-					Spacer(Modifier.width(6.dp))
+					IconButton(
+						onClick = { focusOrEntityQuery = "" },
+						modifier = Modifier.size(28.dp),
+					) {
+						Icon(
+							imageVector = Icons.Default.Close,
+							contentDescription = "Clear query",
+							tint = NemuriTheme.colors.textMuted,
+							modifier = Modifier.size(16.dp),
+						)
+					}
+					Spacer(Modifier.width(4.dp))
 					Surface(
 						color = NemuriTheme.colors.tealContainer,
 						shape = pillShape,
@@ -560,6 +579,7 @@ fun WhereWasIDialog(
 					}
 				}
 			}
+		}
 		}
 	}
 }

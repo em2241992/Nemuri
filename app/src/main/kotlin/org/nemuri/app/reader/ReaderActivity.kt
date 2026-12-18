@@ -212,6 +212,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -745,7 +746,7 @@ private fun ReaderRootScreen(
 			}
 		}
 
-		// Subtle non-blocking top loading indicator whenever reader or chapter is loading
+		// Subtle non-blocking top loading indicator rendered above HUD bars whenever chapter is loading
 		if (uiState.isLoading || uiState.isChapterLoading) {
 			LinearProgressIndicator(
 				color = NemuriTheme.colors.cyan,
@@ -753,7 +754,8 @@ private fun ReaderRootScreen(
 				modifier = Modifier
 					.fillMaxWidth()
 					.height(2.dp)
-					.align(Alignment.TopCenter),
+					.align(Alignment.TopCenter)
+					.zIndex(4f),
 			)
 		}
 
@@ -1841,7 +1843,7 @@ private fun ReaderMinimalStatusHud(
 		when {
 			uiState.isTextMode -> null
 			uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel -> "NPU 2x"
-			uiState.shaderConfig.isActive -> uiState.shaderConfig.preset.name
+			uiState.shaderConfig.isActive -> uiState.shaderConfig.preset.label
 			uiState.colorWarmth > 0.05f || uiState.colorFilter.isBookBackground -> "Warm"
 			else -> null
 		}
@@ -2260,7 +2262,7 @@ private fun MangaReaderViewport(
 				},
 		) {
 			val zoomInset = maxWidth * (uiState.defaultWebtoonZoomOutPercent.coerceIn(0, 50) / 200f)
-			val stripGap = if (uiState.isWebtoonGapsEnabled && !uiState.isSeamlessStitchEnabled) 12.dp else 0.dp
+			val stripGap = if (uiState.isWebtoonGapsEnabled) 12.dp else 0.dp
 			LazyColumn(
 				state = listState,
 				verticalArrangement = Arrangement.spacedBy(stripGap),
@@ -2745,7 +2747,9 @@ private fun SsivPageView(
 		if (loadRawPage != null && upscalePage != null) {
 			loadRawPage(page, retryToken > 0)
 				.onSuccess { rawPair ->
-					val preUpscaled = peekUpscaledPage?.invoke(rawPair.first, rawPair.second)
+					val preUpscaled = withContext(Dispatchers.IO) {
+						peekUpscaledPage?.invoke(rawPair.first, rawPair.second)
+					}
 					if (preUpscaled != null) {
 						isResolvedNpuUpscaled = true
 						resolved = preUpscaled
@@ -2865,7 +2869,6 @@ private fun SsivPageView(
 						)
 						isLongClickable = true
 						setOnLongClickListener {
-							NemuriHaptics.heavyClick(ctx)
 							latestOnLongPress()
 							true
 						}
@@ -3175,12 +3178,13 @@ private fun NovelReaderViewport(
 	LaunchedEffect(uiState.novelScrollToken) {
 		if (uiState.novelBlocks.isNotEmpty()) {
 			val target = uiState.novelInitialBlockIndex.coerceIn(0, uiState.novelBlocks.lastIndex)
-			listState.scrollToItem(target)
+			// Index 0 in LazyColumn is the chapter header item; blocks begin at index 1.
+			listState.scrollToItem(target + 1)
 		}
 	}
 
 	LaunchedEffect(listState, uiState.novelBlocks) {
-		snapshotFlow { listState.firstVisibleItemIndex }
+		snapshotFlow { (listState.firstVisibleItemIndex - 1).coerceAtLeast(0) }
 			.distinctUntilChanged()
 			.collect { idx ->
 				if (uiState.novelBlocks.isNotEmpty()) {
@@ -4853,7 +4857,7 @@ private fun ReaderMovableCapsuleScrubber(
 							val thumbY = trackTop + (trackBottom - trackTop) * progress
 
 							drawLine(
-								color = Color.White.copy(alpha = 0.24f),
+								color = NemuriTheme.colors.textMuted.copy(alpha = 0.30f),
 								start = Offset(centerX, trackTop),
 								end = Offset(centerX, trackBottom),
 								strokeWidth = 3.dp.toPx(),
@@ -5002,7 +5006,7 @@ private fun ReaderMovableCapsuleScrubber(
 							val thumbX = trackLeft + (trackRight - trackLeft) * visualFrac
 
 							drawLine(
-								color = Color.White.copy(alpha = 0.24f),
+								color = NemuriTheme.colors.textMuted.copy(alpha = 0.30f),
 								start = Offset(trackLeft, centerY),
 								end = Offset(trackRight, centerY),
 								strokeWidth = 3.dp.toPx(),
@@ -5262,8 +5266,11 @@ private fun applyShaderToSsiv(
 	isNpuUpscaled: Boolean = false,
 	isWebtoon: Boolean = false,
 ) {
-	val pm = ssiv.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-	val isPowerSave = pm?.isPowerSaveMode == true
+	val isPowerSave = if (effectiveConfig.isActive) {
+		(ssiv.context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+	} else {
+		false
+	}
 	val fitScale = if (ssiv.sWidth > 0 && ssiv.width > 0) {
 		(ssiv.width.toFloat() / ssiv.sWidth.toFloat()).coerceAtLeast(UpscaleEffect.MIN_SCALE)
 	} else {

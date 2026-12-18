@@ -192,6 +192,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		priority: UpscalePriority = UpscalePriority.VISIBLE_NOW,
 		ramResidency: NpuRamResidency = NpuRamResidency.READER_OPEN,
 		expectedScale: Int = 2,
+		priorityProvider: () -> UpscalePriority = { priority },
 	): Bitmap = withContext(Dispatchers.Default) {
 		val argb = if (source.config == Bitmap.Config.ARGB_8888) {
 			source
@@ -202,17 +203,10 @@ class NeuralUpscaleRunner @Inject constructor(
 		val srcH = argb.height
 		val dstW = srcW * TARGET_SCALE
 		val dstH = srcH * TARGET_SCALE
-		val srcPixels = srcPixelPool.acquire(srcW * srcH)
-		val outPixels = dstPixelPool.acquire(dstW * dstH)
 
 		try {
-			argb.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
-			if (argb !== source) {
-				argb.recycle()
-			}
-
 			val isTflite = modelFile.name.endsWith(".tflite", ignoreCase = true)
-			val isVisible = priority == UpscalePriority.VISIBLE_NOW
+			val isVisible = priorityProvider() == UpscalePriority.VISIBLE_NOW || priority == UpscalePriority.VISIBLE_NOW
 			val expectedEpoch = upscaleEpoch.get()
 			if (isVisible) {
 				activeVisibleWaiters.incrementAndGet()
@@ -224,7 +218,13 @@ class NeuralUpscaleRunner @Inject constructor(
 						throw CancellationException("NPU upscaling cancelled")
 					}
 					idleCloseJob?.cancel()
+					val srcPixels = srcPixelPool.acquire(srcW * srcH)
+					val outPixels = dstPixelPool.acquire(dstW * dstH)
 					try {
+						argb.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+						if (argb !== source && !argb.isRecycled) {
+							argb.recycle()
+						}
 						if (isTflite) {
 							runTflitePaged2x(
 								srcPixels = srcPixels,
@@ -237,6 +237,7 @@ class NeuralUpscaleRunner @Inject constructor(
 								accelerator = accelerator,
 								priority = priority,
 								expectedEpoch = expectedEpoch,
+								priorityProvider = priorityProvider,
 							)
 						} else {
 							runOnnxPaged2x(
@@ -251,9 +252,15 @@ class NeuralUpscaleRunner @Inject constructor(
 								priority = priority,
 								expectedEpoch = expectedEpoch,
 								expectedScale = expectedScale,
+								priorityProvider = priorityProvider,
 							)
 						}
+						Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).apply {
+							setPixels(outPixels, 0, dstW, 0, 0, dstW, dstH)
+						}
 					} finally {
+						srcPixelPool.release(srcPixels)
+						dstPixelPool.release(outPixels)
 						scheduleIdleCloseLocked(ramResidency)
 					}
 				}
@@ -262,13 +269,10 @@ class NeuralUpscaleRunner @Inject constructor(
 					activeVisibleWaiters.decrementAndGet()
 				}
 			}
-
-			Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888).apply {
-				setPixels(outPixels, 0, dstW, 0, 0, dstW, dstH)
-			}
 		} finally {
-			srcPixelPool.release(srcPixels)
-			dstPixelPool.release(outPixels)
+			if (argb !== source && !argb.isRecycled) {
+				argb.recycle()
+			}
 		}
 	}
 
@@ -363,6 +367,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		priority: UpscalePriority,
 		expectedEpoch: Int,
 		expectedScale: Int = 2,
+		priorityProvider: () -> UpscalePriority = { priority },
 	) {
 		val env = cachedOrtEnv ?: OrtEnvironment.getEnvironment().also { cachedOrtEnv = it }
 		val initialScale = inferOnnxScale(null, modelFile, expectedScale)
@@ -392,7 +397,7 @@ class NeuralUpscaleRunner @Inject constructor(
 				if (upscaleEpoch.get() != expectedEpoch) {
 					throw CancellationException("NPU upscaling cancelled")
 				}
-				if (priority == UpscalePriority.LOOKAHEAD && activeVisibleWaiters.get() > 0) {
+				if (priorityProvider() == UpscalePriority.LOOKAHEAD && activeVisibleWaiters.get() > 0) {
 					throw CancellationException("Yielding NPU to active visible page")
 				}
 				val x0 = tx * coreTile
@@ -771,6 +776,7 @@ class NeuralUpscaleRunner @Inject constructor(
 		accelerator: NeuralAccelerator,
 		priority: UpscalePriority,
 		expectedEpoch: Int,
+		priorityProvider: () -> UpscalePriority = { priority },
 	) {
 		val (compiled, spec, inBufs, outBufs) = getOrCreateLitertLocked(modelFile, accelerator)
 		val inBuffer = inBufs.first()
@@ -805,7 +811,7 @@ class NeuralUpscaleRunner @Inject constructor(
 				if (upscaleEpoch.get() != expectedEpoch) {
 					throw CancellationException("NPU upscaling cancelled")
 				}
-				if (priority == UpscalePriority.LOOKAHEAD && activeVisibleWaiters.get() > 0) {
+				if (priorityProvider() == UpscalePriority.LOOKAHEAD && activeVisibleWaiters.get() > 0) {
 					throw CancellationException("Yielding NPU to active visible page")
 				}
 				val x0 = tx * coreW

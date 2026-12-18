@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +40,10 @@ fun SettingsRootScreen(
 	onRerunSetupWizard: () -> Unit = { viewModel.rerunSetupWizard() },
 ) {
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+	LaunchedEffect(Unit) {
+		viewModel.refreshSyncSnapshot()
+	}
 
 	val themeLabel = when (state.themeMode) {
 		AppCompatDelegate.MODE_NIGHT_NO -> "Light"
@@ -156,7 +161,11 @@ fun SettingsRootScreen(
 				SettingsNavRow(
 					icon = Icons.Default.Sync,
 					title = SettingsSection.TRACKERS.title,
-					subtitle = "AniList, MAL, Shikimori, Kitsu, MangaBaka, Comick & Discord RPC",
+					subtitle = if (BuildConfig.DEBUG) {
+						"AniList, MAL, Shikimori, Kitsu, MangaBaka, Comick & Discord RPC"
+					} else {
+						"AniList, MAL, Shikimori, Kitsu, MangaBaka & Comick"
+					},
 					onClick = { onNavigateSection(SettingsSection.TRACKERS) },
 				)
 			}

@@ -1,7 +1,9 @@
 package org.nemuri.app.navigation
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -35,6 +37,7 @@ import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 import javax.inject.Provider
 
+@Immutable
 data class NemuriShellUiState(
 	val themeMode: Int,
 	val isAmoled: Boolean,
@@ -68,7 +71,21 @@ class NemuriShellViewModel @Inject constructor(
 ) : ViewModel() {
 
 	val navController = NemuriNavController()
+	private val destinationStores = HashMap<String, ViewModelStore>()
 	private val onboardingGuardResolved = MutableStateFlow(settings.hasOnboardingDecisionRecorded)
+
+	fun getOrCreateDestinationStore(key: String): ViewModelStore =
+		destinationStores.getOrPut(key) { ViewModelStore() }
+
+	fun clearDestinationStore(key: String) {
+		destinationStores.remove(key)?.clear()
+	}
+
+	override fun onCleared() {
+		destinationStores.values.forEach { it.clear() }
+		destinationStores.clear()
+		super.onCleared()
+	}
 
 	init {
 		viewModelScope.launch(Dispatchers.IO) {

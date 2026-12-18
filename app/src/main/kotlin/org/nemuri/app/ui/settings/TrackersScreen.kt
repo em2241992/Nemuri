@@ -58,6 +58,7 @@ fun TrackersScreen(
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
 	var showKitsuDialog by remember { mutableStateOf(false) }
 	var showDiscordTokenDialog by remember { mutableStateOf(false) }
+	var pendingDisconnectService by remember { mutableStateOf<ScrobblerService?>(null) }
 
 	SettingsLazyPage(
 		title = SettingsSection.TRACKERS.title,
@@ -82,7 +83,7 @@ fun TrackersScreen(
 									}
 								}
 							},
-							onLogout = { viewModel.logout(item.service) },
+							onLogout = { pendingDisconnectService = item.service },
 						)
 					}
 				}
@@ -126,6 +127,41 @@ fun TrackersScreen(
 				viewModel.authorizeKitsu(email, password)
 			},
 			onDismiss = { showKitsuDialog = false },
+		)
+	}
+
+	pendingDisconnectService?.let { service ->
+		AlertDialog(
+			onDismissRequest = { pendingDisconnectService = null },
+			containerColor = NemuriTheme.colors.sheet,
+			title = { Text("Disconnect ${service.title}?", color = NemuriTheme.colors.textPrimary) },
+			text = {
+				Text(
+					text = "This removes your saved ${service.title} session from this device. You can reconnect anytime.",
+					style = MaterialTheme.typography.bodyMedium,
+					color = NemuriTheme.colors.textSecondary,
+				)
+			},
+			confirmButton = {
+				Button(
+					onClick = {
+						val target = service
+						pendingDisconnectService = null
+						viewModel.logout(target)
+					},
+					colors = ButtonDefaults.buttonColors(
+						containerColor = NemuriTheme.colors.danger,
+						contentColor = NemuriTheme.colors.textPrimary,
+					),
+				) {
+					Text("Disconnect")
+				}
+			},
+			dismissButton = {
+				TextButton(onClick = { pendingDisconnectService = null }) {
+					Text("Cancel", color = NemuriTheme.colors.textMuted)
+				}
+			},
 		)
 	}
 

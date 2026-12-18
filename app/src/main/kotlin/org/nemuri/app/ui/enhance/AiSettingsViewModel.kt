@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -175,7 +176,7 @@ class AiSettingsViewModel @Inject constructor(
 			isTestingConnection = dyn.isTestingConnection,
 			testResult = dyn.testResult,
 		)
-	}.stateIn(
+	}.flowOn(Dispatchers.IO).stateIn(
 		scope = viewModelScope,
 		started = SharingStarted.WhileSubscribed(5_000L),
 		initialValue = AiSettingsUiState(),

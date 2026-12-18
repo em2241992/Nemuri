@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -49,6 +51,7 @@ fun NemuriSegmentedTabBar(
 	selectedIndex: Int,
 	onSelect: (Int) -> Unit,
 	modifier: Modifier = Modifier,
+	scrollable: Boolean = items.size >= 5,
 ) {
 	if (items.isEmpty()) return
 	val containerShape = NemuriTheme.shapes.pillOrSquare
@@ -61,10 +64,18 @@ fun NemuriSegmentedTabBar(
 			.height(42.dp)
 			.border(1.dp, NemuriTheme.colors.border.copy(alpha = 0.7f), containerShape),
 	) {
-		Row(
-			modifier = Modifier
+		val rowModifier = if (scrollable) {
+			Modifier
 				.fillMaxWidth()
-				.padding(3.dp),
+				.horizontalScroll(rememberScrollState())
+				.padding(3.dp)
+		} else {
+			Modifier
+				.fillMaxWidth()
+				.padding(3.dp)
+		}
+		Row(
+			modifier = rowModifier,
 			horizontalArrangement = Arrangement.spacedBy(2.dp),
 			verticalAlignment = Alignment.CenterVertically,
 		) {
@@ -82,12 +93,12 @@ fun NemuriSegmentedTabBar(
 				)
 				Box(
 					modifier = Modifier
-						.weight(1f)
+						.then(if (scrollable) Modifier else Modifier.weight(1f))
 						.fillMaxHeight()
 						.clip(itemShape)
 						.background(bg)
 						.clickable { onSelect(index) }
-						.padding(horizontal = 4.dp),
+						.padding(horizontal = if (scrollable) 10.dp else 4.dp),
 					contentAlignment = Alignment.Center,
 				) {
 					Row(
@@ -129,7 +140,7 @@ fun NemuriSegmentedTabBar(
 									style = MaterialTheme.typography.labelSmall,
 									fontSize = 9.sp,
 									fontWeight = FontWeight.Bold,
-									color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimary,
+									color = MaterialTheme.colorScheme.onPrimary,
 									maxLines = 1,
 								)
 							}

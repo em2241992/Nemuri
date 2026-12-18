@@ -85,16 +85,16 @@ val ObsidianExtendedColors = NemuriExtendedColors(
 	danger = Color(0xFFF43F5E),
 )
 
-// 2. TRUE_AMOLED — Pure OLED Black (forces #000000 on background AND cards)
+// 2. TRUE_AMOLED — Pure OLED Black (forces #000000 background with crisp card boundaries)
 val AmoledExtendedColors = ObsidianExtendedColors.copy(
 	background = Color.Black,
 	surface = Color(0xFF040507),
-	surfaceElevated = Color(0xFF0D1017),
-	card = Color.Black,
+	surfaceElevated = Color(0xFF0F131C),
+	card = Color(0xFF07090E),
 	dock = Color(0xFF090C12),
-	sheet = Color(0xFF06080B),
+	sheet = Color(0xFF07090E),
 	toast = Color(0xFF151923),
-	border = Color(0xFF19202D),
+	border = Color(0xFF283244),
 )
 
 private val TrueAmoledLightExtended = NemuriExtendedColors(

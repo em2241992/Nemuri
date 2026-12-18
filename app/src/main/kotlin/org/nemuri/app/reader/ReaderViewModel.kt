@@ -758,11 +758,6 @@ class ReaderViewModel @Inject constructor(
 			val cur = _uiState.value.colorFilter
 			setColorFilter(cur.copy(contrast = cur.contrast.coerceAtLeast(0.14f), isBookBackground = true))
 			setColorWarmth(0.55f)
-			if (UpscaleEffect.isSupported) {
-				setShaderPreset(ReaderShaderPreset.FSR_1)
-				setShaderInkLevels(true)
-				setShaderDescreen(false)
-			}
 		} else {
 			val cur = _uiState.value.colorFilter
 			if (cur.isBookBackground || _uiState.value.colorWarmth > WARMTH_SYNC_THRESHOLD) {
@@ -992,13 +987,18 @@ class ReaderViewModel @Inject constructor(
 		val chapterDisplay = activeChapter?.let { chapterDisplayName(it) }
 		val cachedFullPage = pageOcrTranslationEngine.getCachedFullPage(page.chapterId, page.index)
 		_uiState.update { state ->
+			val nextChapters = if (switchedChapter || state.chapters.isEmpty()) {
+				activeBranchChapters.map { c ->
+					ReaderChapterItem(c, chapterDisplayName(c), c.id == page.chapterId)
+				}
+			} else {
+				state.chapters
+			}
 			state.copy(
 				currentPageIndex = globalIndex,
 				currentChapterId = page.chapterId,
 				chapterTitle = chapterDisplay ?: state.chapterTitle,
-				chapters = activeBranchChapters.map { c ->
-					ReaderChapterItem(c, chapterDisplayName(c), c.id == page.chapterId)
-				},
+				chapters = nextChapters,
 				hasPrevChapter = chIdx > 0,
 				hasNextChapter = chIdx in 0 until activeBranchChapters.lastIndex,
 				chapterStartPageNumber = (page.index + 1).coerceIn(1, rawTotal.coerceAtLeast(1)),
@@ -1285,6 +1285,9 @@ class ReaderViewModel @Inject constructor(
 	) {
 		viewModelScope.launch(Dispatchers.IO) {
 			val selectedId = settings.neuralUpscaleModelId
+			val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
+			val ready = upscaleModelManager.resolveActiveReadyModel(isWebtoon = isWebtoon)?.first
+			val activeRowId = ready?.id ?: selectedId
 			val items = upscaleModelManager.catalog.map { entry ->
 				val file = upscaleModelManager.getModelFile(entry.id)
 				val bytes = file?.length() ?: entry.approxSizeBytes
@@ -1294,12 +1297,10 @@ class ReaderViewModel @Inject constructor(
 					subtitle = entry.subtitle,
 					isDownloadable = entry.downloadUrl != null,
 					isDownloaded = file != null,
-					isSelected = selectedId == entry.id,
+					isSelected = activeRowId == entry.id,
 					sizeLabel = formatCompactBytes(bytes),
 				)
 			}
-			val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
-			val ready = upscaleModelManager.resolveActiveReadyModel(isWebtoon = isWebtoon)?.first
 			val cacheBytes = pageUpscaleEngine.computeCacheSizeBytes()
 			_uiState.update { state ->
 				state.copy(

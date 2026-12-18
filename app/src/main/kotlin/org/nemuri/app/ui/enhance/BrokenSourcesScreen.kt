@@ -36,7 +36,9 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -98,6 +100,7 @@ fun BrokenSourcesScreen(
 
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val context = LocalContext.current
+	var pendingSingleSwap by remember { mutableStateOf<SmartReplaceProposal?>(null) }
 
 	val handleStepBack: () -> Unit = {
 		when {
@@ -805,7 +808,7 @@ fun BrokenSourcesScreen(
 								enabled = !uiState.isApplying,
 								onToggleSelected = { viewModel.toggleProposalSelected(proposal.seed.id) },
 								onOpenCandidatePicker = { viewModel.openCandidatePicker(proposal.seed.id) },
-								onConfirmOne = { viewModel.confirmSingleProposal(proposal) },
+								onConfirmOne = { pendingSingleSwap = proposal },
 								onManualMigrate = { viewModel.openManualPicker(proposal.seed) },
 							)
 						}
@@ -1062,6 +1065,55 @@ fun BrokenSourcesScreen(
 					}
 				}
 			}
+		}
+	}
+
+	pendingSingleSwap?.let { proposal ->
+		val target = proposal.workingReplacement
+		if (target != null) {
+			AlertDialog(
+				onDismissRequest = { pendingSingleSwap = null },
+				containerColor = NemuriTheme.colors.sheet,
+				title = {
+					Text(
+						text = if (proposal.isDowngrade) "Confirm Swap (Chapter Loss Warning)" else "Confirm Source Swap",
+						color = NemuriTheme.colors.textPrimary,
+					)
+				},
+				text = {
+					Text(
+						text = buildString {
+							append("Replace \"${proposal.seed.title}\" (${proposal.seed.source.getTitle(context)}, ${proposal.seedChaptersCount} ch) ")
+							append("with ${target.source.getTitle(context)} (${target.chaptersCount()} ch) and remove the old entry?")
+							if (proposal.isDowngrade) {
+								append("\n\nWarning: The replacement has fewer chapters than the current source.")
+							}
+						},
+						style = MaterialTheme.typography.bodyMedium,
+						color = if (proposal.isDowngrade) NemuriTheme.colors.amber else NemuriTheme.colors.textSecondary,
+					)
+				},
+				confirmButton = {
+					Button(
+						onClick = {
+							val toSwap = proposal
+							pendingSingleSwap = null
+							viewModel.confirmSingleProposal(toSwap)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = if (proposal.isDowngrade) NemuriTheme.colors.amber else NemuriTheme.colors.cyan,
+							contentColor = NemuriTheme.colors.onCyan,
+						),
+					) {
+						Text("Swap Now")
+					}
+				},
+				dismissButton = {
+					TextButton(onClick = { pendingSingleSwap = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textMuted)
+					}
+				},
+			)
 		}
 	}
 

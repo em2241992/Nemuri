@@ -389,6 +389,11 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun setPeriodicalFrequencyIndex(index: Int) {
 		settings.setPeriodicalBackupFrequencyIndex(index)
+		if (settings.isPeriodicalBackupEnabled && settings.periodicalBackupDirectory != null) {
+			viewModelScope.launch {
+				runCatching { periodicalBackupScheduler.schedule() }
+			}
+		}
 	}
 
 	fun setPeriodicalTrim(enabled: Boolean, maxCount: Int) {

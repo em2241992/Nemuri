@@ -502,7 +502,7 @@ fun LibraryScreen(
 								LibraryQuickFilter.UNREAD -> NemuriTheme.colors.cyan
 								LibraryQuickFilter.DOWNLOADED -> NemuriTheme.colors.healthy
 								LibraryQuickFilter.NEW_CHAPTERS -> NemuriTheme.colors.amber
-								LibraryQuickFilter.ONGOING -> Color(0xFF60A5FA)
+								LibraryQuickFilter.ONGOING -> if (NemuriTheme.colors.isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
 								LibraryQuickFilter.COMPLETED -> NemuriTheme.colors.secondary
 							}
 							LibraryStatusChip(

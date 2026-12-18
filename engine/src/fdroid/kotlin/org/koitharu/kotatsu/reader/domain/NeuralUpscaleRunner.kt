@@ -26,6 +26,7 @@ class NeuralUpscaleRunner @Inject constructor() {
 		priority: UpscalePriority = UpscalePriority.VISIBLE_NOW,
 		ramResidency: NpuRamResidency = NpuRamResidency.READER_OPEN,
 		expectedScale: Int = 2,
+		priorityProvider: () -> UpscalePriority = { priority },
 	): Bitmap = throw UnsupportedOperationException("Neural upscaler requires native runtime (GitHub build)")
 
 	suspend fun onReaderOpened() = Unit

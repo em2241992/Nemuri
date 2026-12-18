@@ -523,7 +523,9 @@ fun DuplicateScannerScreen(
 	}
 
 	uiState.pendingMerge?.let { pending ->
-		var copyProgress by rememberSaveable(pending.pair.key, pending.keepFirst) { mutableStateOf(true) }
+		var copyProgress by rememberSaveable(pending.pair.key, pending.keepFirst) {
+			mutableStateOf(uiState.defaultMigrateProgress)
+		}
 		val keep = if (pending.keepFirst) pending.pair.first else pending.pair.second
 		val discard = if (pending.keepFirst) pending.pair.second else pending.pair.first
 
@@ -584,7 +586,7 @@ fun DuplicateScannerScreen(
 	}
 
 	if (uiState.showBatchMergeConfirm) {
-		var batchCopyProgress by rememberSaveable { mutableStateOf(true) }
+		var batchCopyProgress by rememberSaveable { mutableStateOf(uiState.defaultMigrateProgress) }
 		val count = uiState.selectedBatchKeys.size
 		AlertDialog(
 			onDismissRequest = viewModel::cancelBatchMerge,

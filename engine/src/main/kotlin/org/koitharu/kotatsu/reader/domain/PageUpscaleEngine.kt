@@ -418,6 +418,7 @@ class PageUpscaleEngine @Inject constructor(
 					ramResidency = ramResidency,
 					isWebtoon = isWebtoon,
 					expectedScale = modelEntry.nativeScale,
+					priorityProvider = { ownTask.priority },
 				) ?: run {
 					ownTask.deferred.complete(null)
 					return@launch
@@ -432,7 +433,7 @@ class PageUpscaleEngine @Inject constructor(
 				tmpFile.delete()
 				FileOutputStream(tmpFile).use { out ->
 					if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-						upscaled.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, out)
+						upscaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, WEBP_LOSSY_QUALITY, out)
 					} else {
 						@Suppress("DEPRECATION")
 						upscaled.compress(Bitmap.CompressFormat.WEBP, WEBP_LEGACY_QUALITY, out)
@@ -456,8 +457,10 @@ class PageUpscaleEngine @Inject constructor(
 				val updatedTotal = (cachedSizeBytes.addAndGet(writtenBytes - replacedBytes)).coerceAtLeast(0L)
 				_cacheBytesFlow.value = updatedTotal
 				ownTask.deferred.complete(cachedFile.toUri())
-				engineScope.launch {
-					trimCacheIfNeeded()
+				if (updatedTotal > MAX_DISK_CACHE_BYTES) {
+					engineScope.launch {
+						trimCacheIfNeeded()
+					}
 				}
 			} catch (_: Throwable) {
 				tmpFile.delete()
@@ -611,6 +614,7 @@ class PageUpscaleEngine @Inject constructor(
 		ramResidency: NpuRamResidency,
 		isWebtoon: Boolean,
 		expectedScale: Int,
+		priorityProvider: () -> UpscalePriority = { priority },
 	): Bitmap? {
 		val srcPixelsCount = source.width.toLong() * source.height.toLong()
 		if (!isWebtoon || (source.height <= MAX_WEBTOON_HEIGHT && srcPixelsCount <= MAX_SOURCE_PIXELS)) {
@@ -621,6 +625,7 @@ class PageUpscaleEngine @Inject constructor(
 				priority = priority,
 				ramResidency = ramResidency,
 				expectedScale = expectedScale,
+				priorityProvider = priorityProvider,
 			)
 		}
 		// Slice tall Webtoon strips (>4096px) into overlapping horizontal bands so pixel pools never overflow or skip
@@ -652,6 +657,7 @@ class PageUpscaleEngine @Inject constructor(
 					priority = priority,
 					ramResidency = ramResidency,
 					expectedScale = expectedScale,
+					priorityProvider = priorityProvider,
 				)
 				val copySrcY = (bandY0 - sliceTop) * 2
 				val copyH = (bandEnd - bandY0) * 2
@@ -779,7 +785,8 @@ class PageUpscaleEngine @Inject constructor(
 		private const val HI_RES_CLAMP_WIDTH_PX = 1000
 		private const val MIN_VALID_CACHE_BYTES = 1_024L
 		private const val MIN_FREE_RAM_BYTES = 500L * 1024L * 1024L
-		private const val WEBP_LEGACY_QUALITY = 98
+		private const val WEBP_LOSSY_QUALITY = 92
+		private const val WEBP_LEGACY_QUALITY = 92
 		private const val MAX_PAGED_WIDTH = 2200
 		private const val MAX_PAGED_HEIGHT = 4096
 		private const val MAX_WEBTOON_HEIGHT = 4096

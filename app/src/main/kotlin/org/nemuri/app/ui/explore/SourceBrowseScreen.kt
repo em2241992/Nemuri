@@ -1001,7 +1001,7 @@ private fun SourceFilterSheetContent(
 								val isIncluded = tag in sf.selectedTags
 								val isExcluded = tag in sf.excludedTags
 								StaticFilterChip(
-									label = if (isExcluded) "âˆ’ ${tag.title}" else tag.title,
+									label = if (isExcluded) "− ${tag.title}" else tag.title,
 									selected = isIncluded || isExcluded,
 									isExcluded = isExcluded,
 									onClick = { viewModel.toggleStaticTag(tag) },

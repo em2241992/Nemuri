@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -751,6 +753,7 @@ internal fun LazyListScope.npuUpscalerTabContent(
 							}
 						}
 						item.isDownloaded -> {
+							var confirmDeleteNeural by remember(item.id) { mutableStateOf(false) }
 							Row(
 								verticalAlignment = Alignment.CenterVertically,
 								horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -767,7 +770,7 @@ internal fun LazyListScope.npuUpscalerTabContent(
 										modifier = Modifier.size(18.dp),
 									)
 								}
-								IconButton(onClick = { viewModel.deleteNeuralModel(item.id) }) {
+								IconButton(onClick = { confirmDeleteNeural = true }) {
 									Icon(
 										imageVector = Icons.Default.Delete,
 										contentDescription = "Delete model",
@@ -775,6 +778,39 @@ internal fun LazyListScope.npuUpscalerTabContent(
 										modifier = Modifier.size(18.dp),
 									)
 								}
+							}
+							if (confirmDeleteNeural) {
+								AlertDialog(
+									onDismissRequest = { confirmDeleteNeural = false },
+									containerColor = NemuriTheme.colors.sheet,
+									title = { Text("Delete NPU Model?", color = NemuriTheme.colors.textPrimary) },
+									text = {
+										Text(
+											text = "Remove \"${item.title}\" (${item.sizeLabel}) from device storage? You can re-download it anytime.",
+											style = MaterialTheme.typography.bodyMedium,
+											color = NemuriTheme.colors.textSecondary,
+										)
+									},
+									confirmButton = {
+										Button(
+											onClick = {
+												confirmDeleteNeural = false
+												viewModel.deleteNeuralModel(item.id)
+											},
+											colors = ButtonDefaults.buttonColors(
+												containerColor = NemuriTheme.colors.danger,
+												contentColor = NemuriTheme.colors.textPrimary,
+											),
+										) {
+											Text("Delete")
+										}
+									},
+									dismissButton = {
+										TextButton(onClick = { confirmDeleteNeural = false }) {
+											Text("Cancel", color = NemuriTheme.colors.textMuted)
+										}
+									},
+								)
 							}
 						}
 						item.isDownloadable -> {
@@ -1587,8 +1623,9 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 														)
 													}
 												}
+												var confirmDeleteLocal by remember(item.id) { mutableStateOf(false) }
 												IconButton(
-													onClick = { viewModel.deleteLocalModel(item.id) },
+													onClick = { confirmDeleteLocal = true },
 													modifier = Modifier.size(32.dp),
 												) {
 													Icon(
@@ -1596,6 +1633,39 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 														contentDescription = "Delete model",
 														tint = NemuriTheme.colors.danger,
 														modifier = Modifier.size(18.dp),
+													)
+												}
+												if (confirmDeleteLocal) {
+													AlertDialog(
+														onDismissRequest = { confirmDeleteLocal = false },
+														containerColor = NemuriTheme.colors.sheet,
+														title = { Text("Delete Local AI Model?", color = NemuriTheme.colors.textPrimary) },
+														text = {
+															Text(
+																text = "Remove \"${item.title}\" (${item.sizeMb} MB) from device storage?",
+																style = MaterialTheme.typography.bodyMedium,
+																color = NemuriTheme.colors.textSecondary,
+															)
+														},
+														confirmButton = {
+															Button(
+																onClick = {
+																	confirmDeleteLocal = false
+																	viewModel.deleteLocalModel(item.id)
+																},
+																colors = ButtonDefaults.buttonColors(
+																	containerColor = NemuriTheme.colors.danger,
+																	contentColor = NemuriTheme.colors.textPrimary,
+																),
+															) {
+																Text("Delete")
+															}
+														},
+														dismissButton = {
+															TextButton(onClick = { confirmDeleteLocal = false }) {
+																Text("Cancel", color = NemuriTheme.colors.textMuted)
+															}
+														},
 													)
 												}
 											}

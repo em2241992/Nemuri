@@ -1,5 +1,6 @@
 package org.nemuri.app.reader.sheets
 
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -520,8 +521,14 @@ fun ReaderToolsSheet(
 						}
 					}
 				}
+				val autoFallbackBrightness = remember(context) {
+					val raw = runCatching {
+						Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 64)
+					}.getOrDefault(64)
+					(raw / 255f).coerceIn(0.05f, 1.0f)
+				}
 				Slider(
-					value = uiState.screenBrightnessOverride ?: 0.5f,
+					value = uiState.screenBrightnessOverride ?: autoFallbackBrightness,
 					onValueChange = { viewModel.setScreenBrightnessOverride(it) },
 					valueRange = 0.02f..1.0f,
 					colors = SliderDefaults.colors(
@@ -688,37 +695,40 @@ fun ReaderToolsSheet(
 			}
 
 			if (!uiState.isTextMode) {
-				Text(
-					text = "FIT WIDE LANDSCAPE PAGES",
-					style = MaterialTheme.typography.labelSmall,
-					fontWeight = FontWeight.Bold,
-					color = primary,
-				)
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					WideSplitMode.entries.forEach { splitMode ->
-						val selected = uiState.wideSplitMode == splitMode
-						val shape = NemuriTheme.shape(10.dp)
-						Surface(
-							color = if (selected) primaryContainer.copy(alpha = 0.45f) else NemuriTheme.colors.surfaceElevated,
-							shape = shape,
-							border = BorderStroke(1.dp, if (selected) primary else NemuriTheme.colors.border),
-							modifier = Modifier
-								.weight(1f)
-								.clip(shape)
-								.clickable { viewModel.setWideSplitMode(splitMode) },
-						) {
-							Text(
-								text = splitMode.label,
-								style = MaterialTheme.typography.labelSmall,
-								fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-								color = if (selected) primary else NemuriTheme.colors.textSecondary,
-								textAlign = TextAlign.Center,
-								maxLines = 1,
-								modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
-							)
+				val isWebtoonMode = uiState.readerMode == ReaderMode.WEBTOON
+				if (!isWebtoonMode) {
+					Text(
+						text = "FIT WIDE LANDSCAPE PAGES",
+						style = MaterialTheme.typography.labelSmall,
+						fontWeight = FontWeight.Bold,
+						color = primary,
+					)
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
+					) {
+						WideSplitMode.entries.forEach { splitMode ->
+							val selected = uiState.wideSplitMode == splitMode
+							val shape = NemuriTheme.shape(10.dp)
+							Surface(
+								color = if (selected) primaryContainer.copy(alpha = 0.45f) else NemuriTheme.colors.surfaceElevated,
+								shape = shape,
+								border = BorderStroke(1.dp, if (selected) primary else NemuriTheme.colors.border),
+								modifier = Modifier
+									.weight(1f)
+									.clip(shape)
+									.clickable { viewModel.setWideSplitMode(splitMode) },
+							) {
+								Text(
+									text = splitMode.label,
+									style = MaterialTheme.typography.labelSmall,
+									fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+									color = if (selected) primary else NemuriTheme.colors.textSecondary,
+									textAlign = TextAlign.Center,
+									maxLines = 1,
+									modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+								)
+							}
 						}
 					}
 				}
@@ -740,12 +750,20 @@ fun ReaderToolsSheet(
 					) {
 						Column(modifier = Modifier.weight(1f)) {
 							Text(
-								text = "Tap Zones, Webtoon & Two-Page Spreads",
+								text = if (isWebtoonMode) {
+									"Tap Zones, Webtoon Margins & Gaps"
+								} else {
+									"Tap Zones, Smart Zoom & Two-Page Spreads"
+								},
 								style = MaterialTheme.typography.labelLarge,
 								color = NemuriTheme.colors.textPrimary,
 							)
 							Text(
-								text = "${uiState.tapZoneMode.label} • Zoom-out ${uiState.defaultWebtoonZoomOutPercent}%",
+								text = if (isWebtoonMode) {
+									"${uiState.tapZoneMode.label} • Zoom-out ${uiState.defaultWebtoonZoomOutPercent}%"
+								} else {
+									uiState.tapZoneMode.label
+								},
 								style = MaterialTheme.typography.labelSmall,
 								color = NemuriTheme.colors.textMuted,
 							)
@@ -832,67 +850,70 @@ fun ReaderToolsSheet(
 						checked = uiState.isDoubleTapSmartZoom,
 						onCheckedChange = viewModel::setDoubleTapSmartZoom,
 					)
-					Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-						Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-							Text("Default Webtoon Zoom-Out", style = MaterialTheme.typography.bodyMedium, color = NemuriTheme.colors.textPrimary)
-							Text("${uiState.defaultWebtoonZoomOutPercent}%", style = MaterialTheme.typography.labelLarge, color = primary)
+					if (isWebtoonMode) {
+						Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+							Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+								Text("Default Webtoon Zoom-Out", style = MaterialTheme.typography.bodyMedium, color = NemuriTheme.colors.textPrimary)
+								Text("${uiState.defaultWebtoonZoomOutPercent}%", style = MaterialTheme.typography.labelLarge, color = primary)
+							}
+							Slider(
+								value = uiState.defaultWebtoonZoomOutPercent.toFloat(),
+								onValueChange = { viewModel.setDefaultWebtoonZoomOutPercent(it.roundToInt()) },
+								valueRange = 0f..50f,
+								colors = SliderDefaults.colors(
+									thumbColor = primary,
+									activeTrackColor = primary,
+									inactiveTrackColor = NemuriTheme.colors.border,
+								),
+							)
 						}
-						Slider(
-							value = uiState.defaultWebtoonZoomOutPercent.toFloat(),
-							onValueChange = { viewModel.setDefaultWebtoonZoomOutPercent(it.roundToInt()) },
-							valueRange = 0f..50f,
-							colors = SliderDefaults.colors(
-								thumbColor = primary,
-								activeTrackColor = primary,
-								inactiveTrackColor = NemuriTheme.colors.border,
-							),
+						ReaderInlineSwitchRow(
+							title = "Webtoon Panel Gaps",
+							subtitle = "Add 12dp breathing room between vertical webtoon blocks",
+							checked = uiState.isWebtoonGapsEnabled,
+							onCheckedChange = viewModel::setWebtoonGapsEnabled,
 						)
-					}
-					ReaderInlineSwitchRow(
-						title = "Webtoon Panel Gaps",
-						subtitle = "Add 12dp breathing room between vertical webtoon blocks",
-						checked = uiState.isWebtoonGapsEnabled,
-						onCheckedChange = viewModel::setWebtoonGapsEnabled,
-					)
-					ReaderInlineSwitchRow(
-						title = "Two-Page in Landscape",
-						subtitle = "Pair portrait pages into spreads automatically in landscape",
-						checked = uiState.isDoubleOnLandscape,
-						onCheckedChange = viewModel::setDoubleOnLandscape,
-					)
-					ReaderInlineSwitchRow(
-						title = "Foldable Auto Two-Page",
-						subtitle = "Pair portrait pages automatically on unfolded inner screens",
-						checked = uiState.isDoubleOnFoldable,
-						onCheckedChange = viewModel::setDoubleOnFoldable,
-					)
-					ReaderInlineSwitchRow(
-						title = "Force Two-Page Spread",
-						subtitle = "Enable side-by-side spreads regardless of screen orientation",
-						checked = uiState.isManualDoublePageEnabled,
-						onCheckedChange = viewModel::setManualDoublePageEnabled,
-					)
-					ReaderInlineSwitchRow(
-						title = "Shift Cover Page",
-						subtitle = "Keep first chapter page solo so two-page spreads align accurately",
-						checked = uiState.isDoublePageShiftCover,
-						onCheckedChange = viewModel::setDoublePageShiftCover,
-					)
-					Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-						Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-							Text("Spread Sensitivity", style = MaterialTheme.typography.bodyMedium, color = NemuriTheme.colors.textPrimary)
-							Text("${(uiState.doublePagesSensitivity * 100f).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = primary)
+					} else {
+						ReaderInlineSwitchRow(
+							title = "Two-Page in Landscape",
+							subtitle = "Pair portrait pages into spreads automatically in landscape",
+							checked = uiState.isDoubleOnLandscape,
+							onCheckedChange = viewModel::setDoubleOnLandscape,
+						)
+						ReaderInlineSwitchRow(
+							title = "Foldable Auto Two-Page",
+							subtitle = "Pair portrait pages automatically on unfolded inner screens",
+							checked = uiState.isDoubleOnFoldable,
+							onCheckedChange = viewModel::setDoubleOnFoldable,
+						)
+						ReaderInlineSwitchRow(
+							title = "Force Two-Page Spread",
+							subtitle = "Enable side-by-side spreads regardless of screen orientation",
+							checked = uiState.isManualDoublePageEnabled,
+							onCheckedChange = viewModel::setManualDoublePageEnabled,
+						)
+						ReaderInlineSwitchRow(
+							title = "Shift Cover Page",
+							subtitle = "Keep first chapter page solo so two-page spreads align accurately",
+							checked = uiState.isDoublePageShiftCover,
+							onCheckedChange = viewModel::setDoublePageShiftCover,
+						)
+						Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+							Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+								Text("Spread Sensitivity", style = MaterialTheme.typography.bodyMedium, color = NemuriTheme.colors.textPrimary)
+								Text("${(uiState.doublePagesSensitivity * 100f).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = primary)
+							}
+							Slider(
+								value = uiState.doublePagesSensitivity,
+								onValueChange = viewModel::setDoublePagesSensitivity,
+								valueRange = 0f..1f,
+								colors = SliderDefaults.colors(
+									thumbColor = primary,
+									activeTrackColor = primary,
+									inactiveTrackColor = NemuriTheme.colors.border,
+								),
+							)
 						}
-						Slider(
-							value = uiState.doublePagesSensitivity,
-							onValueChange = viewModel::setDoublePagesSensitivity,
-							valueRange = 0f..1f,
-							colors = SliderDefaults.colors(
-								thumbColor = primary,
-								activeTrackColor = primary,
-								inactiveTrackColor = NemuriTheme.colors.border,
-							),
-						)
 					}
 				}
 			}

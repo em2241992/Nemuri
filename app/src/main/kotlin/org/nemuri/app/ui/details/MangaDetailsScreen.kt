@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
@@ -120,6 +121,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -240,6 +242,7 @@ fun MangaDetailsScreen(
 	var showCreateCategoryDialog by rememberSaveable { mutableStateOf(false) }
 	var newCategoryName by rememberSaveable { mutableStateOf("") }
 	var chapterMenuTarget by remember { mutableStateOf<ChapterRowItem?>(null) }
+	var pendingDeleteDownloadChapter by remember { mutableStateOf<ChapterRowItem?>(null) }
 	var pendingNsfwLaunch by remember { mutableStateOf<PendingNsfwLaunch?>(null) }
 
 	fun copyTextWithFeedback(label: String, text: String, toastMessage: String) {
@@ -849,7 +852,7 @@ fun MangaDetailsScreen(
 										}
 									},
 									onDownloadClick = { viewModel.downloadChapters(listOf(row.chapter.id)) },
-									onDeleteLocalClick = { viewModel.deleteDownloadedChapters(setOf(row.chapter.id)) },
+									onDeleteLocalClick = { pendingDeleteDownloadChapter = row },
 								)
 							}
 						}
@@ -1723,6 +1726,41 @@ fun MangaDetailsScreen(
 		}
 	}
 
+	pendingDeleteDownloadChapter?.let { targetRow ->
+		AlertDialog(
+			onDismissRequest = { pendingDeleteDownloadChapter = null },
+			containerColor = NemuriTheme.colors.sheet,
+			title = { Text("Remove Downloaded Chapter?", color = NemuriTheme.colors.textPrimary) },
+			text = {
+				Text(
+					text = "Delete offline files for \"${targetRow.title}\" from device storage?",
+					style = MaterialTheme.typography.bodyMedium,
+					color = NemuriTheme.colors.textSecondary,
+				)
+			},
+			confirmButton = {
+				Button(
+					onClick = {
+						val chId = targetRow.chapter.id
+						pendingDeleteDownloadChapter = null
+						viewModel.deleteDownloadedChapters(setOf(chId))
+					},
+					colors = ButtonDefaults.buttonColors(
+						containerColor = NemuriTheme.colors.danger,
+						contentColor = NemuriTheme.colors.textPrimary,
+					),
+				) {
+					Text("Delete")
+				}
+			},
+			dismissButton = {
+				TextButton(onClick = { pendingDeleteDownloadChapter = null }) {
+					Text("Cancel", color = NemuriTheme.colors.textMuted)
+				}
+			},
+		)
+	}
+
 	if (showCreateCategoryDialog) {
 		AlertDialog(
 			onDismissRequest = { showCreateCategoryDialog = false },
@@ -2311,6 +2349,7 @@ private fun DetailsTopToolbar(
 	onOpenTrackers: () -> Unit = {},
 	onOpenDisplayOptions: () -> Unit,
 ) {
+	var showOverflowMenu by remember { mutableStateOf(false) }
 	Row(
 		modifier = Modifier
 			.fillMaxWidth()
@@ -2325,32 +2364,22 @@ private fun DetailsTopToolbar(
 			)
 		}
 		Spacer(modifier = Modifier.weight(1f))
-		IconButton(onClick = onToggleIncognito, modifier = Modifier.size(40.dp)) {
-			Surface(
-				color = if (uiState.isIncognitoActive) {
-					NemuriTheme.colors.cyan.copy(alpha = 0.22f)
-				} else {
-					Color.Transparent
-				},
-				shape = NemuriTheme.pillShape(),
-				border = if (uiState.isIncognitoActive) {
-					BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.7f))
-				} else {
-					null
-				},
-				modifier = Modifier.size(32.dp),
-			) {
-				Box(contentAlignment = Alignment.Center) {
-					Icon(
-						imageVector = Icons.Default.VisibilityOff,
-						contentDescription = "Toggle Incognito",
-						tint = if (uiState.isIncognitoActive) {
-							NemuriTheme.colors.cyan
-						} else {
-							NemuriTheme.colors.textSecondary
-						},
-						modifier = Modifier.size(18.dp),
-					)
+		if (uiState.isIncognitoActive) {
+			IconButton(onClick = onToggleIncognito, modifier = Modifier.size(40.dp)) {
+				Surface(
+					color = NemuriTheme.colors.cyan.copy(alpha = 0.22f),
+					shape = NemuriTheme.pillShape(),
+					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.7f)),
+					modifier = Modifier.size(32.dp),
+				) {
+					Box(contentAlignment = Alignment.Center) {
+						Icon(
+							imageVector = Icons.Default.VisibilityOff,
+							contentDescription = "Incognito active",
+							tint = NemuriTheme.colors.cyan,
+							modifier = Modifier.size(18.dp),
+						)
+					}
 				}
 			}
 		}
@@ -2375,40 +2404,12 @@ private fun DetailsTopToolbar(
 				)
 			}
 		}
-		if (!uiState.isLocalOnly && uiState.publicUrl.isNotBlank()) {
-			IconButton(onClick = onOpenBrowser, modifier = Modifier.size(40.dp)) {
-				Icon(
-					imageVector = Icons.Rounded.Public,
-					contentDescription = "Open in WebView",
-					tint = NemuriTheme.colors.textSecondary,
-					modifier = Modifier.size(20.dp),
-				)
-			}
-		}
 		if (!uiState.isLocalOnly && uiState.totalBranchChapters > 0) {
 			IconButton(onClick = onOpenDownloads, modifier = Modifier.size(40.dp)) {
 				Icon(
 					imageVector = Icons.Default.Download,
 					contentDescription = "Download options",
 					tint = NemuriTheme.colors.cyan,
-					modifier = Modifier.size(20.dp),
-				)
-			}
-		}
-		IconButton(onClick = onOpenStats, modifier = Modifier.size(40.dp)) {
-			Icon(
-				imageVector = Icons.Default.BarChart,
-				contentDescription = "Reading stats",
-				tint = NemuriTheme.colors.textSecondary,
-				modifier = Modifier.size(20.dp),
-			)
-		}
-		if (!uiState.isLocalOnly) {
-			IconButton(onClick = onOpenMigrate, modifier = Modifier.size(40.dp)) {
-				Icon(
-					imageVector = Icons.Default.SwapHoriz,
-					contentDescription = "Migrate source",
-					tint = NemuriTheme.colors.textSecondary,
 					modifier = Modifier.size(20.dp),
 				)
 			}
@@ -2425,13 +2426,84 @@ private fun DetailsTopToolbar(
 				modifier = Modifier.size(20.dp),
 			)
 		}
-		IconButton(onClick = onOpenDisplayOptions, modifier = Modifier.size(40.dp)) {
-			Icon(
-				imageVector = Icons.Default.Tune,
-				contentDescription = "Display options",
-				tint = NemuriTheme.colors.cyan,
-				modifier = Modifier.size(20.dp),
-			)
+		Box {
+			IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.size(40.dp)) {
+				Icon(
+					imageVector = Icons.Default.MoreVert,
+					contentDescription = "More options",
+					tint = NemuriTheme.colors.textSecondary,
+					modifier = Modifier.size(20.dp),
+				)
+			}
+			DropdownMenu(
+				expanded = showOverflowMenu,
+				onDismissRequest = { showOverflowMenu = false },
+				containerColor = NemuriTheme.colors.sheet,
+			) {
+				DropdownMenuItem(
+					text = {
+						Text(
+							text = if (uiState.isIncognitoActive) "Disable Incognito" else "Enable Incognito",
+							color = if (uiState.isIncognitoActive) NemuriTheme.colors.cyan else NemuriTheme.colors.textPrimary,
+						)
+					},
+					leadingIcon = {
+						Icon(
+							imageVector = Icons.Default.VisibilityOff,
+							contentDescription = null,
+							tint = if (uiState.isIncognitoActive) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+						)
+					},
+					onClick = {
+						showOverflowMenu = false
+						onToggleIncognito()
+					},
+				)
+				if (!uiState.isLocalOnly && uiState.publicUrl.isNotBlank()) {
+					DropdownMenuItem(
+						text = { Text("Open in WebView", color = NemuriTheme.colors.textPrimary) },
+						leadingIcon = {
+							Icon(Icons.Rounded.Public, contentDescription = null, tint = NemuriTheme.colors.textSecondary)
+						},
+						onClick = {
+							showOverflowMenu = false
+							onOpenBrowser()
+						},
+					)
+				}
+				DropdownMenuItem(
+					text = { Text("Reading Stats", color = NemuriTheme.colors.textPrimary) },
+					leadingIcon = {
+						Icon(Icons.Default.BarChart, contentDescription = null, tint = NemuriTheme.colors.textSecondary)
+					},
+					onClick = {
+						showOverflowMenu = false
+						onOpenStats()
+					},
+				)
+				if (!uiState.isLocalOnly) {
+					DropdownMenuItem(
+						text = { Text("Migrate Source", color = NemuriTheme.colors.textPrimary) },
+						leadingIcon = {
+							Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = NemuriTheme.colors.textSecondary)
+						},
+						onClick = {
+							showOverflowMenu = false
+							onOpenMigrate()
+						},
+					)
+				}
+				DropdownMenuItem(
+					text = { Text("Display Options", color = NemuriTheme.colors.textPrimary) },
+					leadingIcon = {
+						Icon(Icons.Default.Tune, contentDescription = null, tint = NemuriTheme.colors.cyan)
+					},
+					onClick = {
+						showOverflowMenu = false
+						onOpenDisplayOptions()
+					},
+				)
+			}
 		}
 	}
 }
@@ -4436,26 +4508,23 @@ private class DetailsScrollDirectionTracker(
 
 @Composable
 private fun LazyListState.isScrollingUp(): Boolean {
-	val tracker = remember(this) {
-		DetailsScrollDirectionTracker(
-			previousIndex = firstVisibleItemIndex,
-			previousScrollOffset = firstVisibleItemScrollOffset,
-		)
-	}
-	return remember(this) {
-		derivedStateOf {
-			val curIndex = firstVisibleItemIndex
-			val curOffset = firstVisibleItemScrollOffset
-			val up = when {
-				curIndex == 0 && curOffset == 0 -> true
-				tracker.previousIndex != curIndex -> tracker.previousIndex > curIndex
-				else -> tracker.previousScrollOffset >= curOffset
+	var scrollingUp by remember(this) { mutableStateOf(true) }
+	LaunchedEffect(this) {
+		var prevIndex = firstVisibleItemIndex
+		var prevOffset = firstVisibleItemScrollOffset
+		snapshotFlow { firstVisibleItemIndex to firstVisibleItemScrollOffset }
+			.collect { (curIndex, curOffset) ->
+				val up = when {
+					curIndex == 0 && curOffset == 0 -> true
+					prevIndex != curIndex -> prevIndex > curIndex
+					else -> prevOffset >= curOffset
+				}
+				prevIndex = curIndex
+				prevOffset = curOffset
+				scrollingUp = up
 			}
-			tracker.previousIndex = curIndex
-			tracker.previousScrollOffset = curOffset
-			up
-		}
-	}.value
+	}
+	return scrollingUp
 }
 
 private fun previewMangaDetailsSample(mode: DetailsUiMode): Pair<Manga, MangaDetailsUiState> {

@@ -1207,6 +1207,7 @@ class EnhanceHubViewModel @Inject constructor(
 			AppSettings.KEY_DUPLICATE_WINNER_STRATEGY,
 			AppSettings.KEY_IGNORED_DUPLICATE_PAIRS,
 			AppSettings.KEY_READER_TOP_INFO_STRIP,
+			AppSettings.KEY_READER_STATUS_HUD_ENABLED,
 			AppSettings.KEY_READER_SEAMLESS_STITCH,
 			AppSettings.KEY_READER_WIDE_SPLIT,
 			AppSettings.KEY_READER_WIDE_SPLIT_MANUAL,
