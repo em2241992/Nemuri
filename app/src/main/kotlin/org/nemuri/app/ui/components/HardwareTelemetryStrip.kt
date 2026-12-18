@@ -115,8 +115,9 @@ fun HardwareTelemetryStrip(
 				horizontalArrangement = Arrangement.spacedBy(6.dp),
 				verticalArrangement = Arrangement.spacedBy(4.dp),
 			) {
+				val chipShape = NemuriTheme.shapes.pillOrSquare
 				Surface(
-					shape = CircleShape,
+					shape = chipShape,
 					color = if (isLiveActive) ext.tealContainer.copy(alpha = 0.85f) else ext.card,
 					border = BorderStroke(
 						width = 1.dp,
@@ -132,7 +133,7 @@ fun HardwareTelemetryStrip(
 								.size(6.dp)
 								.background(
 									color = if (isLiveActive) ext.cyan else ext.textMuted,
-									shape = CircleShape,
+									shape = chipShape,
 								),
 						)
 						Spacer(modifier = Modifier.width(5.dp))

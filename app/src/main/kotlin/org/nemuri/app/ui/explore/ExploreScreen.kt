@@ -1,6 +1,5 @@
 package org.nemuri.app.ui.explore
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -42,7 +41,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -104,6 +102,7 @@ import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.HeaderSquareAction
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NemuriModalSheet
+import org.nemuri.app.ui.components.NemuriTopSearchHeader
 import org.nemuri.app.ui.components.NemuriSuggestionsOptInCard
 import org.nemuri.app.ui.components.NonWrappingBadgeText
 import org.nemuri.app.ui.components.rememberRootTabBottomPadding
@@ -152,11 +151,14 @@ fun ExploreScreen(
 
 	Column(modifier = Modifier.fillMaxSize()) {
 		// Top Search Header with consolidated Tune (Display / Filter) and Settings icons
-		ExploreTopBar(
+		val disabledLanguagesCount = remember(uiState.languages) { uiState.languages.count { !it.isEnabled } }
+		NemuriTopSearchHeader(
 			query = uiState.sourceQuery,
 			onQueryChange = viewModel::setSourceQuery,
+			placeholder = "Filter sources or search all…",
 			onSearchSubmit = { onOpenGlobalSearch(uiState.sourceQuery.trim()) },
 			onTuneClick = { showSortAndLanguageSheet = true },
+			activeFilterCount = disabledLanguagesCount,
 			onSettingsClick = onOpenSettings,
 			searchFocusRequester = searchFocusRequester,
 		)
@@ -507,7 +509,11 @@ fun ExploreScreen(
 						color = NemuriTheme.colors.cyan,
 					)
 				}
-				items(SourcesSortOrder.entries, key = { it.name }) { order ->
+				items(
+					items = SourcesSortOrder.entries.filter { it != SourcesSortOrder.MANUAL },
+					key = { it.name },
+					contentType = { "sort_option" },
+				) { order ->
 					val selected = uiState.sortOrder == order
 					Surface(
 						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
@@ -770,124 +776,6 @@ fun ExploreScreen(
 					}
 				}
 			}
-		}
-	}
-}
-
-@Composable
-private fun ExploreTopBar(
-	query: String,
-	onQueryChange: (String) -> Unit,
-	onSearchSubmit: () -> Unit,
-	onTuneClick: () -> Unit,
-	onSettingsClick: () -> Unit,
-	searchFocusRequester: FocusRequester? = null,
-) {
-	val searchShape = NemuriTheme.shape(24.dp)
-	val pillShape = NemuriTheme.pillShape()
-	Surface(
-		color = NemuriTheme.colors.background,
-		modifier = Modifier.fillMaxWidth(),
-	) {
-		val searchField = rememberSyncedTextField(query, onQueryChange)
-		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.statusBarsPadding()
-				.padding(horizontal = 12.dp, vertical = 8.dp),
-			verticalAlignment = Alignment.CenterVertically,
-			horizontalArrangement = Arrangement.spacedBy(6.dp),
-		) {
-			Surface(
-				color = NemuriTheme.colors.surfaceElevated.copy(alpha = 0.78f),
-				shape = searchShape,
-				modifier = Modifier
-					.weight(1f)
-					.height(44.dp)
-					.border(1.dp, NemuriTheme.colors.border, searchShape),
-			) {
-				Row(
-					modifier = Modifier.padding(horizontal = 8.dp),
-					verticalAlignment = Alignment.CenterVertically,
-				) {
-					Box(
-						modifier = Modifier
-							.size(34.dp)
-							.clip(pillShape)
-							.clickable(onClick = onSearchSubmit),
-						contentAlignment = Alignment.Center,
-					) {
-						Icon(
-							imageVector = Icons.Default.Search,
-							contentDescription = "Search",
-							tint = NemuriTheme.colors.textMuted,
-							modifier = Modifier.size(20.dp),
-						)
-					}
-
-					Box(
-						modifier = Modifier
-							.weight(1f)
-							.padding(horizontal = 6.dp),
-						contentAlignment = Alignment.CenterStart,
-					) {
-						if (searchField.fieldValue.text.isEmpty()) {
-							Text(
-								text = "Filter sources or search all…",
-								style = MaterialTheme.typography.bodyMedium,
-								color = NemuriTheme.colors.textDim,
-								maxLines = 1,
-								overflow = TextOverflow.Ellipsis,
-							)
-						}
-						BasicTextField(
-							value = searchField.fieldValue,
-							onValueChange = searchField::onValueChange,
-							singleLine = true,
-							textStyle = MaterialTheme.typography.bodyMedium.copy(
-								color = NemuriTheme.colors.textPrimary,
-							),
-							cursorBrush = SolidColor(NemuriTheme.colors.cyan),
-							keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-							keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-							modifier = Modifier
-								.fillMaxWidth()
-								.let { base ->
-									if (searchFocusRequester != null) base.focusRequester(searchFocusRequester) else base
-								},
-						)
-					}
-
-					if (searchField.fieldValue.text.isNotEmpty()) {
-						Box(
-							modifier = Modifier
-								.size(32.dp)
-								.clip(pillShape)
-								.clickable { searchField.clear() },
-							contentAlignment = Alignment.Center,
-						) {
-							Icon(
-								imageVector = Icons.Default.Close,
-								contentDescription = "Clear search",
-								tint = NemuriTheme.colors.textMuted,
-								modifier = Modifier.size(18.dp),
-							)
-						}
-					}
-				}
-			}
-
-			HeaderSquareAction(
-				icon = Icons.Default.Tune,
-				contentDescription = "Display & filter options",
-				onClick = onTuneClick,
-			)
-
-			HeaderSquareAction(
-				icon = Icons.Default.Settings,
-				contentDescription = "Settings",
-				onClick = onSettingsClick,
-			)
 		}
 	}
 }

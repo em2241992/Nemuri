@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -36,6 +37,7 @@ fun NemuriModalSheet(
 	title: String,
 	onDismiss: () -> Unit,
 	subtitle: String? = null,
+	headerActions: (@Composable RowScope.() -> Unit)? = null,
 	content: @Composable ColumnScope.() -> Unit,
 ) {
 	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -81,22 +83,28 @@ fun NemuriModalSheet(
 						)
 					}
 				}
-				val closeShape = NemuriTheme.shapes.pillOrSquare
-				Surface(
-					color = NemuriTheme.colors.surfaceElevated,
-					shape = closeShape,
-					modifier = Modifier
-						.size(44.dp)
-						.clip(closeShape)
-						.clickable(onClick = onDismiss),
+				Row(
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
 				) {
-					Box(contentAlignment = Alignment.Center) {
-						Icon(
-							imageVector = Icons.Default.Close,
-							contentDescription = "Close",
-							tint = NemuriTheme.colors.textSecondary,
-							modifier = Modifier.size(18.dp),
-						)
+					headerActions?.invoke(this)
+					val closeShape = NemuriTheme.shapes.pillOrSquare
+					Surface(
+						color = NemuriTheme.colors.surfaceElevated,
+						shape = closeShape,
+						modifier = Modifier
+							.size(44.dp)
+							.clip(closeShape)
+							.clickable(onClick = onDismiss),
+					) {
+						Box(contentAlignment = Alignment.Center) {
+							Icon(
+								imageVector = Icons.Default.Close,
+								contentDescription = "Close",
+								tint = NemuriTheme.colors.textSecondary,
+								modifier = Modifier.size(18.dp),
+							)
+						}
 					}
 				}
 			}

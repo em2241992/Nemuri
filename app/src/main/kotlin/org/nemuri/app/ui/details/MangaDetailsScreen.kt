@@ -1518,7 +1518,7 @@ fun MangaDetailsScreen(
 	if (showConfirmDeleteAllDownloads) {
 		NemuriCenteredDialog(
 			title = "Delete Downloaded Chapters?",
-			subtitle = "Remove all ${uiState.downloadedCount} offline chapter(s) from local storage? Your reading progress and library entry remain intact.",
+			subtitle = "${uiState.downloadedCount} offline chapter(s)",
 			onDismiss = { showConfirmDeleteAllDownloads = false },
 			footer = {
 				Row(
@@ -1545,7 +1545,13 @@ fun MangaDetailsScreen(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "Remove all ${uiState.downloadedCount} offline chapter(s) from local storage? Your reading progress and library entry remain intact.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	// Download Sheet
@@ -1735,70 +1741,79 @@ fun MangaDetailsScreen(
 	}
 
 	pendingDeleteDownloadChapter?.let { targetRow ->
-		AlertDialog(
-			onDismissRequest = { pendingDeleteDownloadChapter = null },
-			containerColor = NemuriTheme.colors.sheet,
-			title = { Text("Remove Downloaded Chapter?", color = NemuriTheme.colors.textPrimary) },
-			text = {
-				Text(
-					text = "Delete offline files for \"${targetRow.title}\" from device storage?",
-					style = MaterialTheme.typography.bodyMedium,
-					color = NemuriTheme.colors.textSecondary,
-				)
-			},
-			confirmButton = {
-				Button(
-					onClick = {
-						val chId = targetRow.chapter.id
-						pendingDeleteDownloadChapter = null
-						viewModel.deleteDownloadedChapters(setOf(chId))
-					},
-					colors = ButtonDefaults.buttonColors(
-						containerColor = NemuriTheme.colors.danger,
-						contentColor = NemuriTheme.colors.textPrimary,
-					),
+		NemuriCenteredDialog(
+			title = "Remove Downloaded Chapter?",
+			subtitle = "Offline storage",
+			onDismiss = { pendingDeleteDownloadChapter = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
 				) {
-					Text("Delete")
+					TextButton(onClick = { pendingDeleteDownloadChapter = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textMuted)
+					}
+					Button(
+						onClick = {
+							val chId = targetRow.chapter.id
+							pendingDeleteDownloadChapter = null
+							viewModel.deleteDownloadedChapters(setOf(chId))
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Delete", fontWeight = FontWeight.Bold)
+					}
 				}
 			},
-			dismissButton = {
-				TextButton(onClick = { pendingDeleteDownloadChapter = null }) {
-					Text("Cancel", color = NemuriTheme.colors.textMuted)
-				}
-			},
-		)
+		) {
+			Text(
+				text = "Delete offline files for \"${targetRow.title}\" from device storage?",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	if (showCreateCategoryDialog) {
-		AlertDialog(
-			onDismissRequest = { showCreateCategoryDialog = false },
-			containerColor = NemuriTheme.colors.sheet,
-			title = { Text("New Category", color = NemuriTheme.colors.textPrimary) },
-			text = {
-				OutlinedTextField(
-					value = newCategoryName,
-					onValueChange = { newCategoryName = it },
-					placeholder = { Text("Category name") },
-					singleLine = true,
+		NemuriCenteredDialog(
+			title = "New Category",
+			subtitle = "Organize library entries",
+			onDismiss = { showCreateCategoryDialog = false },
+			footer = {
+				Row(
 					modifier = Modifier.fillMaxWidth(),
-				)
-			},
-			confirmButton = {
-				TextButton(
-					onClick = {
-						viewModel.createAndAddCategory(newCategoryName)
-						showCreateCategoryDialog = false
-					},
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
 				) {
-					Text("Create", color = NemuriTheme.colors.cyan)
+					TextButton(onClick = { showCreateCategoryDialog = false }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							viewModel.createAndAddCategory(newCategoryName)
+							showCreateCategoryDialog = false
+						},
+						enabled = newCategoryName.isNotBlank(),
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.cyan,
+							contentColor = NemuriTheme.colors.onCyan,
+						),
+					) {
+						Text("Create", fontWeight = FontWeight.Bold)
+					}
 				}
 			},
-			dismissButton = {
-				TextButton(onClick = { showCreateCategoryDialog = false }) {
-					Text("Cancel", color = NemuriTheme.colors.textSecondary)
-				}
-			},
-		)
+		) {
+			OutlinedTextField(
+				value = newCategoryName,
+				onValueChange = { newCategoryName = it },
+				placeholder = { Text("Category name") },
+				singleLine = true,
+				modifier = Modifier.fillMaxWidth(),
+			)
+		}
 	}
 
 	val activeNsfwLaunch = pendingNsfwLaunch
@@ -3734,197 +3749,6 @@ private fun DetailsAiActionPillsRow(
 								.clip(pillShape)
 								.background(MaterialTheme.colorScheme.primary),
 						)
-					}
-				}
-			}
-		}
-	}
-}
-
-@Composable
-private fun WhereWasIRecapCard(
-	recap: org.koitharu.kotatsu.ai.data.MangaAiRecapEntity?,
-	isGenerating: Boolean,
-	engineBadgeLabel: String,
-	recapDepth: RecapDepth,
-	onSelectDepth: (RecapDepth) -> Unit,
-	onGenerate: () -> Unit,
-	onOpenSettings: () -> Unit,
-) {
-	val cardShape = NemuriTheme.shape(16.dp)
-	val pillShape = NemuriTheme.pillShape()
-	val actionShape = NemuriTheme.shape(10.dp)
-	val innerSegmentShape = NemuriTheme.shape(7.dp)
-
-	Surface(
-		color = NemuriTheme.colors.card,
-		shape = cardShape,
-		modifier = Modifier
-			.fillMaxWidth()
-			.padding(horizontal = 16.dp, vertical = 4.dp)
-			.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), cardShape),
-	) {
-		Column(
-			modifier = Modifier.padding(14.dp),
-			verticalArrangement = Arrangement.spacedBy(8.dp),
-		) {
-			Row(
-				modifier = Modifier.fillMaxWidth(),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.SpaceBetween,
-			) {
-				Row(
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(6.dp),
-					modifier = Modifier.weight(1f),
-				) {
-					Icon(
-						imageVector = Icons.Rounded.Bookmark,
-						contentDescription = null,
-						tint = MaterialTheme.colorScheme.primary,
-						modifier = Modifier.size(18.dp),
-					)
-					Text(
-						text = "Where Was I?",
-						style = MaterialTheme.typography.titleSmall,
-						color = NemuriTheme.colors.textPrimary,
-					)
-					Surface(
-						color = if (recap?.isAiGenerated == true) {
-							MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-						} else {
-							NemuriTheme.colors.surfaceElevated
-						},
-						shape = pillShape,
-					) {
-						Text(
-							text = engineBadgeLabel,
-							style = MaterialTheme.typography.labelSmall,
-							color = if (recap?.isAiGenerated == true) MaterialTheme.colorScheme.primary else NemuriTheme.colors.textMuted,
-							maxLines = 1,
-							overflow = TextOverflow.Ellipsis,
-							modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-						)
-					}
-				}
-				IconButton(
-					onClick = onOpenSettings,
-					modifier = Modifier.size(28.dp),
-				) {
-					Icon(
-						imageVector = Icons.Default.Tune,
-						contentDescription = "AI Settings",
-						tint = NemuriTheme.colors.textMuted,
-						modifier = Modifier.size(16.dp),
-					)
-				}
-			}
-
-			if (recap != null) {
-				Text(
-					text = recap.summaryText,
-					style = MaterialTheme.typography.bodySmall,
-					color = NemuriTheme.colors.textSecondary,
-				)
-			} else {
-				Text(
-					text = "Spoiler-free recap up to your current read chapter. Unread chapters remain 100% quarantined.",
-					style = MaterialTheme.typography.bodySmall,
-					color = NemuriTheme.colors.textMuted,
-				)
-			}
-
-			Row(
-				modifier = Modifier.fillMaxWidth(),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.SpaceBetween,
-			) {
-				Surface(
-					color = NemuriTheme.colors.surfaceElevated,
-					shape = actionShape,
-					border = BorderStroke(1.dp, NemuriTheme.colors.border),
-					modifier = Modifier.height(DETAILS_COMPACT_CONTROL_HEIGHT),
-				) {
-					Row(
-						modifier = Modifier
-							.fillMaxHeight()
-							.padding(3.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.spacedBy(3.dp),
-					) {
-						RecapDepth.entries.forEach { depth ->
-							val selected = recapDepth == depth
-							Surface(
-								color = if (selected) NemuriTheme.colors.tealContainer else Color.Transparent,
-								shape = innerSegmentShape,
-								modifier = Modifier
-									.fillMaxHeight()
-									.clip(innerSegmentShape)
-									.clickable { onSelectDepth(depth) },
-							) {
-								Box(
-									contentAlignment = Alignment.Center,
-									modifier = Modifier
-										.fillMaxHeight()
-										.padding(horizontal = 11.dp),
-								) {
-									Text(
-										text = depth.shortLabel,
-										style = MaterialTheme.typography.labelMedium,
-										fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textMuted,
-										maxLines = 1,
-									)
-								}
-							}
-						}
-					}
-				}
-
-				Surface(
-					color = NemuriTheme.colors.tealContainer,
-					shape = actionShape,
-					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
-					modifier = Modifier
-						.height(DETAILS_COMPACT_CONTROL_HEIGHT)
-						.clip(actionShape)
-						.clickable(enabled = !isGenerating, onClick = onGenerate),
-				) {
-					Row(
-						modifier = Modifier
-							.fillMaxHeight()
-							.padding(horizontal = 12.dp),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.spacedBy(6.dp),
-					) {
-						if (isGenerating) {
-							CircularProgressIndicator(
-								color = NemuriTheme.colors.cyan,
-								strokeWidth = 2.dp,
-								modifier = Modifier.size(14.dp),
-							)
-							Text(
-								text = "Generating…",
-								style = MaterialTheme.typography.labelMedium,
-								fontWeight = FontWeight.SemiBold,
-								color = NemuriTheme.colors.cyan,
-								maxLines = 1,
-							)
-						} else {
-							Icon(
-								imageVector = Icons.Default.Refresh,
-								contentDescription = null,
-								tint = NemuriTheme.colors.cyan,
-								modifier = Modifier.size(15.dp),
-							)
-							Text(
-								text = if (recap == null) "Catch Me Up" else "Refresh",
-								style = MaterialTheme.typography.labelMedium,
-								fontWeight = FontWeight.SemiBold,
-								color = NemuriTheme.colors.cyan,
-								maxLines = 1,
-							)
-						}
 					}
 				}
 			}

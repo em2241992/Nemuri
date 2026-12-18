@@ -12,6 +12,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -294,6 +295,11 @@ private fun NemuriAppRoot(
 	val reduceMotion = LocalReducedMotion.current
 	val saveableStateHolder = rememberSaveableStateHolder()
 	var backGestureProgress by remember { mutableFloatStateOf(0f) }
+	val animatedBackProgress by animateFloatAsState(
+		targetValue = if (reduceMotion) 0f else backGestureProgress,
+		animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+		label = "backGestureProgress",
+	)
 	var backGestureSign by remember { mutableFloatStateOf(1f) }
 	var pendingEnhanceTab by rememberSaveable { mutableStateOf<EnhanceHubTab?>(null) }
 	val tabReselectFlow = remember { MutableSharedFlow<AppTab>(extraBufferCapacity = 4) }
@@ -387,7 +393,7 @@ private fun NemuriAppRoot(
 							.weight(1f)
 							.fillMaxHeight()
 							.graphicsLayer {
-								val progress = backGestureProgress
+								val progress = animatedBackProgress
 								if (progress > 0f) {
 									val s = 1f - progress * 0.06f
 									scaleX = s
@@ -434,11 +440,17 @@ private fun NemuriAppRoot(
 									"dest-${targetDest.hashCode()}"
 								}
 							}
+							val storeKey = remember(targetDest) {
+								when (targetDest) {
+									is AppDestination.Settings -> "dest-settings-flow"
+									else -> stateKey
+								}
+							}
 							val parentOwner = androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current
-							val destOwner = remember(stateKey, parentOwner, targetDest is AppDestination.TabRoot) {
+							val destOwner = remember(storeKey, parentOwner, targetDest is AppDestination.TabRoot) {
 								if (targetDest !is AppDestination.TabRoot && parentOwner != null) {
 									DestinationViewModelStoreOwner(
-										shellViewModel.getOrCreateDestinationStore(stateKey),
+										shellViewModel.getOrCreateDestinationStore(storeKey),
 										parentOwner,
 									)
 								} else {
@@ -446,11 +458,17 @@ private fun NemuriAppRoot(
 								}
 							}
 							if (targetDest !is AppDestination.TabRoot) {
-								DisposableEffect(stateKey) {
+								DisposableEffect(stateKey, storeKey) {
 									onDispose {
 										if (targetDest !in navController.backStack) {
 											saveableStateHolder.removeState(stateKey)
-											shellViewModel.clearDestinationStore(stateKey)
+											if (storeKey == "dest-settings-flow") {
+												if (navController.backStack.none { it is AppDestination.Settings }) {
+													shellViewModel.clearDestinationStore(storeKey)
+												}
+											} else {
+												shellViewModel.clearDestinationStore(storeKey)
+											}
 										}
 									}
 								}
@@ -582,7 +600,6 @@ private fun NemuriAppRoot(
 												onOpenReadingSettings = {
 													navController.navigate(AppDestination.Settings(SettingsSection.READING))
 												},
-												onOpenAiSettings = { navController.navigate(AppDestination.AiSettings) },
 												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
 												pendingTab = pendingEnhanceTab,
 												onPendingTabConsumed = { pendingEnhanceTab = null },
@@ -679,9 +696,6 @@ private fun NemuriAppRoot(
 
 										is AppDestination.BrokenSourcesWizard -> BrokenSourcesScreen(
 											preselectedMangaIds = targetDest.preselectedMangaIds,
-											onOpenManualMigrate = { id ->
-												navController.navigate(AppDestination.MigrateManga(id))
-											},
 											onBack = { navController.popBackStack() },
 										)
 
@@ -901,6 +915,7 @@ private fun NemuriAppRoot(
 				NemuriCapsuleToastHost(
 					toastManager = shellViewModel.toastManager,
 					bottomPadding = toastBottom,
+					applyNavBarPadding = false,
 					modifier = Modifier.align(Alignment.BottomCenter),
 				)
 			}

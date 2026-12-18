@@ -179,12 +179,12 @@ fun CloudSyncScreen(
 							contentScale = ContentScale.Crop,
 							modifier = Modifier
 								.size(44.dp)
-								.clip(CircleShape),
+								.clip(NemuriTheme.shapes.pillOrSquare),
 						)
 					} else {
 						Surface(
 							color = NemuriTheme.colors.tealContainer,
-							shape = CircleShape,
+							shape = NemuriTheme.shapes.pillOrSquare,
 							modifier = Modifier.size(44.dp),
 						) {
 							Icon(

@@ -1,6 +1,5 @@
 package org.nemuri.app.ui.settings
 
-import android.net.Uri
 import android.webkit.CookieManager
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.Immutable
@@ -525,97 +524,6 @@ class SettingsViewModel @Inject constructor(
 	fun setReaderZoomButtonsEnabled(enabled: Boolean) {
 		settings.isReaderZoomButtonsEnabled = enabled
 	}
-	fun setReaderShaderPreset(preset: ReaderShaderPreset) {
-		settings.readerShaderMode = preset.key
-		settings.setReaderUpscaleEnabled(
-			preset != ReaderShaderPreset.OFF ||
-				settings.isReaderDescreenEnabled ||
-				settings.isReaderInkLevelsEnabled,
-		)
-	}
-	fun setReaderDescreen(enabled: Boolean) {
-		settings.isReaderDescreenEnabled = enabled
-		settings.setReaderUpscaleEnabled(
-			enabled ||
-				settings.readerShaderMode != ReaderShaderPreset.OFF.key ||
-				settings.isReaderInkLevelsEnabled,
-		)
-	}
-	fun setReaderInkLevels(enabled: Boolean) {
-		settings.isReaderInkLevelsEnabled = enabled
-		settings.setReaderUpscaleEnabled(
-			enabled ||
-				settings.readerShaderMode != ReaderShaderPreset.OFF.key ||
-				settings.isReaderDescreenEnabled,
-		)
-	}
-	fun setReaderShaderStrength(strength: Float) {
-		settings.readerShaderStrength = strength.coerceIn(0.3f, 1.0f)
-	}
-	fun setNeuralUpscaleEnabled(enabled: Boolean) {
-		settings.isNeuralUpscaleEnabled = enabled
-	}
-	fun setNeuralAccelerator(accelerator: NeuralAccelerator) {
-		settings.neuralUpscaleAccelerator = accelerator.key
-	}
-	fun setNeuralPreloadEnabled(enabled: Boolean) {
-		settings.isNeuralPreloadEnabled = enabled
-	}
-	fun selectNeuralModel(modelId: String) {
-		val normalized = NeuralUpscaleModelManager.normalizeModelId(modelId)
-		settings.neuralUpscaleModelId = normalized
-		settings.neuralMangaDefaultModelId = normalized
-		settings.neuralWebtoonDefaultModelId = normalized
-		neuralCacheVersion.value += 1
-	}
-	fun downloadNeuralModel(modelId: String) {
-		if (upscaleModelManager.downloadState.value.activeModelId != null) return
-		viewModelScope.launch(Dispatchers.IO) {
-			upscaleModelManager.downloadModel(modelId).onSuccess {
-				if (!settings.isNeuralUpscaleEnabled) {
-					settings.isNeuralUpscaleEnabled = true
-				}
-				neuralCacheVersion.value += 1
-				toastManager.show("Neural upscaler model downloaded")
-			}.onFailure { err ->
-				val msg = err.localizedMessage
-				if (!msg.isNullOrBlank() && !msg.contains("cancel", ignoreCase = true)) {
-					toastManager.show(msg)
-				}
-			}
-		}
-	}
-	fun cancelNeuralDownload() {
-		upscaleModelManager.cancelDownload()
-		toastManager.show("Download cancelled")
-	}
-	fun importNeuralModelUri(uri: Uri) {
-		viewModelScope.launch(Dispatchers.IO) {
-			upscaleModelManager.importModelFromUri(uri).onSuccess {
-				settings.isNeuralUpscaleEnabled = true
-				neuralCacheVersion.value += 1
-				toastManager.show("Custom ONNX upscaler imported")
-			}.onFailure { err ->
-				toastManager.show(err.localizedMessage ?: "Failed to import ONNX file")
-			}
-		}
-	}
-	fun deleteNeuralModel(modelId: String) {
-		viewModelScope.launch(Dispatchers.IO) {
-			if (upscaleModelManager.deleteModel(modelId)) {
-				pageUpscaleEngine.releaseSession()
-				neuralCacheVersion.value += 1
-				toastManager.show("Deleted neural model")
-			}
-		}
-	}
-	fun clearNeuralCache() {
-		viewModelScope.launch(Dispatchers.IO) {
-			pageUpscaleEngine.clearCache()
-			neuralCacheVersion.value += 1
-			toastManager.show("Cleared neural upscale cache")
-		}
-	}
 	fun setEpubTheme(theme: String) {
 		settings.epubTheme = theme
 	}
@@ -727,7 +635,6 @@ class SettingsViewModel @Inject constructor(
 			trackScheduler.schedule()
 		}
 	}
-	fun setTrackerFrequency(factor: Float) = settings.setTrackerFrequencyFactor(factor)
 	fun setTrackerNsfwDisabled(disabled: Boolean) = settings.setTrackerNsfwDisabled(disabled)
 	fun setTrackerDownloadStrategy(strategy: TrackerDownloadStrategy) = settings.setTrackerDownloadStrategy(strategy)
 

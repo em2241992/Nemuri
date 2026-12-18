@@ -26,7 +26,6 @@ fun SettingsRouterScreen(
 			onNavigateSection = onNavigateSection,
 			onBack = onBack,
 			onOpenAiSettings = onOpenAiSettings,
-			onRerunSetupWizard = handleRerunSetupWizard,
 		)
 
 		SettingsSection.APPEARANCE -> AppearanceSettingsScreen(

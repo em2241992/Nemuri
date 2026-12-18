@@ -129,7 +129,7 @@ fun NemuriUpdateBanner(
 				IconButton(
 					onClick = onDismiss,
 					enabled = !isDownloading,
-					modifier = Modifier.size(28.dp),
+					modifier = Modifier.size(40.dp),
 				) {
 					Icon(
 						imageVector = Icons.Default.Close,

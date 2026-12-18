@@ -8,12 +8,9 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -28,7 +25,6 @@ import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.ui.util.ReversibleHandle
 import org.koitharu.kotatsu.core.ui.util.reverseAsync
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.ListFilterOption
@@ -59,11 +55,6 @@ data class HistoryEntryItem(
 	val timeSummary: String,
 )
 
-data class HistoryUndoEvent(
-	val message: String,
-	val handle: ReversibleHandle,
-)
-
 @Immutable
 data class HistoryUiState(
 	val groups: Map<String, List<HistoryEntryItem>> = emptyMap(),
@@ -88,8 +79,6 @@ class HistoryViewModel @Inject constructor(
 	private val queryFlow = MutableStateFlow("")
 	private val quickFilterFlow = MutableStateFlow(HistoryQuickFilter.ALL)
 	private val selectedIdsFlow = MutableStateFlow<Set<Long>>(emptySet())
-	private val _undoEvents = MutableSharedFlow<HistoryUndoEvent>(extraBufferCapacity = 4)
-	val undoEvents: SharedFlow<HistoryUndoEvent> = _undoEvents.asSharedFlow()
 
 	private val prefStateFlow = settings.observeChanges()
 		.filter {
@@ -265,10 +254,6 @@ class HistoryViewModel @Inject constructor(
 				onAction = { handle.reverseAsync() },
 			)
 		}
-	}
-
-	fun undoDelete(handle: ReversibleHandle) {
-		handle.reverseAsync()
 	}
 
 	fun clearAllHistory() {

@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,10 +57,12 @@ import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
 import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
 import org.koitharu.kotatsu.reader.domain.UpscaleEffect
 import org.nemuri.app.core.config.NemuriTuningDefaults
+import org.nemuri.app.reader.NeuralModelUiItem
 import org.nemuri.app.reader.ReaderUiState
 import org.nemuri.app.reader.ReaderViewModel
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
 import org.nemuri.app.ui.components.InlineAiUpscaleSplitPreview
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.resolveComputeDelegateCapability
 import org.nemuri.app.ui.theme.NemuriTheme
@@ -80,6 +84,44 @@ fun ReaderEnhanceSheet(
 	val isColorCorrectionActive = !uiState.colorFilter.isEmpty || uiState.colorWarmth > 0.01f
 	var showColorFilterControls by rememberSaveable { mutableStateOf(isColorCorrectionActive) }
 	var showNeuralModelsList by rememberSaveable { mutableStateOf(uiState.neuralDownloadState.activeModelId != null) }
+	var pendingDeleteNeuralModel by remember { mutableStateOf<NeuralModelUiItem?>(null) }
+
+	pendingDeleteNeuralModel?.let { targetModel ->
+		NemuriCenteredDialog(
+			title = "Delete NPU Model?",
+			subtitle = "Device storage",
+			onDismiss = { pendingDeleteNeuralModel = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { pendingDeleteNeuralModel = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							val id = targetModel.id
+							pendingDeleteNeuralModel = null
+							viewModel.deleteNeuralModel(id)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Delete", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {
+			Text(
+				text = "Remove \"${targetModel.title}\" (${targetModel.sizeLabel}) from device storage? You can re-download it anytime.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
+	}
 
 	val primary = MaterialTheme.colorScheme.primary
 	val onPrimary = MaterialTheme.colorScheme.onPrimary
@@ -200,7 +242,7 @@ fun ReaderEnhanceSheet(
 
 						ReaderInlineSwitchRow(
 							title = "Pre-Upscale Ahead",
-							subtitle = "Background-upscale 1–2 upcoming paged pages into WebP cache",
+							subtitle = "Background-upscale upcoming pages into WebP cache",
 							checked = uiState.isNeuralPreloadEnabled,
 							enabled = uiState.isNeuralUpscaleEnabled,
 							onCheckedChange = viewModel::setNeuralPreloadEnabled,
@@ -278,12 +320,12 @@ fun ReaderEnhanceSheet(
 															color = if (model.isSelected) NemuriTheme.colors.healthy else primary,
 														)
 													}
-													IconButton(onClick = { viewModel.deleteNeuralModel(model.id) }, modifier = Modifier.size(28.dp)) {
+													IconButton(onClick = { pendingDeleteNeuralModel = model }, modifier = Modifier.size(40.dp)) {
 														Icon(Icons.Default.Delete, contentDescription = "Delete model", tint = NemuriTheme.colors.danger, modifier = Modifier.size(16.dp))
 													}
 												}
 											} else if (isDownloadingThis) {
-												IconButton(onClick = viewModel::cancelNeuralDownload, modifier = Modifier.size(28.dp)) {
+												IconButton(onClick = viewModel::cancelNeuralDownload, modifier = Modifier.size(40.dp)) {
 													Icon(Icons.Default.Close, contentDescription = "Cancel", tint = NemuriTheme.colors.amber, modifier = Modifier.size(16.dp))
 												}
 											} else {
@@ -377,7 +419,7 @@ fun ReaderEnhanceSheet(
 												chipShape,
 											)
 											.clip(chipShape)
-											.clickable(enabled = UpscaleEffect.isSupported) {
+											.clickable(enabled = UpscaleEffect.isSupported || preset == ReaderShaderPreset.OFF) {
 												viewModel.setShaderPreset(preset)
 											},
 									) {

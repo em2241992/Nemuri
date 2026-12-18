@@ -106,7 +106,7 @@ fun MigrateMangaScreen(
 		title = "Migrate Source",
 		subtitle = uiState.seed?.title,
 		onBack = handleBack,
-	) {
+	) { innerPadding ->
 		when {
 			uiState.isLoadingSeed -> NemuriLoadingState(message = "Loading title details…")
 
@@ -118,7 +118,12 @@ fun MigrateMangaScreen(
 
 			else -> LazyColumn(
 				modifier = Modifier.fillMaxSize(),
-				contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+				contentPadding = PaddingValues(
+					start = 16.dp,
+					end = 16.dp,
+					top = 12.dp,
+					bottom = 24.dp + innerPadding.calculateBottomPadding(),
+				),
 				verticalArrangement = Arrangement.spacedBy(12.dp),
 			) {
 				item(key = "seed_header") {

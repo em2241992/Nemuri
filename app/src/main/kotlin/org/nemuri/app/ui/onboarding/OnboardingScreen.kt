@@ -487,15 +487,24 @@ fun OnboardingScreen(
 										targetValue = if (active) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
 										label = "wizardDotColor_$idx",
 									)
+									val dotShape = NemuriTheme.shapes.pillOrSquare
 									Box(
 										modifier = Modifier
-											.size(width = dotWidth, height = 8.dp)
-											.clip(CircleShape)
-											.background(dotColor)
+											.height(36.dp)
+											.clip(dotShape)
 											.clickable {
 												scope.launch { pagerState.animateScrollToPage(idx) }
-											},
-									)
+											}
+											.padding(horizontal = 3.dp),
+										contentAlignment = Alignment.Center,
+									) {
+										Box(
+											modifier = Modifier
+												.size(width = dotWidth, height = 8.dp)
+												.clip(dotShape)
+												.background(dotColor),
+										)
+									}
 								}
 							}
 						}
@@ -885,7 +894,7 @@ private fun PaletteStudioPreviewCard(
 					Box(
 						modifier = Modifier
 							.size(12.dp)
-							.clip(CircleShape)
+							.clip(NemuriTheme.shapes.pillOrSquare)
 							.background(swatch.accent),
 					)
 				}
@@ -893,7 +902,7 @@ private fun PaletteStudioPreviewCard(
 				if (selected) {
 					Surface(
 						color = swatch.accent,
-						shape = CircleShape,
+						shape = NemuriTheme.shapes.pillOrSquare,
 						modifier = Modifier
 							.align(Alignment.TopEnd)
 							.padding(5.dp)

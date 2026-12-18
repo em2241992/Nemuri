@@ -199,6 +199,7 @@ fun NemuriTopSearchHeader(
 								style = MaterialTheme.typography.bodyMedium,
 								color = NemuriTheme.colors.textDim,
 								maxLines = 1,
+								overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
 							)
 						}
 						BasicTextField(

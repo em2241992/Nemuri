@@ -46,7 +46,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
@@ -403,6 +402,10 @@ fun FeedScreen(
 						onOpenDetails = onOpenDetails,
 						onOpenChapter = onOpenChapter,
 						onCheckNow = viewModel::checkForUpdatesNow,
+						onResetFilters = {
+							viewModel.setQuery("")
+							viewModel.setSecondaryFilter(FeedSecondaryFilter.ALL)
+						},
 					)
 				}
 			}
@@ -1462,92 +1465,6 @@ private fun FeedHubView(
 }
 
 @Composable
-private fun HubHomeSourceBar(
-	homeSource: FeedSourceOption,
-	isExplicitlyPinned: Boolean,
-	isLoading: Boolean,
-	canSwitch: Boolean,
-	onPickHomeSource: () -> Unit,
-	onRefresh: () -> Unit,
-) {
-	val sourcePillShape = NemuriTheme.pillShape()
-	Row(
-		modifier = Modifier
-			.fillMaxWidth()
-			.padding(horizontal = 14.dp),
-		verticalAlignment = Alignment.CenterVertically,
-		horizontalArrangement = Arrangement.SpaceBetween,
-	) {
-		Surface(
-			color = if (isExplicitlyPinned) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-			shape = sourcePillShape,
-			modifier = Modifier
-				.weight(1f, fill = false)
-				.border(
-					1.dp,
-					if (isExplicitlyPinned) NemuriTheme.colors.cyan.copy(alpha = 0.6f) else NemuriTheme.colors.border,
-					sourcePillShape,
-				)
-				.clip(sourcePillShape)
-				.clickable(onClick = onPickHomeSource),
-		) {
-			Row(
-				modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.spacedBy(6.dp),
-			) {
-				Icon(
-					imageVector = if (isExplicitlyPinned) Icons.Default.Home else Icons.Default.PushPin,
-					contentDescription = null,
-					tint = NemuriTheme.colors.cyan,
-					modifier = Modifier.size(14.dp),
-				)
-				Text(
-					text = if (isExplicitlyPinned) {
-						"Home: ${homeSource.title}"
-					} else {
-						"Source: ${homeSource.title} • Tap to pin"
-					},
-					style = MaterialTheme.typography.labelMedium,
-					color = NemuriTheme.colors.cyan,
-					maxLines = 1,
-					overflow = TextOverflow.Ellipsis,
-				)
-				if (canSwitch) {
-					Icon(
-						imageVector = Icons.Default.ArrowDropDown,
-						contentDescription = "Choose Home Source",
-						tint = NemuriTheme.colors.cyan,
-						modifier = Modifier.size(16.dp),
-					)
-				}
-			}
-		}
-
-		IconButton(
-			onClick = onRefresh,
-			enabled = !isLoading,
-			modifier = Modifier.size(32.dp),
-		) {
-			if (isLoading) {
-				CircularProgressIndicator(
-					color = NemuriTheme.colors.cyan,
-					strokeWidth = 2.dp,
-					modifier = Modifier.size(15.dp),
-				)
-			} else {
-				Icon(
-					imageVector = Icons.Default.Refresh,
-					contentDescription = "Reload Home Source",
-					tint = NemuriTheme.colors.textSecondary,
-					modifier = Modifier.size(17.dp),
-				)
-			}
-		}
-	}
-}
-
-@Composable
 private fun FeedUpdatesListView(
 	uiState: FeedUiState,
 	swipeEnabled: Boolean,
@@ -1710,9 +1627,16 @@ private fun FeedGalleryStreamView(
 	onOpenDetails: (Manga, String?) -> Unit,
 	onOpenChapter: (Manga, Long) -> Unit,
 	onCheckNow: () -> Unit,
+	onResetFilters: () -> Unit = {},
 	gridState: LazyGridState = rememberLazyGridState(),
 ) {
 	if (uiState.galleryEntries.isEmpty()) {
+		val isGalleryFiltered = uiState.query.isNotBlank() || uiState.secondaryFilter != FeedSecondaryFilter.ALL
+		val emptyMessage = when {
+			uiState.query.isNotBlank() -> "No updates match \"${uiState.query}\"."
+			uiState.secondaryFilter != FeedSecondaryFilter.ALL -> "No feed entries match the ${uiState.secondaryFilter.label} filter."
+			else -> "Visual cover cards for new chapter releases appear here automatically."
+		}
 		Box(
 			modifier = Modifier
 				.fillMaxSize()
@@ -1722,13 +1646,17 @@ private fun FeedGalleryStreamView(
 			NemuriEmptyState(
 				icon = Icons.Default.DynamicFeed,
 				title = "No chapter drops in Gallery",
-				subtitle = if (uiState.secondaryFilter != FeedSecondaryFilter.ALL) {
-					"Try switching the filter chip back to All."
-				} else {
-					"Visual cover cards for new chapter releases appear here automatically."
+				subtitle = emptyMessage,
+				actionLabel = when {
+					isGalleryFiltered -> "Reset Filter"
+					!uiState.isTrackerRunning -> "Check Now"
+					else -> null
 				},
-				actionLabel = if (!uiState.isTrackerRunning && uiState.secondaryFilter == FeedSecondaryFilter.ALL) "Check Now" else null,
-				onAction = if (!uiState.isTrackerRunning && uiState.secondaryFilter == FeedSecondaryFilter.ALL) onCheckNow else null,
+				onAction = when {
+					isGalleryFiltered -> onResetFilters
+					!uiState.isTrackerRunning -> onCheckNow
+					else -> null
+				},
 			)
 		}
 		return
@@ -2299,7 +2227,7 @@ private fun HubSectionHeader(
 				IconButton(
 					onClick = onRefreshClick,
 					enabled = !isRefreshing,
-					modifier = Modifier.size(28.dp),
+					modifier = Modifier.size(40.dp),
 				) {
 					if (isRefreshing) {
 						CircularProgressIndicator(
@@ -2597,66 +2525,6 @@ private fun HubDiscoveryPosterCard(
 				overflow = TextOverflow.Ellipsis,
 				modifier = Modifier.padding(horizontal = 2.dp),
 			)
-		}
-	}
-}
-
-@Composable
-private fun FeedModePill(
-	label: String,
-	badgeCount: Int,
-	selected: Boolean,
-	onClick: () -> Unit,
-	modifier: Modifier = Modifier,
-) {
-	val pillShape = NemuriTheme.pillShape()
-	Surface(
-		color = if (selected) MaterialTheme.colorScheme.primaryContainer else NemuriTheme.colors.surfaceElevated,
-		shape = pillShape,
-		modifier = modifier
-			.height(36.dp)
-			.border(
-				1.dp,
-				if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-				pillShape,
-			)
-			.clip(pillShape)
-			.clickable(onClick = onClick),
-	) {
-		Row(
-			modifier = Modifier
-				.fillMaxSize()
-				.padding(horizontal = 6.dp),
-			horizontalArrangement = Arrangement.Center,
-			verticalAlignment = Alignment.CenterVertically,
-		) {
-			Text(
-				text = label,
-				style = MaterialTheme.typography.labelMedium,
-				fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-				color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else NemuriTheme.colors.textSecondary,
-				maxLines = 1,
-				softWrap = false,
-				overflow = TextOverflow.Ellipsis,
-			)
-			if (badgeCount > 0) {
-				Spacer(modifier = Modifier.width(4.dp))
-				Surface(
-					color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.tealContainer,
-					shape = pillShape,
-				) {
-					Text(
-						text = if (badgeCount > 99) "99+" else badgeCount.toString(),
-						style = MaterialTheme.typography.labelSmall,
-						fontSize = 9.5.sp,
-						fontWeight = FontWeight.Bold,
-						color = if (selected) NemuriTheme.colors.onCyan else NemuriTheme.colors.cyan,
-						maxLines = 1,
-						softWrap = false,
-						modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp),
-					)
-				}
-			}
 		}
 	}
 }

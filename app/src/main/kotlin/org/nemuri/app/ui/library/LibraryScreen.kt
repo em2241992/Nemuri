@@ -335,25 +335,6 @@ fun LibraryScreen(
 						verticalAlignment = Alignment.CenterVertically,
 						horizontalArrangement = Arrangement.spacedBy(8.dp),
 					) {
-						Surface(
-							color = NemuriTheme.colors.tealContainer,
-							shape = badgeShape,
-							border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
-							modifier = Modifier
-								.size(30.dp)
-								.clip(badgeShape)
-								.clickable { showManageCategoriesSheet = true },
-						) {
-							Box(contentAlignment = Alignment.Center) {
-								Icon(
-									imageVector = Icons.Rounded.Folder,
-									contentDescription = "Manage Categories",
-									tint = NemuriTheme.colors.cyan,
-									modifier = Modifier.size(16.dp),
-								)
-							}
-						}
-
 						Row(
 							modifier = Modifier
 								.weight(1f)
@@ -768,17 +749,25 @@ fun LibraryScreen(
 		}
 
 		// Floating M3 Expressive Contextual Action Bar above Navigation Dock
+		val isWideLayout = LocalConfiguration.current.screenWidthDp >= 700
+		val selectionBarBottom = if (isWideLayout) {
+			16.dp
+		} else {
+			rememberRootTabBottomPadding(
+				hasBottomDock = true,
+				extraBottom = if (layoutPrefs.isClassicBottomBar) 54.dp else 4.dp,
+			)
+		}
 		AnimatedVisibility(
 			visible = isSelectionMode,
 			enter = slideInVertically(nemuriSpatialSpring()) { it / 2 } + fadeIn(nemuriEffectsSpring()),
 			exit = slideOutVertically(nemuriSpatialSpring()) { it / 2 } + fadeOut(nemuriEffectsSpring()),
 			modifier = Modifier
 				.align(Alignment.BottomCenter)
-				.navigationBarsPadding()
 				.padding(
 					start = 14.dp,
 					end = 14.dp,
-					bottom = if (layoutPrefs.isNavBarCompact) 72.dp else 82.dp,
+					bottom = selectionBarBottom,
 				),
 		) {
 			Surface(
@@ -1292,137 +1281,140 @@ fun LibraryScreen(
 				}
 			}
 		}
-		NemuriModalSheet(
+		NemuriCenteredDialog(
 			title = "Add to Category",
 			subtitle = "${uiState.selectedIds.size} title(s) selected",
 			onDismiss = { showCategoryPickerSheet = false },
-		) {
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				Column(
-					modifier = Modifier
-						.fillMaxWidth()
-						.heightIn(max = 320.dp)
-						.verticalScroll(rememberScrollState()),
-					verticalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					uiState.categories.forEach { cat ->
-						val isChecked = checkedCategories[cat.id] == true
-						Surface(
-							color = if (isChecked) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+			footer = {
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					val chosenCategoryIds = checkedCategories.filterValues { it }.keys.toSet()
+					if (chosenCategoryIds.isNotEmpty()) {
+						Button(
+							onClick = {
+								viewModel.addSelectedToCategories(chosenCategoryIds)
+								showCategoryPickerSheet = false
+							},
+							colors = ButtonDefaults.buttonColors(
+								containerColor = NemuriTheme.colors.cyan,
+								contentColor = NemuriTheme.colors.onCyan,
+							),
 							shape = NemuriTheme.shape(12.dp),
-							modifier = Modifier
-								.fillMaxWidth()
-								.border(
-									1.dp,
-									if (isChecked) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-									NemuriTheme.shape(12.dp),
-								)
-								.clip(NemuriTheme.shape(12.dp))
-								.clickable {
-									checkedCategories[cat.id] = !isChecked
-								},
+							modifier = Modifier.fillMaxWidth(),
 						) {
-							Row(
-								modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-								verticalAlignment = Alignment.CenterVertically,
-								horizontalArrangement = Arrangement.spacedBy(8.dp),
-							) {
-								Checkbox(
-									checked = isChecked,
-									onCheckedChange = { checked -> checkedCategories[cat.id] = checked },
-									colors = CheckboxDefaults.colors(
-										checkedColor = NemuriTheme.colors.cyan,
-										checkmarkColor = NemuriTheme.colors.onCyan,
-									),
-								)
-								Text(
-									text = cat.title,
-									style = MaterialTheme.typography.titleSmall,
-									color = NemuriTheme.colors.textPrimary,
-								)
-							}
+							Text("Add to ${chosenCategoryIds.size} Category(ies)", fontWeight = FontWeight.Bold)
 						}
 					}
-				}
-				val chosenCategoryIds = checkedCategories.filterValues { it }.keys.toSet()
-				if (chosenCategoryIds.isNotEmpty()) {
 					Button(
 						onClick = {
-							viewModel.addSelectedToCategories(chosenCategoryIds)
 							showCategoryPickerSheet = false
+							newCategoryName = ""
+							showCreateCategoryDialog = true
 						},
 						colors = ButtonDefaults.buttonColors(
-							containerColor = NemuriTheme.colors.cyan,
-							contentColor = NemuriTheme.colors.onCyan,
+							containerColor = if (chosenCategoryIds.isEmpty()) NemuriTheme.colors.cyan else NemuriTheme.colors.surfaceElevated,
+							contentColor = if (chosenCategoryIds.isEmpty()) NemuriTheme.colors.onCyan else NemuriTheme.colors.textPrimary,
 						),
 						shape = NemuriTheme.shape(12.dp),
 						modifier = Modifier.fillMaxWidth(),
 					) {
-						Text("Add to ${chosenCategoryIds.size} Category(ies)", fontWeight = FontWeight.Bold)
+						Text("+ Create New Category")
 					}
 				}
-				Button(
-					onClick = {
-						showCategoryPickerSheet = false
-						newCategoryName = ""
-						showCreateCategoryDialog = true
-					},
-					colors = ButtonDefaults.buttonColors(
-						containerColor = if (chosenCategoryIds.isEmpty()) NemuriTheme.colors.cyan else NemuriTheme.colors.surfaceElevated,
-						contentColor = if (chosenCategoryIds.isEmpty()) NemuriTheme.colors.onCyan else NemuriTheme.colors.textPrimary,
-					),
-					shape = NemuriTheme.shape(12.dp),
-					modifier = Modifier.fillMaxWidth(),
-				) {
-					Text("+ Create New Category")
+			},
+		) {
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.heightIn(max = 320.dp)
+					.verticalScroll(rememberScrollState()),
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				uiState.categories.forEach { cat ->
+					val isChecked = checkedCategories[cat.id] == true
+					Surface(
+						color = if (isChecked) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+						shape = NemuriTheme.shape(12.dp),
+						modifier = Modifier
+							.fillMaxWidth()
+							.border(
+								1.dp,
+								if (isChecked) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+								NemuriTheme.shape(12.dp),
+							)
+							.clip(NemuriTheme.shape(12.dp))
+							.clickable {
+								checkedCategories[cat.id] = !isChecked
+							},
+					) {
+						Row(
+							modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(8.dp),
+						) {
+							Checkbox(
+								checked = isChecked,
+								onCheckedChange = { checked -> checkedCategories[cat.id] = checked },
+								colors = CheckboxDefaults.colors(
+									checkedColor = NemuriTheme.colors.cyan,
+									checkmarkColor = NemuriTheme.colors.onCyan,
+								),
+							)
+							Text(
+								text = cat.title,
+								style = MaterialTheme.typography.titleSmall,
+								color = NemuriTheme.colors.textPrimary,
+							)
+						}
+					}
 				}
 			}
 		}
 	}
 
 	if (showCreateCategoryDialog) {
-		AlertDialog(
-			onDismissRequest = { showCreateCategoryDialog = false },
-			containerColor = NemuriTheme.colors.sheet,
-			titleContentColor = NemuriTheme.colors.textPrimary,
-			title = { Text("New Library Category") },
-			text = {
-				OutlinedTextField(
-					value = newCategoryName,
-					onValueChange = { newCategoryName = it },
-					label = { Text("Category name") },
-					singleLine = true,
+		NemuriCenteredDialog(
+			title = "New Library Category",
+			subtitle = "Create a folder to organize titles",
+			onDismiss = { showCreateCategoryDialog = false },
+			footer = {
+				Row(
 					modifier = Modifier.fillMaxWidth(),
-				)
-			},
-			confirmButton = {
-				Button(
-					onClick = {
-						viewModel.createCategory(newCategoryName)
-						showCreateCategoryDialog = false
-					},
-					enabled = newCategoryName.isNotBlank(),
-					colors = ButtonDefaults.buttonColors(
-						containerColor = NemuriTheme.colors.cyan,
-						contentColor = NemuriTheme.colors.onCyan,
-					),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
 				) {
-					Text("Create", fontWeight = FontWeight.Bold)
+					TextButton(onClick = { showCreateCategoryDialog = false }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							viewModel.createCategory(newCategoryName)
+							showCreateCategoryDialog = false
+						},
+						enabled = newCategoryName.isNotBlank(),
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.cyan,
+							contentColor = NemuriTheme.colors.onCyan,
+						),
+					) {
+						Text("Create", fontWeight = FontWeight.Bold)
+					}
 				}
 			},
-			dismissButton = {
-				TextButton(onClick = { showCreateCategoryDialog = false }) {
-					Text("Cancel", color = NemuriTheme.colors.textSecondary)
-				}
-			},
-		)
+		) {
+			OutlinedTextField(
+				value = newCategoryName,
+				onValueChange = { newCategoryName = it },
+				label = { Text("Category name") },
+				singleLine = true,
+				modifier = Modifier.fillMaxWidth(),
+			)
+		}
 	}
 
 	if (showConfirmMarkUnreadDialog) {
 		val count = uiState.selectedIds.size
 		NemuriCenteredDialog(
 			title = "Reset Reading Progress?",
-			subtitle = "This marks $count selected title(s) unread and clears their history entry. You can undo right after from the toast.",
+			subtitle = "$count selected title(s)",
 			onDismiss = { showConfirmMarkUnreadDialog = false },
 			footer = {
 				Row(
@@ -1446,13 +1438,19 @@ fun LibraryScreen(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "This marks $count selected title(s) unread and clears their history entry. You can undo right after from the toast.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	if (showConfirmDeleteCategoryDialog) {
 		NemuriCenteredDialog(
 			title = "Delete Category?",
-			subtitle = "This removes the category label. Manga inside will remain in your library.",
+			subtitle = "Library category",
 			onDismiss = { showConfirmDeleteCategoryDialog = false },
 			footer = {
 				Row(
@@ -1476,7 +1474,13 @@ fun LibraryScreen(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "This removes the category label. Manga inside will remain in your library.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	if (showManageCategoriesSheet) {
@@ -1706,7 +1710,7 @@ private fun ManageCategoriesModalSheet(
 	deletingCategory?.let { target ->
 		NemuriCenteredDialog(
 			title = "Delete \"${target.title}\"?",
-			subtitle = "This removes the category label. Manga inside will stay in your library.",
+			subtitle = "Library category",
 			onDismiss = { deletingCategory = null },
 			footer = {
 				Row(
@@ -1730,7 +1734,13 @@ private fun ManageCategoriesModalSheet(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "This removes the category label. Manga inside will stay in your library.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 }
 
@@ -1893,7 +1903,7 @@ private fun LibraryStatusChip(
 				Box(
 					modifier = Modifier
 						.size(6.5.dp)
-						.background(dotColor, CircleShape),
+						.background(dotColor, NemuriTheme.shapes.pillOrSquare),
 				)
 			}
 			Text(

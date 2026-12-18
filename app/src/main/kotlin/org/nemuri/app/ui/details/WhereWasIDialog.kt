@@ -355,7 +355,7 @@ fun WhereWasIDialog(
 				if (focusOrEntityQuery.isNotBlank()) {
 					IconButton(
 						onClick = { focusOrEntityQuery = "" },
-						modifier = Modifier.size(28.dp),
+						modifier = Modifier.size(40.dp),
 					) {
 						Icon(
 							imageVector = Icons.Default.Close,

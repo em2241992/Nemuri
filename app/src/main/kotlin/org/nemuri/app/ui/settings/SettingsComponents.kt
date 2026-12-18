@@ -15,17 +15,19 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +49,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.theme.NemuriTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -463,52 +466,60 @@ fun <T> SettingsOptionDialog(
 	onSelect: (T) -> Unit,
 	onDismiss: () -> Unit,
 ) {
-	AlertDialog(
-		onDismissRequest = onDismiss,
-		containerColor = NemuriTheme.colors.sheet,
-		titleContentColor = NemuriTheme.colors.textPrimary,
-		title = { Text(title) },
-		text = {
-			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-				options.forEach { (option, label) ->
-					val isSelected = option == selected
-					Row(
-						modifier = Modifier
-							.fillMaxWidth()
-							.clickable {
-								onSelect(option)
-								onDismiss()
-							}
-							.padding(vertical = 8.dp, horizontal = 4.dp),
-						verticalAlignment = Alignment.CenterVertically,
-					) {
-						RadioButton(
-							selected = isSelected,
-							onClick = {
-								onSelect(option)
-								onDismiss()
-							},
-							colors = RadioButtonDefaults.colors(
-								selectedColor = NemuriTheme.colors.cyan,
-								unselectedColor = NemuriTheme.colors.textMuted,
-							),
-						)
-						Spacer(Modifier.width(8.dp))
-						Text(
-							text = label,
-							style = MaterialTheme.typography.bodyLarge,
-							color = NemuriTheme.colors.textPrimary,
-						)
-					}
+	NemuriCenteredDialog(
+		title = title,
+		onDismiss = onDismiss,
+		footer = {
+			Row(
+				modifier = Modifier.fillMaxWidth(),
+				horizontalArrangement = Arrangement.End,
+			) {
+				TextButton(onClick = onDismiss) {
+					Text("Close", color = NemuriTheme.colors.cyan)
 				}
 			}
 		},
-		confirmButton = {
-			TextButton(onClick = onDismiss) {
-				Text("Close", color = NemuriTheme.colors.cyan)
+	) {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.heightIn(max = 380.dp)
+				.verticalScroll(rememberScrollState()),
+			verticalArrangement = Arrangement.spacedBy(4.dp),
+		) {
+			options.forEach { (option, label) ->
+				val isSelected = option == selected
+				Row(
+					modifier = Modifier
+						.fillMaxWidth()
+						.clickable {
+							onSelect(option)
+							onDismiss()
+						}
+						.padding(vertical = 8.dp, horizontal = 4.dp),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					RadioButton(
+						selected = isSelected,
+						onClick = {
+							onSelect(option)
+							onDismiss()
+						},
+						colors = RadioButtonDefaults.colors(
+							selectedColor = NemuriTheme.colors.cyan,
+							unselectedColor = NemuriTheme.colors.textMuted,
+						),
+					)
+					Spacer(Modifier.width(8.dp))
+					Text(
+						text = label,
+						style = MaterialTheme.typography.bodyLarge,
+						color = NemuriTheme.colors.textPrimary,
+					)
+				}
 			}
-		},
-	)
+		}
+	}
 }
 
 fun formatByteSize(bytes: Long): String {

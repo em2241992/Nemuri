@@ -191,7 +191,7 @@ private fun SplitWipePreviewFrame(
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	val frameShape = NemuriTheme.shape(16.dp)
 	val pillShape = NemuriTheme.pillShape()
-	val handleShape = if (isSharp) RoundedCornerShape(2.dp) else CircleShape
+	val handleShape = NemuriTheme.shapes.pillOrSquare
 
 	var splitRatio by remember { mutableFloatStateOf(0.50f) }
 

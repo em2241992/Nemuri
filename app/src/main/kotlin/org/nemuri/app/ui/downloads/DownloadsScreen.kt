@@ -72,7 +72,7 @@ fun DownloadsScreen(
 	if (showConfirmCancelAll) {
 		NemuriCenteredDialog(
 			title = "Cancel All Downloads?",
-			subtitle = "All active and queued chapter downloads will be stopped and removed from the queue.",
+			subtitle = "Queue action",
 			onDismiss = { showConfirmCancelAll = false },
 			footer = {
 				Row(
@@ -96,7 +96,13 @@ fun DownloadsScreen(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "All active and queued chapter downloads will be stopped and removed from the queue.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	Column(

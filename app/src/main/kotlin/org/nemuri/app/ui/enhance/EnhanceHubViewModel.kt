@@ -32,6 +32,7 @@ import org.koitharu.kotatsu.ai.domain.NanoAvailability
 import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.RecapDepth
 import org.koitharu.kotatsu.ai.domain.WhereWasIPrefetchMode
+import org.koitharu.kotatsu.ai.domain.WhereWasIRecapUseCase
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
@@ -65,6 +66,21 @@ import org.nemuri.app.ui.components.NemuriToastManager
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Provider
+
+@Immutable
+data class LocalModelUiItem(
+	val id: String,
+	val title: String,
+	val subtitle: String,
+	val isDownloadable: Boolean,
+	val isDownloaded: Boolean,
+	val isSelected: Boolean,
+	val sizeMb: Long,
+	val isRecommended: Boolean = false,
+	val hardwareBadge: String = "[NPU / GPU]",
+	val supportsVision: Boolean = false,
+	val isEmbeddingModel: Boolean = false,
+)
 
 @Immutable
 data class EnhanceNeuralModelItem(
@@ -268,6 +284,7 @@ class EnhanceHubViewModel @Inject constructor(
 	private val localModelManager: LocalModelManager,
 	private val localLlmClientProvider: Provider<LocalLlmClient>,
 	private val localEmbeddingClientProvider: Provider<LocalEmbeddingClient>,
+	private val recapUseCaseProvider: Provider<WhereWasIRecapUseCase>,
 	private val secretStore: AiSecretStore,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
@@ -538,7 +555,7 @@ class EnhanceHubViewModel @Inject constructor(
 			isReaderAmbientGlowEnabled = settings.isReaderAmbientGlowEnabled,
 			hapticStrength = settings.hapticStrength,
 			activeShaderLabel = activeUpscalerLabel,
-			isWarmBedtimePresetActive = settings.readerColorFilter?.isBookBackground == true,
+			isWarmBedtimePresetActive = settings.readerColorFilter?.isBookBackground == true || settings.readerColorWarmth > 0.05f,
 			sampleCoverUrl = extra.sampleCoverUrl,
 			isNeuralUpscaleSupported = pageUpscaleEngine.isSupported,
 			isNeuralUpscaleEnabled = neuralActive,
@@ -836,7 +853,6 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun setHapticStrength(strength: HapticStrength) {
 		settings.hapticStrength = strength
-		settings.isHapticFeedbackEnabled = strength != HapticStrength.OFF
 	}
 
 	fun applyBedtimeWarmPreset(enabled: Boolean) {
@@ -846,15 +862,12 @@ class EnhanceHubViewModel @Inject constructor(
 				contrast = current.contrast.coerceAtLeast(0.14f),
 				isBookBackground = true,
 			)
-			if (UpscaleEffect.isSupported) {
-				settings.readerShaderMode = ReaderShaderPreset.FSR_1.key
-				settings.isReaderInkLevelsEnabled = true
-				settings.isReaderDescreenEnabled = false
-			}
-		} else if (current.isBookBackground) {
+			settings.readerColorWarmth = 0.55f
+		} else if (current.isBookBackground || settings.readerColorWarmth > 0.05f) {
 			val nextContrast = if (kotlin.math.abs(current.contrast - 0.14f) < 0.02f) 0f else current.contrast
 			val updated = current.copy(contrast = nextContrast, isBookBackground = false)
 			settings.readerColorFilter = updated.takeUnless { it.isEmpty }
+			settings.readerColorWarmth = 0f
 		}
 	}
 
@@ -906,7 +919,7 @@ class EnhanceHubViewModel @Inject constructor(
 		}
 		cloudKeysVersionFlow.value += 1
 		aiTestStateFlow.update { it.copy(result = null) }
-		refreshActiveAiEngineLabel()
+		viewModelScope.launch(Dispatchers.IO) { refreshActiveAiEngineLabel() }
 		toastManager.show("OpenAI / Ollama endpoint saved")
 	}
 
@@ -914,7 +927,7 @@ class EnhanceHubViewModel @Inject constructor(
 		secretStore.setOpenAiApiKey("")
 		cloudKeysVersionFlow.value += 1
 		aiTestStateFlow.update { it.copy(result = null) }
-		refreshActiveAiEngineLabel()
+		viewModelScope.launch(Dispatchers.IO) { refreshActiveAiEngineLabel() }
 		toastManager.show("Bearer token cleared from Keystore")
 	}
 
@@ -925,7 +938,7 @@ class EnhanceHubViewModel @Inject constructor(
 		}
 		cloudKeysVersionFlow.value += 1
 		aiTestStateFlow.update { it.copy(result = null) }
-		refreshActiveAiEngineLabel()
+		viewModelScope.launch(Dispatchers.IO) { refreshActiveAiEngineLabel() }
 		toastManager.show("Gemini API config saved (encrypted)")
 	}
 
@@ -933,7 +946,7 @@ class EnhanceHubViewModel @Inject constructor(
 		secretStore.setGeminiApiKey("")
 		cloudKeysVersionFlow.value += 1
 		aiTestStateFlow.update { it.copy(result = null) }
-		refreshActiveAiEngineLabel()
+		viewModelScope.launch(Dispatchers.IO) { refreshActiveAiEngineLabel() }
 		toastManager.show("Gemini API key cleared from Keystore")
 	}
 
@@ -941,9 +954,18 @@ class EnhanceHubViewModel @Inject constructor(
 		settings.whereWasIPrefetchModeKey = mode.key
 	}
 
+	fun clearAllCachedRecaps() {
+		viewModelScope.launch(Dispatchers.IO) {
+			recapUseCaseProvider.get().clearAllCaches()
+			toastManager.show("Cleared cached AI recaps")
+		}
+	}
+
 	fun selectNeuralModel(modelId: String) {
 		val normalized = NeuralUpscaleModelManager.normalizeModelId(modelId)
 		settings.neuralUpscaleModelId = normalized
+		settings.neuralMangaDefaultModelId = normalized
+		settings.neuralWebtoonDefaultModelId = normalized
 	}
 
 	fun setNeuralMangaDefaultModelId(modelId: String) {

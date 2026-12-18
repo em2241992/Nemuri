@@ -845,7 +845,9 @@ private fun ReaderRootScreen(
 						tempHudHiddenInFullscreen = true
 					}
 				},
-				modifier = Modifier.padding(top = hudTopOffset, start = 16.dp, end = 16.dp),
+				modifier = Modifier
+					.graphicsLayer { translationY = hudTopOffset.toPx() }
+					.padding(horizontal = 16.dp),
 			)
 		}
 
@@ -1191,7 +1193,7 @@ private fun ReaderRootScreen(
 						shape = autoScrollBtnShape,
 						border = BorderStroke(1.dp, NemuriTheme.colors.border),
 						modifier = Modifier
-							.size(28.dp)
+							.size(38.dp)
 							.clip(autoScrollBtnShape)
 							.clickable(enabled = canSlowDown) {
 								if (isContinuousScroll) {
@@ -1229,7 +1231,7 @@ private fun ReaderRootScreen(
 						shape = autoScrollBtnShape,
 						border = BorderStroke(1.dp, NemuriTheme.colors.border),
 						modifier = Modifier
-							.size(28.dp)
+							.size(38.dp)
 							.clip(autoScrollBtnShape)
 							.clickable(enabled = canSpeedUp) {
 								if (isContinuousScroll) {
@@ -1250,7 +1252,7 @@ private fun ReaderRootScreen(
 					}
 					IconButton(
 						onClick = { viewModel.setAutoScrollEnabled(false) },
-						modifier = Modifier.size(28.dp),
+						modifier = Modifier.size(38.dp),
 					) {
 						Icon(
 							imageVector = Icons.Default.Close,
@@ -3466,7 +3468,6 @@ private fun ReaderNavigatorModalSheet(
 	onDismiss: () -> Unit,
 ) {
 	val context = LocalContext.current
-	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 	var selectedTab by rememberSaveable { mutableStateOf(ReaderNavigatorTab.CHAPTERS) }
 	var isExpandedFullscreen by rememberSaveable { mutableStateOf(false) }
 	var chapterSearchQuery by rememberSaveable { mutableStateOf("") }
@@ -3492,101 +3493,45 @@ private fun ReaderNavigatorModalSheet(
 		uiState.chapters.associate { it.chapter.id to it.title }
 	}
 
-	ModalBottomSheet(
-		onDismissRequest = onDismiss,
-		sheetState = sheetState,
-		containerColor = NemuriTheme.colors.sheet,
-		contentColor = NemuriTheme.colors.textPrimary,
-		shape = NemuriTheme.shapes.sheetShape,
+	NemuriModalSheet(
+		title = when (selectedTab) {
+			ReaderNavigatorTab.CHAPTERS -> "Chapters"
+			ReaderNavigatorTab.PAGES -> if (uiState.isTextMode) "Blocks" else "Pages"
+			ReaderNavigatorTab.BOOKMARKS -> "Bookmarks"
+		},
+		subtitle = uiState.chapterTitle.ifBlank { uiState.title },
+		onDismiss = onDismiss,
+		headerActions = {
+			val iconBtnShape = NemuriTheme.shapes.pillOrSquare
+			Surface(
+				color = if (isExpandedFullscreen) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+				shape = iconBtnShape,
+				border = if (isExpandedFullscreen) BorderStroke(1.dp, NemuriTheme.colors.cyan) else null,
+				modifier = Modifier
+					.size(44.dp)
+					.clip(iconBtnShape)
+					.clickable { isExpandedFullscreen = !isExpandedFullscreen },
+			) {
+				Box(contentAlignment = Alignment.Center) {
+					Icon(
+						imageVector = if (isExpandedFullscreen) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
+						contentDescription = if (isExpandedFullscreen) "Collapse sheet" else "Expand fullscreen",
+						tint = if (isExpandedFullscreen) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+						modifier = Modifier.size(18.dp),
+					)
+				}
+			}
+		},
 	) {
-		val adaptiveMaxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
+		val adaptiveMaxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.72f).dp
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
 				.let { mod ->
-					if (isExpandedFullscreen) mod.fillMaxHeight(0.95f) else mod.heightIn(max = adaptiveMaxSheetHeight)
+					if (isExpandedFullscreen) mod.fillMaxHeight(0.88f) else mod.heightIn(max = adaptiveMaxSheetHeight)
 				}
-				.animateContentSize()
-				.navigationBarsPadding()
-				.padding(bottom = 16.dp),
+				.animateContentSize(),
 		) {
-			// Header with Title + [⛶] Expand Fullscreen Toggle + Close
-			Row(
-				modifier = Modifier
-					.fillMaxWidth()
-					.padding(horizontal = 18.dp, vertical = 2.dp),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.SpaceBetween,
-			) {
-				Column(
-					modifier = Modifier
-						.weight(1f)
-						.padding(end = 10.dp),
-				) {
-					Text(
-						text = when (selectedTab) {
-							ReaderNavigatorTab.CHAPTERS -> "Chapters"
-							ReaderNavigatorTab.PAGES -> if (uiState.isTextMode) "Blocks" else "Pages"
-							ReaderNavigatorTab.BOOKMARKS -> "Bookmarks"
-						},
-						style = MaterialTheme.typography.titleLarge,
-						color = NemuriTheme.colors.textPrimary,
-						maxLines = 1,
-						overflow = TextOverflow.Ellipsis,
-					)
-					Text(
-						text = uiState.chapterTitle.ifBlank { uiState.title },
-						style = MaterialTheme.typography.bodySmall,
-						color = NemuriTheme.colors.textMuted,
-						maxLines = 1,
-						overflow = TextOverflow.Ellipsis,
-					)
-				}
-
-				Row(
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					val iconBtnShape = NemuriTheme.shapes.pillOrSquare
-					Surface(
-						color = if (isExpandedFullscreen) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-						shape = iconBtnShape,
-						border = if (isExpandedFullscreen) BorderStroke(1.dp, NemuriTheme.colors.cyan) else null,
-						modifier = Modifier
-							.size(36.dp)
-							.clip(iconBtnShape)
-							.clickable { isExpandedFullscreen = !isExpandedFullscreen },
-					) {
-						Box(contentAlignment = Alignment.Center) {
-							Icon(
-								imageVector = if (isExpandedFullscreen) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
-								contentDescription = if (isExpandedFullscreen) "Collapse sheet" else "Expand fullscreen",
-								tint = if (isExpandedFullscreen) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-								modifier = Modifier.size(17.dp),
-							)
-						}
-					}
-
-					Surface(
-						color = NemuriTheme.colors.surfaceElevated,
-						shape = iconBtnShape,
-						modifier = Modifier
-							.size(36.dp)
-							.clip(iconBtnShape)
-							.clickable(onClick = onDismiss),
-					) {
-						Box(contentAlignment = Alignment.Center) {
-							Icon(
-								imageVector = Icons.Default.Close,
-								contentDescription = "Close",
-								tint = NemuriTheme.colors.textSecondary,
-								modifier = Modifier.size(18.dp),
-							)
-						}
-					}
-				}
-			}
-
 			// Top 3 Equal-Width Icon Tabs (☰ Chapters | ⊞ Pages | 🔖 Bookmarks)
 			Surface(
 				color = NemuriTheme.colors.surfaceElevated,
@@ -4243,7 +4188,7 @@ private fun ReaderPageQuickSheet(
 			UpscaleEffect.isSupported ->
 				"Off • 1-tap Anime4K GPU Shader"
 			else ->
-				"Off • Configure in Mode & Tools"
+				"Off • Configure in Enhance"
 		}
 	}
 
@@ -4299,16 +4244,18 @@ private fun ReaderPageQuickSheet(
 				modifier = Modifier.fillMaxWidth(),
 				horizontalArrangement = Arrangement.spacedBy(8.dp),
 			) {
-				ReaderQuickActionTile(
-					icon = Icons.Default.Translate,
-					label = "Spot OCR",
-					onClick = {
-						NemuriHaptics.click(context)
-						viewModel.setOcrLensActive(true)
-						onDismiss()
-					},
-					modifier = Modifier.weight(1f),
-				)
+				if (uiState.isOcrLensEnabled) {
+					ReaderQuickActionTile(
+						icon = Icons.Default.Translate,
+						label = "Spot OCR",
+						onClick = {
+							NemuriHaptics.click(context)
+							viewModel.setOcrLensActive(true)
+							onDismiss()
+						},
+						modifier = Modifier.weight(1f),
+					)
+				}
 				ReaderQuickActionTile(
 					icon = Icons.Default.Image,
 					label = "Set Cover",

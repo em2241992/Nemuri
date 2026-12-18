@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
@@ -39,7 +38,6 @@ fun SettingsRootScreen(
 	onNavigateSection: (SettingsSection) -> Unit,
 	onBack: () -> Unit,
 	onOpenAiSettings: (() -> Unit)? = null,
-	onRerunSetupWizard: () -> Unit = { viewModel.rerunSetupWizard() },
 ) {
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
 

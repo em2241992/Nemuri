@@ -70,12 +70,13 @@ fun Modifier.nemuriSharedCover(
 	val sharedScope = LocalSharedTransitionScope.current ?: return@composed this
 	val animatedScope = LocalNavAnimatedVisibilityScope.current ?: return@composed this
 	with(sharedScope) {
+		val coverShape = NemuriTheme.shape(cornerRadiusDp)
 		this@composed
 			.sharedElement(
 				sharedContentState = rememberSharedContentState(key = key),
 				animatedVisibilityScope = animatedScope,
-				clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(cornerRadiusDp)),
+				clipInOverlayDuringTransition = OverlayClip(coverShape),
 			)
-			.clip(RoundedCornerShape(cornerRadiusDp))
+			.clip(coverShape)
 	}
 }

@@ -467,14 +467,20 @@ fun ExtensionsCatalogScreen(
 							)
 						}
 						if (queryField.fieldValue.text.isNotEmpty()) {
-							Icon(
-								imageVector = Icons.Default.Close,
-								contentDescription = "Clear",
-								tint = NemuriTheme.colors.textMuted,
+							Box(
 								modifier = Modifier
-									.size(18.dp)
+									.size(40.dp)
+									.clip(NemuriTheme.shapes.pillOrSquare)
 									.clickable { queryField.clear() },
-							)
+								contentAlignment = Alignment.Center,
+							) {
+								Icon(
+									imageVector = Icons.Default.Close,
+									contentDescription = "Clear",
+									tint = NemuriTheme.colors.textMuted,
+									modifier = Modifier.size(18.dp),
+								)
+							}
 						}
 					}
 				}
@@ -587,16 +593,6 @@ fun ExtensionsCatalogScreen(
 			)
 			ExtensionsTab.STORES -> StoresTabList(
 				stores = uiState.stores,
-				isPrivateMode = uiState.isPrivateMode,
-				isShizukuEnabled = uiState.isShizukuEnabled,
-				isShizukuInstalled = uiState.isShizukuInstalled,
-				isShizukuBinderAlive = uiState.isShizukuBinderAlive,
-				isShizukuReady = uiState.isShizukuReady,
-				isAutoUpdateEnabled = uiState.isAutoUpdateEnabled,
-				onSetPrivateMode = viewModel::setPrivateInstallEnabled,
-				onSetShizuku = viewModel::setShizukuEnabled,
-				onRequestShizukuPermission = viewModel::requestShizukuPermission,
-				onSetAutoUpdate = viewModel::setAutoUpdateEnabled,
 				onAddStore = {
 					pendingRepoInput = ""
 					showAddStoreDialog = true
@@ -1375,16 +1371,6 @@ private fun ExtensionInstallerSettingsCard(
 @Composable
 private fun StoresTabList(
 	stores: List<StoreSummaryItem>,
-	isPrivateMode: Boolean,
-	isShizukuEnabled: Boolean,
-	isShizukuInstalled: Boolean,
-	isShizukuBinderAlive: Boolean,
-	isShizukuReady: Boolean,
-	isAutoUpdateEnabled: Boolean,
-	onSetPrivateMode: (Boolean) -> Unit,
-	onSetShizuku: (Boolean) -> Unit,
-	onRequestShizukuPermission: () -> Unit,
-	onSetAutoUpdate: (Boolean) -> Unit,
 	onAddStore: () -> Unit,
 	onRefresh: () -> Unit,
 	onRemoveStore: (String) -> Unit,
@@ -1393,7 +1379,7 @@ private fun StoresTabList(
 	pendingRemoveStore?.let { (storeId, storeLabel) ->
 		NemuriCenteredDialog(
 			title = "Remove Repository?",
-			subtitle = "Remove \"$storeLabel\" from your configured extension stores? Already installed extensions remain untouched.",
+			subtitle = "Extension store",
 			onDismiss = { pendingRemoveStore = null },
 			footer = {
 				Row(
@@ -1417,7 +1403,13 @@ private fun StoresTabList(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "Remove \"$storeLabel\" from your configured extension stores? Already installed extensions remain untouched.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	LazyColumn(

@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -46,6 +47,7 @@ import coil3.compose.AsyncImage
 import org.nemuri.app.BuildConfig
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
 import org.nemuri.app.navigation.SettingsSection
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.theme.NemuriTheme
 
@@ -132,38 +134,40 @@ fun TrackersScreen(
 
 	pendingDisconnectService?.let { service ->
 		val serviceTitle = stringResource(service.titleResId)
-		AlertDialog(
-			onDismissRequest = { pendingDisconnectService = null },
-			containerColor = NemuriTheme.colors.sheet,
-			title = { Text("Disconnect $serviceTitle?", color = NemuriTheme.colors.textPrimary) },
-			text = {
-				Text(
-					text = "This removes your saved $serviceTitle session from this device. You can reconnect anytime.",
-					style = MaterialTheme.typography.bodyMedium,
-					color = NemuriTheme.colors.textSecondary,
-				)
-			},
-			confirmButton = {
-				Button(
-					onClick = {
-						val target = service
-						pendingDisconnectService = null
-						viewModel.logout(target)
-					},
-					colors = ButtonDefaults.buttonColors(
-						containerColor = NemuriTheme.colors.danger,
-						contentColor = NemuriTheme.colors.textPrimary,
-					),
+		NemuriCenteredDialog(
+			title = "Disconnect $serviceTitle?",
+			subtitle = "Tracker session",
+			onDismiss = { pendingDisconnectService = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
 				) {
-					Text("Disconnect")
+					TextButton(onClick = { pendingDisconnectService = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textMuted)
+					}
+					Button(
+						onClick = {
+							val target = service
+							pendingDisconnectService = null
+							viewModel.logout(target)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Disconnect", fontWeight = FontWeight.Bold)
+					}
 				}
 			},
-			dismissButton = {
-				TextButton(onClick = { pendingDisconnectService = null }) {
-					Text("Cancel", color = NemuriTheme.colors.textMuted)
-				}
-			},
-		)
+		) {
+			Text(
+				text = "This removes your saved $serviceTitle session from this device. You can reconnect anytime.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	if (BuildConfig.DEBUG && showDiscordTokenDialog) {

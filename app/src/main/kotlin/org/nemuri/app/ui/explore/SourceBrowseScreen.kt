@@ -906,14 +906,20 @@ private fun SourceFilterSheetContent(
 										style = MaterialTheme.typography.labelSmall,
 										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
 									)
-									Icon(
-										imageVector = Icons.Default.Close,
-										contentDescription = "Remove genre",
-										tint = NemuriTheme.colors.textMuted,
+									Box(
 										modifier = Modifier
-											.size(14.dp)
+											.size(32.dp)
+											.clip(NemuriTheme.shapes.pillOrSquare)
 											.clickable { viewModel.removeCustomGenre(genre) },
-									)
+										contentAlignment = Alignment.Center,
+									) {
+										Icon(
+											imageVector = Icons.Default.Close,
+											contentDescription = "Remove genre",
+											tint = NemuriTheme.colors.textMuted,
+											modifier = Modifier.size(14.dp),
+										)
+									}
 								}
 							}
 						}

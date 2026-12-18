@@ -395,14 +395,20 @@ fun GlobalSearchScreen(
 											style = MaterialTheme.typography.labelMedium,
 											color = NemuriTheme.colors.textPrimary,
 										)
-										Icon(
-											imageVector = Icons.Default.Close,
-											contentDescription = "Delete",
-											tint = NemuriTheme.colors.textDim,
+										Box(
 											modifier = Modifier
-												.size(16.dp)
+												.size(32.dp)
+												.clip(NemuriTheme.shapes.pillOrSquare)
 												.clickable { viewModel.deleteRecentQuery(past) },
-										)
+											contentAlignment = Alignment.Center,
+										) {
+											Icon(
+												imageVector = Icons.Default.Close,
+												contentDescription = "Delete",
+												tint = NemuriTheme.colors.textDim,
+												modifier = Modifier.size(16.dp),
+											)
+										}
 									}
 								}
 							}

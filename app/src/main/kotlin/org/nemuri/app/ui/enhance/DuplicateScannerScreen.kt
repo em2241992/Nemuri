@@ -105,7 +105,7 @@ fun DuplicateScannerScreen(
 				}
 			}
 		},
-	) {
+	) { innerPadding ->
 		Column(modifier = Modifier.fillMaxSize()) {
 			// 3 Filter Tabs: Exact Duplicates | Editions & Variants | Needs Review
 			Row(
@@ -221,12 +221,19 @@ fun DuplicateScannerScreen(
 							DuplicateConfidenceBucket.NEEDS_REVIEW ->
 								"No fuzzy title matches requiring manual or AI review."
 						},
+						actionLabel = if (uiState.ignoredPairsCount > 0) "Reset Ignored (${uiState.ignoredPairsCount})" else null,
+						onAction = if (uiState.ignoredPairsCount > 0) viewModel::resetIgnoredPairs else null,
 					)
 				}
 
 				else -> LazyColumn(
 					modifier = Modifier.fillMaxSize(),
-					contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 36.dp),
+					contentPadding = PaddingValues(
+						start = 16.dp,
+						end = 16.dp,
+						top = 4.dp,
+						bottom = 24.dp + innerPadding.calculateBottomPadding(),
+					),
 					verticalArrangement = Arrangement.spacedBy(12.dp),
 				) {
 					item(key = "strategy_settings_header") {

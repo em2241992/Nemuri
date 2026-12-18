@@ -72,7 +72,7 @@ fun BookmarksScreen(
 	pendingClearGroup?.let { group ->
 		NemuriCenteredDialog(
 			title = "Clear Series Bookmarks?",
-			subtitle = "Remove all ${group.items.size} bookmark(s) for \"${group.manga.title}\"?",
+			subtitle = "${group.items.size} saved bookmark(s)",
 			onDismiss = { pendingClearGroup = null },
 			footer = {
 				Row(
@@ -96,7 +96,13 @@ fun BookmarksScreen(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "Remove all ${group.items.size} bookmark(s) for \"${group.manga.title}\"?",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	Column(

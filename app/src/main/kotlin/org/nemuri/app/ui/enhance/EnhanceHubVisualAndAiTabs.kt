@@ -1,6 +1,7 @@
 package org.nemuri.app.ui.enhance
 
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -124,7 +125,7 @@ internal fun LazyListScope.shadersAndPageTabContent(
 			isAmoledNightMode = uiState.isReaderAmoledNightMode,
 			isAmbientGlowEnabled = uiState.isReaderAmbientGlowEnabled,
 			activeDelegateBadge = uiState.activeNeuralDelegateLabel.ifBlank { "GPU" },
-			previewModel = null,
+			previewModel = uiState.sampleCoverUrl,
 			aspectRatioValue = 0.92f,
 			onExpandClick = onExpandSplitPreview,
 		)
@@ -787,37 +788,39 @@ internal fun LazyListScope.npuUpscalerTabContent(
 								}
 							}
 							if (confirmDeleteNeural) {
-								AlertDialog(
-									onDismissRequest = { confirmDeleteNeural = false },
-									containerColor = NemuriTheme.colors.sheet,
-									title = { Text("Delete NPU Model?", color = NemuriTheme.colors.textPrimary) },
-									text = {
-										Text(
-											text = "Remove \"${item.title}\" (${item.sizeLabel}) from device storage? You can re-download it anytime.",
-											style = MaterialTheme.typography.bodyMedium,
-											color = NemuriTheme.colors.textSecondary,
-										)
-									},
-									confirmButton = {
-										Button(
-											onClick = {
-												confirmDeleteNeural = false
-												viewModel.deleteNeuralModel(item.id)
-											},
-											colors = ButtonDefaults.buttonColors(
-												containerColor = NemuriTheme.colors.danger,
-												contentColor = NemuriTheme.colors.textPrimary,
-											),
+								NemuriCenteredDialog(
+									title = "Delete NPU Model?",
+									subtitle = "${item.sizeLabel} on disk",
+									onDismiss = { confirmDeleteNeural = false },
+									footer = {
+										Row(
+											modifier = Modifier.fillMaxWidth(),
+											horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
 										) {
-											Text("Delete")
+											TextButton(onClick = { confirmDeleteNeural = false }) {
+												Text("Cancel", color = NemuriTheme.colors.textMuted)
+											}
+											Button(
+												onClick = {
+													confirmDeleteNeural = false
+													viewModel.deleteNeuralModel(item.id)
+												},
+												colors = ButtonDefaults.buttonColors(
+													containerColor = NemuriTheme.colors.danger,
+													contentColor = MaterialTheme.colorScheme.onError,
+												),
+											) {
+												Text("Delete", fontWeight = FontWeight.Bold)
+											}
 										}
 									},
-									dismissButton = {
-										TextButton(onClick = { confirmDeleteNeural = false }) {
-											Text("Cancel", color = NemuriTheme.colors.textMuted)
-										}
-									},
-								)
+								) {
+									Text(
+										text = "Remove \"${item.title}\" (${item.sizeLabel}) from device storage? You can re-download it anytime.",
+										style = MaterialTheme.typography.bodyMedium,
+										color = NemuriTheme.colors.textSecondary,
+									)
+								}
 							}
 						}
 						item.isDownloadable -> {
@@ -929,6 +932,10 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 	onOpenRecapDialog: () -> Unit,
 	onOpenCloudEndpointsDialog: () -> Unit,
 ) {
+	item {
+		HardwareTelemetryStrip()
+	}
+
 	item {
 		HubSectionOverline("ACTIVE LLM ENGINE & VISION SUITE")
 	}
@@ -1185,25 +1192,73 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 						Spacer(Modifier.width(6.dp))
 						Text("Initialize & Download Nano Weights")
 					}
-				} else if (uiState.nanoAvailability == NanoAvailability.AICORE_INSTALLED_RESTRICTED) {
-					OutlinedButton(
-						onClick = {
-							runCatching {
-								nanoContext.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-							}
-						},
-						border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.65f)),
-						shape = NemuriTheme.shape(10.dp),
+				} else if ((uiState.nanoAvailability == NanoAvailability.AICORE_INSTALLED_RESTRICTED ||
+						(uiState.nanoAvailability == NanoAvailability.UNAVAILABLE && uiState.isLocalRuntimeSupported)) &&
+					!uiState.isCheckingNano
+				) {
+					Row(
 						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
 					) {
-						Icon(
-							imageVector = Icons.Default.Settings,
-							contentDescription = null,
-							tint = NemuriTheme.colors.amber,
-							modifier = Modifier.size(16.dp),
-						)
-						Spacer(Modifier.width(6.dp))
-						Text("Open Developer Options", color = NemuriTheme.colors.amber)
+						OutlinedButton(
+							onClick = {
+								runCatching {
+									nanoContext.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+								}
+							},
+							border = BorderStroke(
+								1.dp,
+								if (uiState.nanoAvailability == NanoAvailability.AICORE_INSTALLED_RESTRICTED) {
+									NemuriTheme.colors.amber.copy(alpha = 0.65f)
+								} else {
+									NemuriTheme.colors.border
+								},
+							),
+							shape = NemuriTheme.shape(10.dp),
+							modifier = Modifier.weight(1f),
+						) {
+							Icon(
+								imageVector = Icons.Default.Settings,
+								contentDescription = null,
+								tint = if (uiState.nanoAvailability == NanoAvailability.AICORE_INSTALLED_RESTRICTED) {
+									NemuriTheme.colors.amber
+								} else {
+									NemuriTheme.colors.textSecondary
+								},
+								modifier = Modifier.size(15.dp),
+							)
+							Spacer(Modifier.width(5.dp))
+							Text(
+								text = "Developer Options",
+								style = MaterialTheme.typography.labelMedium,
+								color = if (uiState.nanoAvailability == NanoAvailability.AICORE_INSTALLED_RESTRICTED) {
+									NemuriTheme.colors.amber
+								} else {
+									NemuriTheme.colors.textSecondary
+								},
+								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
+							)
+						}
+						OutlinedButton(
+							onClick = {
+								val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.aicore"))
+								val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.aicore"))
+								runCatching { nanoContext.startActivity(marketIntent) }
+									.onFailure { runCatching { nanoContext.startActivity(webIntent) } }
+							},
+							border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f)),
+							shape = NemuriTheme.shape(10.dp),
+							modifier = Modifier.weight(1f),
+						) {
+							Text(
+								text = "Update AICore",
+								style = MaterialTheme.typography.labelMedium,
+								color = NemuriTheme.colors.cyan,
+								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
+							)
+						}
 					}
 				}
 			}
@@ -1663,37 +1718,39 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 													)
 												}
 												if (confirmDeleteLocal) {
-													AlertDialog(
-														onDismissRequest = { confirmDeleteLocal = false },
-														containerColor = NemuriTheme.colors.sheet,
-														title = { Text("Delete Local AI Model?", color = NemuriTheme.colors.textPrimary) },
-														text = {
-															Text(
-																text = "Remove \"${item.title}\" (${item.sizeMb} MB) from device storage?",
-																style = MaterialTheme.typography.bodyMedium,
-																color = NemuriTheme.colors.textSecondary,
-															)
-														},
-														confirmButton = {
-															Button(
-																onClick = {
-																	confirmDeleteLocal = false
-																	viewModel.deleteLocalModel(item.id)
-																},
-																colors = ButtonDefaults.buttonColors(
-																	containerColor = NemuriTheme.colors.danger,
-																	contentColor = NemuriTheme.colors.textPrimary,
-																),
+													NemuriCenteredDialog(
+														title = "Delete Local AI Model?",
+														subtitle = "${item.sizeMb} MB on disk",
+														onDismiss = { confirmDeleteLocal = false },
+														footer = {
+															Row(
+																modifier = Modifier.fillMaxWidth(),
+																horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
 															) {
-																Text("Delete")
+																TextButton(onClick = { confirmDeleteLocal = false }) {
+																	Text("Cancel", color = NemuriTheme.colors.textMuted)
+																}
+																Button(
+																	onClick = {
+																		confirmDeleteLocal = false
+																		viewModel.deleteLocalModel(item.id)
+																	},
+																	colors = ButtonDefaults.buttonColors(
+																		containerColor = NemuriTheme.colors.danger,
+																		contentColor = MaterialTheme.colorScheme.onError,
+																	),
+																) {
+																	Text("Delete", fontWeight = FontWeight.Bold)
+																}
 															}
 														},
-														dismissButton = {
-															TextButton(onClick = { confirmDeleteLocal = false }) {
-																Text("Cancel", color = NemuriTheme.colors.textMuted)
-															}
-														},
-													)
+													) {
+														Text(
+															text = "Remove \"${item.title}\" (${item.sizeMb} MB) from device storage?",
+															style = MaterialTheme.typography.bodyMedium,
+															color = NemuriTheme.colors.textSecondary,
+														)
+													}
 												}
 											}
 										}
@@ -1815,6 +1872,34 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 					text = "Customize",
 					style = MaterialTheme.typography.labelMedium,
 					color = NemuriTheme.colors.cyan,
+					fontWeight = FontWeight.SemiBold,
+				)
+			}
+			SettingsRowDivider()
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.clickable(onClick = viewModel::clearAllCachedRecaps)
+					.padding(horizontal = 14.dp, vertical = 12.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.SpaceBetween,
+			) {
+				Column(modifier = Modifier.weight(1f)) {
+					Text(
+						text = "Clear Cached Recaps",
+						style = MaterialTheme.typography.titleSmall,
+						color = NemuriTheme.colors.textPrimary,
+					)
+					Text(
+						text = "Purge locally stored chapter recaps so new generations start fresh",
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textMuted,
+					)
+				}
+				Text(
+					text = "Clear",
+					style = MaterialTheme.typography.labelMedium,
+					color = NemuriTheme.colors.amber,
 					fontWeight = FontWeight.SemiBold,
 				)
 			}

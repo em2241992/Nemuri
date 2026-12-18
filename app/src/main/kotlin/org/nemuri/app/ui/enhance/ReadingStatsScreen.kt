@@ -91,10 +91,15 @@ fun ReadingStatsScreen(
 				}
 			}
 		},
-	) {
+	) { innerPadding ->
 		LazyColumn(
 			modifier = Modifier.fillMaxSize(),
-			contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+			contentPadding = PaddingValues(
+				start = 16.dp,
+				end = 16.dp,
+				top = 12.dp,
+				bottom = 24.dp + innerPadding.calculateBottomPadding(),
+			),
 			verticalArrangement = Arrangement.spacedBy(14.dp),
 		) {
 			item {

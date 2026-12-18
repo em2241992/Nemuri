@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -88,7 +88,6 @@ import org.nemuri.app.ui.theme.NemuriTheme
 @Composable
 fun BrokenSourcesScreen(
 	preselectedMangaIds: List<Long> = emptyList(),
-	onOpenManualMigrate: (Long) -> Unit,
 	onBack: () -> Unit,
 	viewModel: BrokenSourcesViewModel = viewModel(),
 ) {
@@ -117,7 +116,9 @@ fun BrokenSourcesScreen(
 	BackHandler(
 		enabled = uiState.showBatchConfirmDialog ||
 			uiState.candidatePickerSeedId != null ||
-			uiState.step != BrokenWizardStep.SOURCES,
+			uiState.step == BrokenWizardStep.MANUAL_PICK ||
+			uiState.step == BrokenWizardStep.REVIEW ||
+			(uiState.step == BrokenWizardStep.TARGETS && preselectedMangaIds.isEmpty()),
 		onBack = handleStepBack,
 	)
 
@@ -132,7 +133,7 @@ fun BrokenSourcesScreen(
 		title = "ReSource • Mass Source Swap",
 		subtitle = stepTitle,
 		onBack = handleStepBack,
-	) {
+	) { innerPadding ->
 		when (uiState.step) {
 			BrokenWizardStep.SOURCES -> {
 				Column(modifier = Modifier.fillMaxSize()) {
@@ -407,6 +408,7 @@ fun BrokenSourcesScreen(
 							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier
 								.fillMaxWidth()
+								.navigationBarsPadding()
 								.padding(16.dp),
 						) {
 							Text("Next: Pick Target Sources (${uiState.selectedTitleCount} title(s))")
@@ -606,6 +608,7 @@ fun BrokenSourcesScreen(
 							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier
 								.fillMaxWidth()
+								.navigationBarsPadding()
 								.padding(16.dp),
 						) {
 							Text("Scan ${uiState.selectedTitleCount} Title(s) Across ${uiState.selectedTargetNames.size} Source(s)")
@@ -769,24 +772,26 @@ fun BrokenSourcesScreen(
 						}
 					}
 
-					if (readyCount > 0) {
+					if (readyCount > 0 || (failedCount > 0 && !uiState.isApplying)) {
 						Row(
 							modifier = Modifier
 								.fillMaxWidth()
 								.padding(horizontal = 16.dp),
 							horizontalArrangement = Arrangement.spacedBy(8.dp),
 						) {
-							TextButton(onClick = viewModel::selectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
-								Text("Select All Ready", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
-							}
-							if (downgradeCount > 0) {
-								TextButton(onClick = viewModel::deselectDowngrades, contentPadding = PaddingValues(horizontal = 8.dp)) {
-									Text("Skip Downgrades", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.amber)
+							if (readyCount > 0) {
+								TextButton(onClick = viewModel::selectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
+									Text("Select All Ready", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
 								}
-							}
-							if (readySelectedCount > 0) {
-								TextButton(onClick = viewModel::deselectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
-									Text("Clear", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.textMuted)
+								if (downgradeCount > 0) {
+									TextButton(onClick = viewModel::deselectDowngrades, contentPadding = PaddingValues(horizontal = 8.dp)) {
+										Text("Skip Downgrades", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.amber)
+									}
+								}
+								if (readySelectedCount > 0) {
+									TextButton(onClick = viewModel::deselectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
+										Text("Clear", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.textMuted)
+									}
 								}
 							}
 							if (failedCount > 0 && !uiState.isApplying) {
@@ -799,7 +804,12 @@ fun BrokenSourcesScreen(
 
 					LazyColumn(
 						modifier = Modifier.weight(1f),
-						contentPadding = PaddingValues(16.dp),
+						contentPadding = PaddingValues(
+							start = 16.dp,
+							end = 16.dp,
+							top = 16.dp,
+							bottom = 16.dp + innerPadding.calculateBottomPadding(),
+						),
 						verticalArrangement = Arrangement.spacedBy(10.dp),
 					) {
 						items(filteredProposals, key = { it.seed.id }) { proposal ->

@@ -298,8 +298,7 @@ fun MangaCompactGridCard(
 	val borderColor by animateColorAsState(
 		targetValue = when {
 			isSelected -> NemuriTheme.colors.cyan
-			isSharp -> NemuriTheme.colors.border
-			else -> Color.White.copy(alpha = 0.1f)
+			else -> NemuriTheme.colors.border
 		},
 		label = "compactCardBorder",
 	)

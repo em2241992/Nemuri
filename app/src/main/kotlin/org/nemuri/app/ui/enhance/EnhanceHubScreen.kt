@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -110,7 +111,6 @@ fun EnhanceHubScreen(
 	onOpenDuplicates: () -> Unit,
 	onOpenStats: () -> Unit,
 	onOpenReadingSettings: () -> Unit,
-	onOpenAiSettings: () -> Unit = {},
 	onOpenSettings: () -> Unit,
 	pendingTab: EnhanceHubTab? = null,
 	onPendingTabConsumed: () -> Unit = {},
@@ -130,12 +130,17 @@ fun EnhanceHubScreen(
 	var showAiPreviewSheet by rememberSaveable { mutableStateOf(false) }
 	var showRecapDialog by rememberSaveable { mutableStateOf(false) }
 	var showCloudEndpointsDialog by rememberSaveable { mutableStateOf(false) }
-	val listState = remember(selectedTab) { LazyListState() }
+	val tabListStates = remember { EnhanceHubTab.entries.associateWith { LazyListState() } }
+	val listState = tabListStates.getValue(selectedTab)
+	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents, listState) {
 		tabReselectEvents.filter { it == AppTab.ENHANCE }.collect {
-			if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+			val scrolledDown = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+			if (scrolledDown) {
 				if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+			} else {
+				runCatching { searchFocusRequester.requestFocus() }
 			}
 		}
 	}
@@ -182,11 +187,9 @@ fun EnhanceHubScreen(
 				}
 			},
 			placeholder = "Jump to Care, ReSource, Shaders, NPU or AI…",
-			onTuneClick = when (selectedTab) {
-				EnhanceHubTab.SHADERS_AND_PAGE, EnhanceHubTab.NPU_UPSCALER -> onOpenReadingSettings
-				else -> null
-			},
+			onTuneClick = null,
 			onSettingsClick = onOpenSettings,
+			searchFocusRequester = searchFocusRequester,
 		)
 
 		if (hubSearchQuery.isNotBlank()) {
@@ -503,12 +506,6 @@ private fun LazyListScope.overviewTabContent(
 					}
 				}
 			}
-			SettingsToggleRow(
-				title = "Auto-Unload LLM on Reader Launch",
-				subtitle = "Free resident LLM memory before allocating NPU/GPU reader shaders",
-				checked = uiState.isAutoUnloadLlmOnReaderLaunch,
-				onCheckedChange = viewModel::setAutoUnloadLlmOnReaderLaunch,
-			)
 		}
 	}
 

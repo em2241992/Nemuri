@@ -78,10 +78,13 @@ class NemuriToastManager @Inject constructor() {
 	}
 }
 
+private val ToastEaseOutCubic = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
 @Composable
 fun NemuriCapsuleToastHost(
 	toastManager: NemuriToastManager,
 	bottomPadding: Dp = 92.dp,
+	applyNavBarPadding: Boolean = true,
 	modifier: Modifier = Modifier,
 ) {
 	val toast by toastManager.currentToast.collectAsStateWithLifecycle()
@@ -101,16 +104,15 @@ fun NemuriCapsuleToastHost(
 	Box(
 		modifier = modifier
 			.fillMaxWidth()
-			.navigationBarsPadding()
+			.let { if (applyNavBarPadding) it.navigationBarsPadding() else it }
 			.padding(bottom = bottomPadding, start = 16.dp, end = 16.dp)
 			.zIndex(9999f),
 		contentAlignment = Alignment.BottomCenter,
 	) {
-		val easeOutCubic = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 		AnimatedVisibility(
 			visible = toast != null,
-			enter = fadeIn(tween(240, easing = easeOutCubic)) +
-				slideInVertically(tween(240, easing = easeOutCubic)) { it / 2 },
+			enter = fadeIn(tween(240, easing = ToastEaseOutCubic)) +
+				slideInVertically(tween(240, easing = ToastEaseOutCubic)) { it / 2 },
 			exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
 		) {
 			val item = renderedToast ?: return@AnimatedVisibility
@@ -162,3 +164,5 @@ fun NemuriCapsuleToastHost(
 		}
 	}
 }
+
+private val ToastEaseOutCubic = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)

@@ -343,7 +343,7 @@ fun CoverLightboxDialog(
 								Icon(
 									imageVector = Icons.Default.Compare,
 									contentDescription = null,
-									tint = Color.White,
+									tint = if (!showOriginalComparison) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
 									modifier = Modifier.size(16.dp),
 								)
 								Spacer(Modifier.width(6.dp))
@@ -351,7 +351,7 @@ fun CoverLightboxDialog(
 									text = if (showOriginalComparison) "Viewing Original" else "Restored 2x (Tap Compare)",
 									style = MaterialTheme.typography.labelMedium,
 									fontWeight = FontWeight.Bold,
-									color = Color.White,
+									color = if (!showOriginalComparison) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
 									maxLines = 1,
 									overflow = TextOverflow.Ellipsis,
 								)

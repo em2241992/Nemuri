@@ -452,11 +452,14 @@ class ReaderViewModel @Inject constructor(
 					AppSettings.KEY_READER_WIDE_SPLIT_MANUAL,
 					AppSettings.KEY_HAPTIC_FEEDBACK,
 					AppSettings.KEY_HAPTIC_STRENGTH,
+					AppSettings.KEY_AI_SHOW_RECAP_CARD,
+					AppSettings.KEY_AI_RECAP_DEPTH,
 					AppSettings.KEY_AI_CHARACTER_CODEX_ENABLED,
 					AppSettings.KEY_AI_OCR_LENS_ENABLED,
 					AppSettings.KEY_READER_SCREEN_ON,
 					AppSettings.KEY_READER_VOLUME_BUTTONS,
 					AppSettings.KEY_READER_TOP_INFO_STRIP,
+					AppSettings.KEY_READER_STATUS_HUD_ENABLED,
 					AppSettings.KEY_PAGES_NUMBERS,
 					AppSettings.KEY_READER_ZOOM_BUTTONS,
 					AppSettings.KEY_THEME,
@@ -659,6 +662,7 @@ class ReaderViewModel @Inject constructor(
 		when (mode) {
 			WideSplitMode.OFF -> {
 				settings.isReaderWideSplit = false
+				settings.isReaderWideSplitManual = false
 			}
 			WideSplitMode.AUTO -> {
 				settings.isReaderWideSplit = true
@@ -773,20 +777,8 @@ class ReaderViewModel @Inject constructor(
 		_uiState.update { it.copy(volumeButtonsEnabled = enabled) }
 	}
 
-	fun setHapticFeedbackEnabled(enabled: Boolean) {
-		settings.isHapticFeedbackEnabled = enabled
-		val strength = settings.hapticStrength
-		_uiState.update {
-			it.copy(
-				isHapticsEnabled = enabled && strength != HapticStrength.OFF,
-				hapticStrength = strength,
-			)
-		}
-	}
-
 	fun setHapticStrength(strength: HapticStrength) {
 		settings.hapticStrength = strength
-		settings.isHapticFeedbackEnabled = strength != HapticStrength.OFF
 		_uiState.update {
 			it.copy(
 				hapticStrength = strength,
@@ -2344,12 +2336,6 @@ class ReaderViewModel @Inject constructor(
 			)
 		}
 		_pagerJumpCommand.tryEmit(newGlobalIdx)
-	}
-
-	fun flushProgress() {
-		viewModelScope.launch(Dispatchers.IO + NonCancellable) {
-			persistProgressNow()
-		}
 	}
 
 	private suspend fun persistProgressNow() {
