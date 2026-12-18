@@ -164,5 +164,3 @@ fun NemuriCapsuleToastHost(
 		}
 	}
 }
-
-private val ToastEaseOutCubic = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)

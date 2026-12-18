@@ -57,7 +57,6 @@ import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
 import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
 import org.koitharu.kotatsu.reader.domain.UpscaleEffect
 import org.nemuri.app.core.config.NemuriTuningDefaults
-import org.nemuri.app.reader.NeuralModelUiItem
 import org.nemuri.app.reader.ReaderUiState
 import org.nemuri.app.reader.ReaderViewModel
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
@@ -65,6 +64,7 @@ import org.nemuri.app.ui.components.InlineAiUpscaleSplitPreview
 import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.resolveComputeDelegateCapability
+import org.nemuri.app.ui.settings.NeuralModelUiItem
 import org.nemuri.app.ui.theme.NemuriTheme
 import java.util.Locale
 import kotlin.math.roundToInt
