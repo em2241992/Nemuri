@@ -4850,6 +4850,7 @@ private fun ReaderMovableCapsuleScrubber(
 							),
 						contentAlignment = Alignment.Center,
 					) {
+						val verticalInactiveTrackColor = NemuriTheme.colors.textMuted.copy(alpha = 0.30f)
 						Canvas(modifier = Modifier.fillMaxSize()) {
 							val centerX = size.width / 2f
 							val trackTop = 4.dp.toPx()
@@ -4857,7 +4858,7 @@ private fun ReaderMovableCapsuleScrubber(
 							val thumbY = trackTop + (trackBottom - trackTop) * progress
 
 							drawLine(
-								color = NemuriTheme.colors.textMuted.copy(alpha = 0.30f),
+								color = verticalInactiveTrackColor,
 								start = Offset(centerX, trackTop),
 								end = Offset(centerX, trackBottom),
 								strokeWidth = 3.dp.toPx(),
@@ -4999,6 +5000,7 @@ private fun ReaderMovableCapsuleScrubber(
 							),
 						contentAlignment = Alignment.Center,
 					) {
+						val horizontalInactiveTrackColor = NemuriTheme.colors.textMuted.copy(alpha = 0.30f)
 						Canvas(modifier = Modifier.fillMaxSize()) {
 							val centerY = size.height / 2f
 							val trackLeft = 4.dp.toPx()
@@ -5006,7 +5008,7 @@ private fun ReaderMovableCapsuleScrubber(
 							val thumbX = trackLeft + (trackRight - trackLeft) * visualFrac
 
 							drawLine(
-								color = NemuriTheme.colors.textMuted.copy(alpha = 0.30f),
+								color = horizontalInactiveTrackColor,
 								start = Offset(trackLeft, centerY),
 								end = Offset(trackRight, centerY),
 								strokeWidth = 3.dp.toPx(),
@@ -5266,11 +5268,6 @@ private fun applyShaderToSsiv(
 	isNpuUpscaled: Boolean = false,
 	isWebtoon: Boolean = false,
 ) {
-	val isPowerSave = if (effectiveConfig.isActive) {
-		(ssiv.context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
-	} else {
-		false
-	}
 	val fitScale = if (ssiv.sWidth > 0 && ssiv.width > 0) {
 		(ssiv.width.toFloat() / ssiv.sWidth.toFloat()).coerceAtLeast(UpscaleEffect.MIN_SCALE)
 	} else {
@@ -5286,6 +5283,11 @@ private fun applyShaderToSsiv(
 	if (isWebtoon && (ssiv.height > 2800 || viewPixels > 5_500_000L)) {
 		// Tall Webtoon strips allocate huge chained HWUI offscreen FBOs every frame if multi-tap AGSL is active.
 		effectiveConfig = effectiveConfig.copy(preset = ReaderShaderPreset.OFF, descreen = false)
+	}
+	val isPowerSave = if (effectiveConfig.isActive) {
+		(ssiv.context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
+	} else {
+		false
 	}
 	val preferSinglePass = isWebtoon
 	// SSIV already enables hardware mipmaps (setHasMipMap(true)) on decoded tiles; applying a

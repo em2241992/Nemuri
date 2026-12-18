@@ -131,13 +131,14 @@ fun TrackersScreen(
 	}
 
 	pendingDisconnectService?.let { service ->
+		val serviceTitle = stringResource(service.titleResId)
 		AlertDialog(
 			onDismissRequest = { pendingDisconnectService = null },
 			containerColor = NemuriTheme.colors.sheet,
-			title = { Text("Disconnect ${service.title}?", color = NemuriTheme.colors.textPrimary) },
+			title = { Text("Disconnect $serviceTitle?", color = NemuriTheme.colors.textPrimary) },
 			text = {
 				Text(
-					text = "This removes your saved ${service.title} session from this device. You can reconnect anytime.",
+					text = "This removes your saved $serviceTitle session from this device. You can reconnect anytime.",
 					style = MaterialTheme.typography.bodyMedium,
 					color = NemuriTheme.colors.textSecondary,
 				)
