@@ -1518,12 +1518,11 @@ private fun ManageCategoriesModalSheet(
 	var renameText by rememberSaveable { mutableStateOf("") }
 	var deletingCategory by remember { mutableStateOf<FavouriteCategory?>(null) }
 
-	NemuriModalSheet(
+	NemuriCenteredDialog(
 		title = "Manage Categories",
 		subtitle = "${categories.size} categories configured",
 		onDismiss = onDismiss,
-	) {
-		Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+		footer = {
 			Button(
 				onClick = onCreateNew,
 				colors = ButtonDefaults.buttonColors(
@@ -1537,126 +1536,126 @@ private fun ManageCategoriesModalSheet(
 				Spacer(modifier = Modifier.width(6.dp))
 				Text("Create New Category", fontWeight = FontWeight.Bold)
 			}
-
-			if (categories.isEmpty()) {
-				Text(
-					text = "No custom categories yet. Create one above to organize your library.",
-					style = MaterialTheme.typography.bodyMedium,
-					color = NemuriTheme.colors.textSecondary,
-					modifier = Modifier.padding(vertical = 12.dp),
-				)
-			} else {
-				Column(
-					modifier = Modifier
-						.fillMaxWidth()
-						.heightIn(max = 380.dp)
-						.verticalScroll(rememberScrollState()),
-					verticalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					categories.forEachIndexed { index, cat ->
-						val cardShape = NemuriTheme.shape(14.dp)
-						Surface(
-							color = NemuriTheme.colors.surfaceElevated,
-							shape = cardShape,
-							border = BorderStroke(1.dp, NemuriTheme.colors.border),
-							modifier = Modifier.fillMaxWidth(),
+		},
+	) {
+		if (categories.isEmpty()) {
+			Text(
+				text = "No custom categories yet. Create one below to organize your library.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+				modifier = Modifier.padding(vertical = 12.dp),
+			)
+		} else {
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.heightIn(max = 420.dp)
+					.verticalScroll(rememberScrollState()),
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				categories.forEachIndexed { index, cat ->
+					val cardShape = NemuriTheme.shape(14.dp)
+					Surface(
+						color = NemuriTheme.colors.surfaceElevated,
+						shape = cardShape,
+						border = BorderStroke(1.dp, NemuriTheme.colors.border),
+						modifier = Modifier.fillMaxWidth(),
+					) {
+						Column(
+							modifier = Modifier.padding(10.dp),
+							verticalArrangement = Arrangement.spacedBy(8.dp),
 						) {
-							Column(
-								modifier = Modifier.padding(10.dp),
-								verticalArrangement = Arrangement.spacedBy(8.dp),
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.spacedBy(4.dp),
 							) {
-								Row(
-									modifier = Modifier.fillMaxWidth(),
-									verticalAlignment = Alignment.CenterVertically,
-									horizontalArrangement = Arrangement.spacedBy(6.dp),
-								) {
-									Column(modifier = Modifier.weight(1f)) {
-										Text(
-											text = cat.title,
-											style = MaterialTheme.typography.titleSmall,
-											fontWeight = FontWeight.SemiBold,
-											color = NemuriTheme.colors.textPrimary,
-											maxLines = 1,
-											overflow = TextOverflow.Ellipsis,
-										)
-										Text(
-											text = "${categoryCounts[cat.id] ?: 0} titles",
-											style = MaterialTheme.typography.labelSmall,
-											color = NemuriTheme.colors.textSecondary,
-										)
-									}
-									IconButton(
-										onClick = { onMoveUp(cat) },
-										enabled = index > 0,
-										modifier = Modifier.size(32.dp),
-									) {
-										Icon(
-											imageVector = Icons.Default.ArrowUpward,
-											contentDescription = "Move up",
-											tint = if (index > 0) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textSecondary.copy(alpha = 0.35f),
-											modifier = Modifier.size(16.dp),
-										)
-									}
-									IconButton(
-										onClick = { onMoveDown(cat) },
-										enabled = index < categories.lastIndex,
-										modifier = Modifier.size(32.dp),
-									) {
-										Icon(
-											imageVector = Icons.Default.ArrowDownward,
-											contentDescription = "Move down",
-											tint = if (index < categories.lastIndex) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textSecondary.copy(alpha = 0.35f),
-											modifier = Modifier.size(16.dp),
-										)
-									}
-									IconButton(
-										onClick = {
-											renameText = cat.title
-											renamingCategory = cat
-										},
-										modifier = Modifier.size(32.dp),
-									) {
-										Icon(
-											imageVector = Icons.Default.Edit,
-											contentDescription = "Rename",
-											tint = NemuriTheme.colors.cyan,
-											modifier = Modifier.size(16.dp),
-										)
-									}
-									IconButton(
-										onClick = { deletingCategory = cat },
-										modifier = Modifier.size(32.dp),
-									) {
-										Icon(
-											imageVector = Icons.Default.DeleteOutline,
-											contentDescription = "Delete",
-											tint = NemuriTheme.colors.danger,
-											modifier = Modifier.size(16.dp),
-										)
-									}
-								}
-								Row(
-									modifier = Modifier
-										.fillMaxWidth()
-										.horizontalScroll(rememberScrollState()),
-									horizontalArrangement = Arrangement.spacedBy(6.dp),
-								) {
-									CategoryOptionToggleChip(
-										label = "Visible",
-										selected = cat.isVisibleInLibrary,
-										onClick = { onToggleVisible(cat, !cat.isVisibleInLibrary) },
+								Column(modifier = Modifier.weight(1f)) {
+									Text(
+										text = cat.title,
+										style = MaterialTheme.typography.titleSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.textPrimary,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
 									)
-									CategoryOptionToggleChip(
-										label = "Track Updates",
-										selected = cat.isTrackingEnabled,
-										onClick = { onToggleTracking(cat, !cat.isTrackingEnabled) },
-									)
-									CategoryOptionToggleChip(
-										label = "Auto-Download",
-										selected = cat.isNewChaptersDownloadEnabled,
-										onClick = { onToggleAutoDownload(cat, !cat.isNewChaptersDownloadEnabled) },
+									Text(
+										text = "${categoryCounts[cat.id] ?: 0} titles",
+										style = MaterialTheme.typography.labelSmall,
+										color = NemuriTheme.colors.textSecondary,
 									)
 								}
+								IconButton(
+									onClick = { onMoveUp(cat) },
+									enabled = index > 0,
+									modifier = Modifier.size(38.dp),
+								) {
+									Icon(
+										imageVector = Icons.Default.ArrowUpward,
+										contentDescription = "Move up",
+										tint = if (index > 0) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textSecondary.copy(alpha = 0.35f),
+										modifier = Modifier.size(17.dp),
+									)
+								}
+								IconButton(
+									onClick = { onMoveDown(cat) },
+									enabled = index < categories.lastIndex,
+									modifier = Modifier.size(38.dp),
+								) {
+									Icon(
+										imageVector = Icons.Default.ArrowDownward,
+										contentDescription = "Move down",
+										tint = if (index < categories.lastIndex) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textSecondary.copy(alpha = 0.35f),
+										modifier = Modifier.size(17.dp),
+									)
+								}
+								IconButton(
+									onClick = {
+										renameText = cat.title
+										renamingCategory = cat
+									},
+									modifier = Modifier.size(38.dp),
+								) {
+									Icon(
+										imageVector = Icons.Default.Edit,
+										contentDescription = "Rename",
+										tint = NemuriTheme.colors.cyan,
+										modifier = Modifier.size(17.dp),
+									)
+								}
+								IconButton(
+									onClick = { deletingCategory = cat },
+									modifier = Modifier.size(38.dp),
+								) {
+									Icon(
+										imageVector = Icons.Default.DeleteOutline,
+										contentDescription = "Delete",
+										tint = NemuriTheme.colors.danger,
+										modifier = Modifier.size(17.dp),
+									)
+								}
+							}
+							Row(
+								modifier = Modifier
+									.fillMaxWidth()
+									.horizontalScroll(rememberScrollState()),
+								horizontalArrangement = Arrangement.spacedBy(6.dp),
+							) {
+								CategoryOptionToggleChip(
+									label = "Visible",
+									selected = cat.isVisibleInLibrary,
+									onClick = { onToggleVisible(cat, !cat.isVisibleInLibrary) },
+								)
+								CategoryOptionToggleChip(
+									label = "Track Updates",
+									selected = cat.isTrackingEnabled,
+									onClick = { onToggleTracking(cat, !cat.isTrackingEnabled) },
+								)
+								CategoryOptionToggleChip(
+									label = "Auto-Download",
+									selected = cat.isNewChaptersDownloadEnabled,
+									onClick = { onToggleAutoDownload(cat, !cat.isNewChaptersDownloadEnabled) },
+								)
 							}
 						}
 					}

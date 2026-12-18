@@ -101,7 +101,7 @@ enum class EnhanceHubTab(
 	LIBRARY_CARE("Care", Icons.Default.HealthAndSafety),
 	SHADERS_AND_PAGE("Shaders", Icons.Default.AutoFixHigh),
 	NPU_UPSCALER("Upscaler", Icons.Default.Memory),
-	TEXT_AND_VISION_AI("AI Models", Icons.Default.Psychology),
+	TEXT_AND_VISION_AI("AI", Icons.Default.Psychology),
 }
 
 @Composable
@@ -110,7 +110,7 @@ fun EnhanceHubScreen(
 	onOpenDuplicates: () -> Unit,
 	onOpenStats: () -> Unit,
 	onOpenReadingSettings: () -> Unit,
-	onOpenAiSettings: () -> Unit,
+	onOpenAiSettings: () -> Unit = {},
 	onOpenSettings: () -> Unit,
 	pendingTab: EnhanceHubTab? = null,
 	onPendingTabConsumed: () -> Unit = {},
@@ -129,6 +129,7 @@ fun EnhanceHubScreen(
 	var hubSearchQuery by rememberSaveable { mutableStateOf("") }
 	var showAiPreviewSheet by rememberSaveable { mutableStateOf(false) }
 	var showRecapDialog by rememberSaveable { mutableStateOf(false) }
+	var showCloudEndpointsDialog by rememberSaveable { mutableStateOf(false) }
 	val listState = remember(selectedTab) { LazyListState() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents, listState) {
@@ -139,7 +140,7 @@ fun EnhanceHubScreen(
 		}
 	}
 
-	val quickJumpEntries = remember(onOpenBrokenSources, onOpenDuplicates, onOpenStats, onOpenAiSettings) {
+	val quickJumpEntries = remember(onOpenBrokenSources, onOpenDuplicates, onOpenStats) {
 		listOf(
 			EnhanceHubJumpEntry("ReSource • Mass Source Swap", "Care • Batch swap dead or slow sources", EnhanceHubTab.LIBRARY_CARE, onOpenBrokenSources),
 			EnhanceHubJumpEntry("Duplicate Scanner", "Care • Merge exact duplicates & editions", EnhanceHubTab.LIBRARY_CARE, onOpenDuplicates),
@@ -153,8 +154,8 @@ fun EnhanceHubScreen(
 			EnhanceHubJumpEntry("AMOLED Night & Ambient Glow", "Shaders • Pure black backdrop & edge halo", EnhanceHubTab.SHADERS_AND_PAGE),
 			EnhanceHubJumpEntry("Haptic Strength", "Shaders • Hardware vibration intensity", EnhanceHubTab.SHADERS_AND_PAGE),
 			EnhanceHubJumpEntry("NPU 2x Upscaler Studio", "Upscaler • Neural catalog & QNN/ORT accelerator", EnhanceHubTab.NPU_UPSCALER),
-			EnhanceHubJumpEntry("Where Was I? Recap", "AI Models • Spoiler-quarantined brief & depth", EnhanceHubTab.TEXT_AND_VISION_AI),
-			EnhanceHubJumpEntry("AI Engines & Gemini Nano", "AI Models • Local LLM, Gemini & OCR Lens", EnhanceHubTab.TEXT_AND_VISION_AI, onOpenAiSettings),
+			EnhanceHubJumpEntry("Where Was I? Recap", "AI • Spoiler-quarantined brief & depth", EnhanceHubTab.TEXT_AND_VISION_AI),
+			EnhanceHubJumpEntry("AI Engines & Gemini Nano", "AI • Local LLM, Gemini & OCR Lens", EnhanceHubTab.TEXT_AND_VISION_AI),
 		)
 	}
 	val matchingJumps = remember(hubSearchQuery, quickJumpEntries) {
@@ -182,7 +183,6 @@ fun EnhanceHubScreen(
 			},
 			placeholder = "Jump to Care, ReSource, Shaders, NPU or AI…",
 			onTuneClick = when (selectedTab) {
-				EnhanceHubTab.TEXT_AND_VISION_AI -> onOpenAiSettings
 				EnhanceHubTab.SHADERS_AND_PAGE, EnhanceHubTab.NPU_UPSCALER -> onOpenReadingSettings
 				else -> null
 			},
@@ -253,13 +253,16 @@ fun EnhanceHubScreen(
 
 		// 5 zero-overlap flat Configure tabs (single-track non-scrolling)
 		val hubTabs = EnhanceHubTab.entries
-		NemuriSegmentedTabBar(
-			items = hubTabs.map { tab ->
+		val hubTabItems = remember {
+			hubTabs.map { tab ->
 				NemuriSegmentedTabItem(
 					label = tab.label,
 					icon = tab.icon,
 				)
-			},
+			}
+		}
+		NemuriSegmentedTabBar(
+			items = hubTabItems,
 			selectedIndex = hubTabs.indexOf(selectedTab).coerceAtLeast(0),
 			onSelect = { idx -> selectedTab = hubTabs[idx] },
 			modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
@@ -302,7 +305,7 @@ fun EnhanceHubScreen(
 					uiState = uiState,
 					viewModel = viewModel,
 					onOpenRecapDialog = { showRecapDialog = true },
-					onOpenAiSettings = onOpenAiSettings,
+					onOpenCloudEndpointsDialog = { showCloudEndpointsDialog = true },
 				)
 			}
 		}
@@ -350,6 +353,17 @@ fun EnhanceHubScreen(
 			onToggleShowCard = viewModel::setAiShowRecapCard,
 			onToggleIncludeExcerpt = viewModel::setAiIncludeNovelExcerpt,
 			onDismiss = { showRecapDialog = false },
+		)
+	}
+
+	if (showCloudEndpointsDialog) {
+		CloudAiEndpointsDialog(
+			uiState = uiState,
+			onSaveGemini = viewModel::saveGeminiConfig,
+			onClearGeminiKey = viewModel::clearGeminiApiKey,
+			onSaveRemote = viewModel::saveRemoteConfig,
+			onClearOpenAiKey = viewModel::clearOpenAiApiKey,
+			onDismiss = { showCloudEndpointsDialog = false },
 		)
 	}
 }

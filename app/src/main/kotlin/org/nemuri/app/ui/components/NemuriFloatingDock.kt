@@ -3,11 +3,12 @@ package org.nemuri.app.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -107,6 +108,8 @@ fun NemuriFloatingDockBar(
 	var showContinuePeek by remember { mutableStateOf(false) }
 	BackHandler(enabled = showContinuePeek) { showContinuePeek = false }
 	val isAlwaysStacked = labelVisibility == NavLabelVisibility.ALWAYS
+	val isSelectedOnly = labelVisibility == NavLabelVisibility.SELECTED_ONLY
+	val fillDockWidth = isAlwaysStacked || isSelectedOnly
 	val targetCapsuleHeight = when {
 		isAlwaysStacked && isCompactHeight -> 50.dp
 		isAlwaysStacked -> 56.dp
@@ -194,16 +197,16 @@ fun NemuriFloatingDockBar(
 					shadowElevation = 12.dp,
 					shape = dockShape,
 					modifier = Modifier
-						.weight(1f, fill = isAlwaysStacked)
+						.weight(1f, fill = fillDockWidth)
 						.height(barHeight)
 						.border(1.dp, NemuriTheme.colors.border, dockShape)
 						.yorhaTacticalBrackets(inset = 4.dp),
 				) {
 					Row(
 						modifier = Modifier
-							.let { if (isAlwaysStacked) it.fillMaxWidth() else it }
+							.let { if (fillDockWidth) it.fillMaxWidth() else it }
 							.padding(horizontal = 5.dp, vertical = 4.dp),
-						horizontalArrangement = Arrangement.spacedBy(if (isAlwaysStacked) 2.dp else 3.dp),
+						horizontalArrangement = Arrangement.spacedBy(if (fillDockWidth) 2.dp else 3.dp),
 						verticalAlignment = Alignment.CenterVertically,
 					) {
 						val visibleTabs = LocalLayoutStudioPrefs.current.visibleNavTabs
@@ -211,6 +214,11 @@ fun NemuriFloatingDockBar(
 							.ifEmpty { listOf(AppTab.LIBRARY) }
 						tabsToShow.forEach { tab ->
 							val selected = tab == currentTab
+							val slotWeight by animateFloatAsState(
+								targetValue = if (selected) 2.0f else 1.0f,
+								animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+								label = "dockSlotWeight_${tab.name}",
+							)
 							DockTabPill(
 								tab = tab,
 								selected = selected,
@@ -223,7 +231,11 @@ fun NemuriFloatingDockBar(
 									showContinuePeek = false
 									onSelectTab(tab)
 								},
-								modifier = if (isAlwaysStacked) Modifier.weight(1f) else Modifier,
+								modifier = when {
+									isAlwaysStacked -> Modifier.weight(1f)
+									isSelectedOnly -> Modifier.weight(slotWeight)
+									else -> Modifier
+								},
 							)
 						}
 					}
@@ -394,7 +406,9 @@ private fun DockTabPill(
 		label = "dockPillTint",
 	)
 	val isAlwaysStacked = labelVisibility == NavLabelVisibility.ALWAYS
-	val showInlineLabel = labelVisibility == NavLabelVisibility.SELECTED_ONLY && selected
+	val isSelectedOnly = labelVisibility == NavLabelVisibility.SELECTED_ONLY
+	val fillSlot = isAlwaysStacked || isSelectedOnly
+	val showInlineLabel = isSelectedOnly && selected
 	val pillShape = NemuriTheme.shape(22.dp)
 
 	// Unclipped outer Box so top-right corner badges NEVER sit between icon & label or get clipped
@@ -406,7 +420,7 @@ private fun DockTabPill(
 			color = containerColor,
 			shape = pillShape,
 			modifier = Modifier
-				.let { if (isAlwaysStacked) it.fillMaxWidth() else it }
+				.let { if (fillSlot) it.fillMaxWidth() else it }
 				.height(pillHeight)
 				.border(1.dp, borderColor, pillShape)
 				.clip(pillShape)
@@ -439,12 +453,22 @@ private fun DockTabPill(
 				}
 			} else {
 				Row(
-					modifier = Modifier.padding(
-						horizontal = if (showInlineLabel) 12.dp else 11.dp,
-						vertical = 4.dp,
-					),
+					modifier = Modifier
+						.let { if (isSelectedOnly) it.fillMaxWidth() else it }
+						.padding(
+							horizontal = when {
+								isSelectedOnly && showInlineLabel -> 8.dp
+								isSelectedOnly -> 6.dp
+								else -> 11.dp
+							},
+							vertical = 4.dp,
+						),
 					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(5.dp),
+					horizontalArrangement = if (isSelectedOnly) {
+						Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+					} else {
+						Arrangement.spacedBy(5.dp)
+					},
 				) {
 					Icon(
 						imageVector = tab.icon(selected = selected),
@@ -454,8 +478,8 @@ private fun DockTabPill(
 					)
 					AnimatedVisibility(
 						visible = showInlineLabel,
-						enter = fadeIn(nemuriEffectsSpring()) + expandHorizontally(nemuriFastSpatialSpring()),
-						exit = fadeOut(nemuriEffectsSpring()) + shrinkHorizontally(nemuriFastSpatialSpring()),
+						enter = fadeIn(tween(durationMillis = 140, delayMillis = 30)),
+						exit = fadeOut(tween(durationMillis = 80)),
 					) {
 						Text(
 							text = tab.label,
@@ -478,7 +502,7 @@ private fun DockTabPill(
 			modifier = Modifier
 				.align(Alignment.TopEnd)
 				.offset(
-					x = if (isAlwaysStacked) (-2).dp else 2.dp,
+					x = if (fillSlot) (-2).dp else 2.dp,
 					y = (-2).dp,
 				),
 		)

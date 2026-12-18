@@ -149,6 +149,10 @@ data class EnhanceHubUiState(
 	val aiMode: AiMode = AiMode.AUTO,
 	val aiModeLabel: String = "Auto",
 	val activeAiEngineLabel: String = "Auto",
+	val remoteUrl: String = "http://127.0.0.1:11434/v1",
+	val remoteModel: String = "qwen3:4b",
+	val hasOpenAiKey: Boolean = false,
+	val geminiModel: String = "gemini-2.5-flash",
 	val hasGeminiKey: Boolean = false,
 	val isGeminiZeroThinkingEnabled: Boolean = true,
 	val hasHuggingFaceToken: Boolean = false,
@@ -278,6 +282,7 @@ class EnhanceHubViewModel @Inject constructor(
 	private val crosswalkStatusMessageFlow = MutableStateFlow("")
 	private val dormantCountsFlow = MutableStateFlow(0 to 0)
 	private val hasHfTokenFlow = MutableStateFlow(secretStore.hasHuggingFaceToken())
+	private val cloudKeysVersionFlow = MutableStateFlow(0)
 	private val nanoStateFlow = MutableStateFlow(EnhanceNanoState())
 	private val cacheQuotaStateFlow = MutableStateFlow(CacheUsageReport() to false)
 	private val lastCrashReportFlow = MutableStateFlow<NemuriCrashLogger.CrashReportSummary?>(null)
@@ -349,7 +354,7 @@ class EnhanceHubViewModel @Inject constructor(
 		aiTestStateFlow,
 		localLlmCombinedFlow,
 		activeAiEngineLabelFlow,
-		combine(sampleCoverUrlFlow, hasHfTokenFlow) { url, hf -> url to hf },
+		combine(sampleCoverUrlFlow, hasHfTokenFlow, cloudKeysVersionFlow) { url, hf, _ -> url to hf },
 		nanoStateFlow,
 	) { testState, localLlmState, engineLabel, coverAndHf, nano ->
 		EnhanceExtraRuntimeState(
@@ -552,6 +557,10 @@ class EnhanceHubViewModel @Inject constructor(
 			aiMode = currentAiMode,
 			aiModeLabel = currentAiMode.label,
 			activeAiEngineLabel = effectiveAiLabel,
+			remoteUrl = settings.aiRemoteUrl,
+			remoteModel = settings.aiRemoteModel,
+			hasOpenAiKey = secretStore.hasOpenAiApiKey(),
+			geminiModel = settings.aiGeminiModel,
 			hasGeminiKey = secretStore.hasGeminiApiKey(),
 			isGeminiZeroThinkingEnabled = settings.isGeminiZeroThinkingEnabled,
 			hasHuggingFaceToken = extra.hasHuggingFaceToken,
@@ -886,6 +895,46 @@ class EnhanceHubViewModel @Inject constructor(
 	fun setGeminiZeroThinkingEnabled(enabled: Boolean) {
 		settings.isGeminiZeroThinkingEnabled = enabled
 		aiTestStateFlow.value = EnhanceAiTestState()
+	}
+
+	fun saveRemoteConfig(url: String, model: String, bearerTokenInput: String?) {
+		settings.aiRemoteUrl = url.trim().ifEmpty { "http://127.0.0.1:11434/v1" }
+		settings.aiRemoteModel = model.trim().ifEmpty { "qwen3:4b" }
+		settings.isAiRemoteConfiguredByUser = true
+		if (bearerTokenInput != null) {
+			secretStore.setOpenAiApiKey(bearerTokenInput)
+		}
+		cloudKeysVersionFlow.value += 1
+		aiTestStateFlow.update { it.copy(result = null) }
+		refreshActiveAiEngineLabel()
+		toastManager.show("OpenAI / Ollama endpoint saved")
+	}
+
+	fun clearOpenAiApiKey() {
+		secretStore.setOpenAiApiKey("")
+		cloudKeysVersionFlow.value += 1
+		aiTestStateFlow.update { it.copy(result = null) }
+		refreshActiveAiEngineLabel()
+		toastManager.show("Bearer token cleared from Keystore")
+	}
+
+	fun saveGeminiConfig(model: String, apiKeyInput: String?) {
+		settings.aiGeminiModel = model.trim().ifEmpty { "gemini-2.5-flash" }
+		if (apiKeyInput != null) {
+			secretStore.setGeminiApiKey(apiKeyInput)
+		}
+		cloudKeysVersionFlow.value += 1
+		aiTestStateFlow.update { it.copy(result = null) }
+		refreshActiveAiEngineLabel()
+		toastManager.show("Gemini API config saved (encrypted)")
+	}
+
+	fun clearGeminiApiKey() {
+		secretStore.setGeminiApiKey("")
+		cloudKeysVersionFlow.value += 1
+		aiTestStateFlow.update { it.copy(result = null) }
+		refreshActiveAiEngineLabel()
+		toastManager.show("Gemini API key cleared from Keystore")
 	}
 
 	fun setWhereWasIPrefetchMode(mode: WhereWasIPrefetchMode) {
@@ -1238,6 +1287,9 @@ class EnhanceHubViewModel @Inject constructor(
 			AppSettings.KEY_NEURAL_MANGA_MODEL_ID,
 			AppSettings.KEY_NEURAL_WEBTOON_MODEL_ID,
 			AppSettings.KEY_AI_MODE,
+			AppSettings.KEY_AI_REMOTE_URL,
+			AppSettings.KEY_AI_REMOTE_MODEL,
+			AppSettings.KEY_AI_GEMINI_MODEL,
 			AppSettings.KEY_AI_LOCAL_MODEL_ID,
 			AppSettings.KEY_AI_LOCAL_ACCELERATOR,
 			AppSettings.KEY_LOCAL_LLM_RAM_RESIDENCY,

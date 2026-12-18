@@ -11,6 +11,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -291,29 +293,20 @@ private fun NemuriAppRoot(
 	}
 	val reduceMotion = LocalReducedMotion.current
 	val saveableStateHolder = rememberSaveableStateHolder()
-	val seenDestKeys = remember { mutableMapOf<AppDestination, String>() }
-	LaunchedEffect(navController.backStack.size, navController.currentDestination) {
-		val activeSet = navController.backStack.toSet()
-		val stale = seenDestKeys.keys.filter { it !is AppDestination.TabRoot && it !in activeSet }
-		stale.forEach { dest ->
-			seenDestKeys.remove(dest)?.let { key ->
-				saveableStateHolder.removeState(key)
-				shellViewModel.clearDestinationStore(key)
-			}
-		}
-	}
 	var backGestureProgress by remember { mutableFloatStateOf(0f) }
 	var backGestureSign by remember { mutableFloatStateOf(1f) }
 	var pendingEnhanceTab by rememberSaveable { mutableStateOf<EnhanceHubTab?>(null) }
 	val tabReselectFlow = remember { MutableSharedFlow<AppTab>(extraBufferCapacity = 4) }
-	val handleSelectTab: (AppTab) -> Unit = { clickedTab ->
-		if (navController.currentDestination is AppDestination.TabRoot &&
-			navController.currentTab == clickedTab
-		) {
-			NemuriHaptics.tick(context)
-			tabReselectFlow.tryEmit(clickedTab)
-		} else {
-			navController.selectTab(clickedTab)
+	val handleSelectTab: (AppTab) -> Unit = remember(navController, context, tabReselectFlow) {
+		{ clickedTab ->
+			if (navController.currentDestination is AppDestination.TabRoot &&
+				navController.currentTab == clickedTab
+			) {
+				NemuriHaptics.tick(context)
+				tabReselectFlow.tryEmit(clickedTab)
+			} else {
+				navController.selectTab(clickedTab)
+			}
 		}
 	}
 
@@ -335,12 +328,14 @@ private fun NemuriAppRoot(
 		}
 	}
 
-	val handleContinueReading: (org.koitharu.kotatsu.parsers.model.Manga?) -> Unit = { manga ->
-		if (manga != null) {
-			MangaTransferCache.put(manga)
-			context.startActivity(ReaderActivity.newIntent(context, manga))
-		} else {
-			shellViewModel.showToast("No reading history yet")
+	val handleContinueReading: (org.koitharu.kotatsu.parsers.model.Manga?) -> Unit = remember(context, shellViewModel) {
+		{ manga ->
+			if (manga != null) {
+				MangaTransferCache.put(manga)
+				context.startActivity(ReaderActivity.newIntent(context, manga))
+			} else {
+				shellViewModel.showToast("No reading history yet")
+			}
 		}
 	}
 
@@ -405,26 +400,30 @@ private fun NemuriAppRoot(
 						AnimatedContent(
 							targetState = effectiveDestination,
 							transitionSpec = {
-								when {
+								val contentTransform = when {
 									reduceMotion -> {
 										fadeIn(tween(0)) togetherWith fadeOut(tween(0))
 									}
 
 									initialState is AppDestination.TabRoot && targetState is AppDestination.TabRoot -> {
-										fadeIn(nemuriEffectsSpring()) togetherWith fadeOut(nemuriEffectsSpring())
+										fadeIn(tween(120, easing = FastOutSlowInEasing)) togetherWith
+											fadeOut(tween(90, easing = FastOutSlowInEasing))
 									}
 
 									navController.lastTransitionWasPop ||
 										(initialState !is AppDestination.TabRoot && targetState is AppDestination.TabRoot) -> {
-										fadeIn(nemuriEffectsSpring()) togetherWith
-											(slideOutHorizontally(nemuriSpatialSpring()) { it / 6 } + fadeOut(nemuriEffectsSpring()))
+										fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
+											(slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 8 } +
+												fadeOut(tween(150, easing = FastOutSlowInEasing)))
 									}
 
 									else -> {
-										(slideInHorizontally(nemuriSpatialSpring()) { it / 6 } + fadeIn(nemuriEffectsSpring())) togetherWith
-											fadeOut(nemuriEffectsSpring())
+										(slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 8 } +
+											fadeIn(tween(160, easing = FastOutSlowInEasing))) togetherWith
+											fadeOut(tween(120, easing = FastOutSlowInEasing))
 									}
 								}
+								contentTransform using null
 							},
 							label = "nemuriNavTransition",
 						) { targetDest ->
@@ -446,15 +445,17 @@ private fun NemuriAppRoot(
 									null
 								}
 							}
-							CompositionLocalProvider(
-								*(listOfNotNull(
-									LocalNavAnimatedVisibilityScope provides this@AnimatedContent,
-									destOwner?.let { androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner provides it },
-								).toTypedArray()),
-							) {
-								LaunchedEffect(targetDest, stateKey) {
-									seenDestKeys[targetDest] = stateKey
+							if (targetDest !is AppDestination.TabRoot) {
+								DisposableEffect(stateKey) {
+									onDispose {
+										if (targetDest !in navController.backStack) {
+											saveableStateHolder.removeState(stateKey)
+											shellViewModel.clearDestinationStore(stateKey)
+										}
+									}
 								}
+							}
+							val renderDestination: @Composable () -> Unit = {
 								saveableStateHolder.SaveableStateProvider(stateKey) {
 									when (targetDest) {
 										is AppDestination.Onboarding -> OnboardingScreen(
@@ -795,6 +796,20 @@ private fun NemuriAppRoot(
 											onBack = { navController.popBackStack() },
 										)
 									}
+								}
+							}
+							if (destOwner != null) {
+								CompositionLocalProvider(
+									LocalNavAnimatedVisibilityScope provides this@AnimatedContent,
+									androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner provides destOwner,
+								) {
+									renderDestination()
+								}
+							} else {
+								CompositionLocalProvider(
+									LocalNavAnimatedVisibilityScope provides this@AnimatedContent,
+								) {
+									renderDestination()
 								}
 							}
 						}

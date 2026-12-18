@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,10 +17,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
@@ -35,6 +39,8 @@ import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -920,7 +927,7 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 	uiState: EnhanceHubUiState,
 	viewModel: EnhanceHubViewModel,
 	onOpenRecapDialog: () -> Unit,
-	onOpenAiSettings: () -> Unit,
+	onOpenCloudEndpointsDialog: () -> Unit,
 ) {
 	item {
 		HubSectionOverline("ACTIVE LLM ENGINE & VISION SUITE")
@@ -1202,10 +1209,15 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 			}
 
 			SettingsRowDivider()
+			val endpointStatus = buildString {
+				append(if (uiState.hasGeminiKey) "Gemini: Key saved" else "Gemini: Not set")
+				append(" • LAN: ")
+				append(uiState.remoteModel.ifBlank { "Ollama" })
+			}
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
-					.clickable(onClick = onOpenAiSettings)
+					.clickable(onClick = onOpenCloudEndpointsDialog)
 					.padding(horizontal = 14.dp, vertical = 12.dp),
 				verticalAlignment = Alignment.CenterVertically,
 				horizontalArrangement = Arrangement.SpaceBetween,
@@ -1216,26 +1228,26 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 					modifier = Modifier.weight(1f),
 				) {
 					Icon(
-						imageVector = Icons.Default.Memory,
+						imageVector = Icons.Default.Settings,
 						contentDescription = null,
 						tint = NemuriTheme.colors.cyan,
 						modifier = Modifier.size(18.dp),
 					)
 					Column(modifier = Modifier.weight(1f)) {
 						Text(
-							text = "Local Weights & API Keys",
+							text = "Cloud API Keys & LAN Endpoints",
 							style = MaterialTheme.typography.titleSmall,
 							color = NemuriTheme.colors.textPrimary,
 						)
 						Text(
-							text = "Manage API keys, LAN Ollama URLs & advanced LLM tuning",
+							text = endpointStatus,
 							style = MaterialTheme.typography.bodySmall,
 							color = NemuriTheme.colors.textMuted,
 						)
 					}
 				}
 				Text(
-					text = "Configure",
+					text = "Edit Keys",
 					style = MaterialTheme.typography.labelMedium,
 					color = NemuriTheme.colors.cyan,
 					fontWeight = FontWeight.SemiBold,
@@ -2153,4 +2165,240 @@ internal fun HubSectionOverline(text: String) {
 		color = MaterialTheme.colorScheme.primary,
 		modifier = Modifier.padding(top = 2.dp),
 	)
+}
+
+@Composable
+internal fun CloudAiEndpointsDialog(
+	uiState: EnhanceHubUiState,
+	onSaveGemini: (model: String, apiKeyInput: String?) -> Unit,
+	onClearGeminiKey: () -> Unit,
+	onSaveRemote: (url: String, model: String, bearerTokenInput: String?) -> Unit,
+	onClearOpenAiKey: () -> Unit,
+	onDismiss: () -> Unit,
+) {
+	var geminiModelDraft by rememberSaveable(uiState.geminiModel) { mutableStateOf(uiState.geminiModel) }
+	var geminiKeyDraft by rememberSaveable { mutableStateOf("") }
+	var geminiKeyEdited by rememberSaveable { mutableStateOf(false) }
+	var showGeminiKey by rememberSaveable { mutableStateOf(false) }
+
+	var remoteUrlDraft by rememberSaveable(uiState.remoteUrl) { mutableStateOf(uiState.remoteUrl) }
+	var remoteModelDraft by rememberSaveable(uiState.remoteModel) { mutableStateOf(uiState.remoteModel) }
+	var openAiKeyDraft by rememberSaveable { mutableStateOf("") }
+	var openAiKeyEdited by rememberSaveable { mutableStateOf(false) }
+	var showOpenAiKey by rememberSaveable { mutableStateOf(false) }
+
+	NemuriCenteredDialog(
+		title = "Cloud API & LAN Endpoints",
+		subtitle = "Keys stored in Android Keystore • Zero duplication",
+		onDismiss = onDismiss,
+	) {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.heightIn(max = 460.dp)
+				.verticalScroll(rememberScrollState()),
+			verticalArrangement = Arrangement.spacedBy(12.dp),
+		) {
+			SettingsGroupCard("Google Gemini REST API") {
+				Column(
+					modifier = Modifier.padding(12.dp),
+					verticalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					Row(
+						modifier = Modifier
+							.fillMaxWidth()
+							.horizontalScroll(rememberScrollState()),
+						horizontalArrangement = Arrangement.spacedBy(6.dp),
+					) {
+						listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro").forEach { preset ->
+							val selected = geminiModelDraft.equals(preset, ignoreCase = true)
+							Surface(
+								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+								shape = NemuriTheme.shapes.pillOrSquare,
+								border = BorderStroke(1.dp, if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border),
+								modifier = Modifier
+									.clip(NemuriTheme.shapes.pillOrSquare)
+									.clickable { geminiModelDraft = preset },
+							) {
+								Text(
+									text = preset,
+									style = MaterialTheme.typography.labelSmall,
+									color = NemuriTheme.colors.cyan,
+									modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+								)
+							}
+						}
+					}
+					OutlinedTextField(
+						value = geminiModelDraft,
+						onValueChange = { geminiModelDraft = it },
+						label = { Text("Gemini Model ID") },
+						singleLine = true,
+						modifier = Modifier.fillMaxWidth(),
+					)
+					OutlinedTextField(
+						value = geminiKeyDraft,
+						onValueChange = {
+							geminiKeyDraft = it
+							geminiKeyEdited = true
+						},
+						label = {
+							Text(if (uiState.hasGeminiKey) "Gemini API Key (saved — leave blank to keep)" else "Gemini API Key (AI Studio)")
+						},
+						singleLine = true,
+						visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+						trailingIcon = {
+							IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+								Icon(
+									imageVector = if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+									contentDescription = "Toggle key visibility",
+								)
+							}
+						},
+						modifier = Modifier.fillMaxWidth(),
+					)
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
+						verticalAlignment = Alignment.CenterVertically,
+					) {
+						if (uiState.hasGeminiKey) {
+							TextButton(onClick = {
+								geminiKeyDraft = ""
+								geminiKeyEdited = false
+								onClearGeminiKey()
+							}) {
+								Text("Clear Key", color = NemuriTheme.colors.danger)
+							}
+						}
+						Spacer(Modifier.weight(1f))
+						Button(
+							onClick = {
+								onSaveGemini(geminiModelDraft, if (geminiKeyEdited) geminiKeyDraft else null)
+								geminiKeyDraft = ""
+								geminiKeyEdited = false
+							},
+							colors = ButtonDefaults.buttonColors(
+								containerColor = NemuriTheme.colors.tealContainer,
+								contentColor = NemuriTheme.colors.cyan,
+							),
+							shape = NemuriTheme.shapes.chipShape,
+						) {
+							Text("Save Gemini")
+						}
+					}
+				}
+			}
+
+			SettingsGroupCard("Ollama / OpenAI-Compatible Endpoint") {
+				Column(
+					modifier = Modifier.padding(12.dp),
+					verticalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					Row(
+						modifier = Modifier
+							.fillMaxWidth()
+							.horizontalScroll(rememberScrollState()),
+						horizontalArrangement = Arrangement.spacedBy(6.dp),
+					) {
+						listOf(
+							Triple("Ollama Local", "http://127.0.0.1:11434/v1", "qwen3:4b"),
+							Triple("LM Studio", "http://192.168.1.10:1234/v1", "local-model"),
+							Triple("OpenRouter", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash"),
+							Triple("OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"),
+							Triple("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+						).forEach { (label, presetUrl, presetModel) ->
+							Surface(
+								color = NemuriTheme.colors.surfaceElevated,
+								shape = NemuriTheme.shapes.pillOrSquare,
+								border = BorderStroke(1.dp, NemuriTheme.colors.border),
+								modifier = Modifier
+									.clip(NemuriTheme.shapes.pillOrSquare)
+									.clickable {
+										remoteUrlDraft = presetUrl
+										remoteModelDraft = presetModel
+									},
+							) {
+								Text(
+									text = label,
+									style = MaterialTheme.typography.labelSmall,
+									color = NemuriTheme.colors.cyan,
+									modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+								)
+							}
+						}
+					}
+					OutlinedTextField(
+						value = remoteUrlDraft,
+						onValueChange = { remoteUrlDraft = it },
+						label = { Text("Base URL") },
+						singleLine = true,
+						modifier = Modifier.fillMaxWidth(),
+					)
+					OutlinedTextField(
+						value = remoteModelDraft,
+						onValueChange = { remoteModelDraft = it },
+						label = { Text("Model Name") },
+						singleLine = true,
+						modifier = Modifier.fillMaxWidth(),
+					)
+					OutlinedTextField(
+						value = openAiKeyDraft,
+						onValueChange = {
+							openAiKeyDraft = it
+							openAiKeyEdited = true
+						},
+						label = {
+							Text(if (uiState.hasOpenAiKey) "Bearer Token (saved — leave blank to keep)" else "Bearer Token (optional)")
+						},
+						singleLine = true,
+						visualTransformation = if (showOpenAiKey) VisualTransformation.None else PasswordVisualTransformation(),
+						trailingIcon = {
+							IconButton(onClick = { showOpenAiKey = !showOpenAiKey }) {
+								Icon(
+									imageVector = if (showOpenAiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+									contentDescription = "Toggle token visibility",
+								)
+							}
+						},
+						modifier = Modifier.fillMaxWidth(),
+					)
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
+						verticalAlignment = Alignment.CenterVertically,
+					) {
+						if (uiState.hasOpenAiKey) {
+							TextButton(onClick = {
+								openAiKeyDraft = ""
+								openAiKeyEdited = false
+								onClearOpenAiKey()
+							}) {
+								Text("Clear Key", color = NemuriTheme.colors.danger)
+							}
+						}
+						Spacer(Modifier.weight(1f))
+						Button(
+							onClick = {
+								onSaveRemote(
+									remoteUrlDraft,
+									remoteModelDraft,
+									if (openAiKeyEdited) openAiKeyDraft else null,
+								)
+								openAiKeyDraft = ""
+								openAiKeyEdited = false
+							},
+							colors = ButtonDefaults.buttonColors(
+								containerColor = NemuriTheme.colors.tealContainer,
+								contentColor = NemuriTheme.colors.cyan,
+							),
+							shape = NemuriTheme.shapes.chipShape,
+						) {
+							Text("Save Endpoint")
+						}
+					}
+				}
+			}
+		}
+	}
 }

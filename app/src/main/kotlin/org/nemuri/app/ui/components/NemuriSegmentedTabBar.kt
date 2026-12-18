@@ -98,23 +98,23 @@ fun NemuriSegmentedTabBar(
 						.clip(itemShape)
 						.background(bg)
 						.clickable { onSelect(index) }
-						.padding(horizontal = if (scrollable) 10.dp else 4.dp),
+						.padding(horizontal = if (scrollable) 7.dp else 4.dp),
 					contentAlignment = Alignment.Center,
 				) {
 					Row(
 						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.spacedBy(4.dp),
+						horizontalArrangement = Arrangement.spacedBy(if (scrollable) 3.dp else 4.dp),
 					) {
 						Icon(
 							imageVector = if (selected) item.selectedIcon else item.icon,
 							contentDescription = null,
 							tint = fg,
-							modifier = Modifier.size(15.dp),
+							modifier = Modifier.size(if (scrollable) 14.dp else 15.dp),
 						)
 						Text(
 							text = item.label,
 							style = MaterialTheme.typography.labelMedium,
-							fontSize = 11.5.sp,
+							fontSize = if (scrollable) 11.sp else 11.5.sp,
 							fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
 							color = fg,
 							maxLines = 1,
