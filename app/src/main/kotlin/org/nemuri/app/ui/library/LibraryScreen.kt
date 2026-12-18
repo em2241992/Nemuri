@@ -60,7 +60,6 @@ import androidx.compose.material.icons.filled.LocalLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Public
@@ -335,6 +334,25 @@ fun LibraryScreen(
 						verticalAlignment = Alignment.CenterVertically,
 						horizontalArrangement = Arrangement.spacedBy(8.dp),
 					) {
+						Surface(
+							color = NemuriTheme.colors.tealContainer,
+							shape = badgeShape,
+							border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.45f)),
+							modifier = Modifier
+								.size(30.dp)
+								.clip(badgeShape)
+								.clickable { showManageCategoriesSheet = true },
+						) {
+							Box(contentAlignment = Alignment.Center) {
+								Icon(
+									imageVector = Icons.Rounded.Folder,
+									contentDescription = "Manage Categories",
+									tint = NemuriTheme.colors.cyan,
+									modifier = Modifier.size(16.dp),
+								)
+							}
+						}
+
 						Row(
 							modifier = Modifier
 								.weight(1f)
@@ -399,35 +417,6 @@ fun LibraryScreen(
 										fontWeight = FontWeight.SemiBold,
 										color = NemuriTheme.colors.cyan,
 									)
-								}
-							}
-							if (uiState.categories.isNotEmpty()) {
-								Surface(
-									color = NemuriTheme.colors.card,
-									shape = pillShape,
-									modifier = Modifier
-										.border(1.dp, NemuriTheme.colors.border, pillShape)
-										.clip(pillShape)
-										.clickable { showManageCategoriesSheet = true },
-								) {
-									Row(
-										modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-										verticalAlignment = Alignment.CenterVertically,
-										horizontalArrangement = Arrangement.spacedBy(4.dp),
-									) {
-										Icon(
-											imageVector = Icons.Default.Tune,
-											contentDescription = "Manage categories",
-											tint = NemuriTheme.colors.textSecondary,
-											modifier = Modifier.size(13.dp),
-										)
-										Text(
-											text = "Manage",
-											style = MaterialTheme.typography.labelSmall,
-											fontWeight = FontWeight.SemiBold,
-											color = NemuriTheme.colors.textSecondary,
-										)
-									}
 								}
 							}
 						}
