@@ -8,6 +8,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -16,11 +17,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.Dp
@@ -90,42 +88,34 @@ fun Modifier.nemuriSharedCover(
 }
 
 fun Modifier.horizontalFadingEdge(
-	fadeStart: Boolean = false,
-	fadeEnd: Boolean = true,
+	scrollState: ScrollState,
+	fadeColor: Color,
 	edgeWidth: Dp = 20.dp,
-): Modifier = if (!fadeStart && !fadeEnd) {
-	this
-} else {
-	this
-		.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-		.drawWithContent {
-			drawContent()
-			val edgePx = edgeWidth.toPx().coerceAtMost(size.width * 0.45f)
-			if (edgePx > 0f) {
-				if (fadeStart) {
-					drawRect(
-						brush = Brush.horizontalGradient(
-							colors = listOf(Color.Transparent, Color.Black),
-							startX = 0f,
-							endX = edgePx,
-						),
-						topLeft = Offset.Zero,
-						size = Size(edgePx, size.height),
-						blendMode = BlendMode.DstIn,
-					)
-				}
-				if (fadeEnd) {
-					drawRect(
-						brush = Brush.horizontalGradient(
-							colors = listOf(Color.Black, Color.Transparent),
-							startX = size.width - edgePx,
-							endX = size.width,
-						),
-						topLeft = Offset(size.width - edgePx, 0f),
-						size = Size(edgePx, size.height),
-						blendMode = BlendMode.DstIn,
-					)
-				}
-			}
+): Modifier = this.drawWithContent {
+	drawContent()
+	val edgePx = edgeWidth.toPx().coerceAtMost(size.width * 0.45f)
+	if (edgePx > 0f) {
+		if (scrollState.canScrollBackward) {
+			drawRect(
+				brush = Brush.horizontalGradient(
+					colors = listOf(fadeColor, Color.Transparent),
+					startX = 0f,
+					endX = edgePx,
+				),
+				topLeft = Offset.Zero,
+				size = Size(edgePx, size.height),
+			)
 		}
+		if (scrollState.canScrollForward) {
+			drawRect(
+				brush = Brush.horizontalGradient(
+					colors = listOf(Color.Transparent, fadeColor),
+					startX = size.width - edgePx,
+					endX = size.width,
+				),
+				topLeft = Offset(size.width - edgePx, 0f),
+				size = Size(edgePx, size.height),
+			)
+		}
+	}
 }

@@ -110,7 +110,7 @@ fun HistoryScreen(
 
 	val listState = rememberLazyListState()
 	val keyboardController = LocalSoftwareKeyboardController.current
-	DismissKeyboardOnScroll(listState.isScrollInProgress)
+	DismissKeyboardOnScroll { listState.isScrollInProgress }
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents) {
@@ -180,8 +180,8 @@ fun HistoryScreen(
 				modifier = Modifier
 					.fillMaxWidth()
 					.horizontalFadingEdge(
-						fadeStart = filterScrollState.canScrollBackward,
-						fadeEnd = filterScrollState.canScrollForward,
+						scrollState = filterScrollState,
+						fadeColor = NemuriTheme.colors.background,
 					)
 					.horizontalScroll(filterScrollState)
 					.padding(horizontal = 16.dp, vertical = 4.dp),

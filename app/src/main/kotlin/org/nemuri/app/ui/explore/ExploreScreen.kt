@@ -140,7 +140,7 @@ fun ExploreScreen(
 	var actionTargetTile by remember { mutableStateOf<ExploreSourceTile?>(null) }
 	var languagePickerTile by remember { mutableStateOf<ExploreSourceTile?>(null) }
 	val gridState = rememberLazyGridState()
-	DismissKeyboardOnScroll(gridState.isScrollInProgress)
+	DismissKeyboardOnScroll { gridState.isScrollInProgress }
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents) {

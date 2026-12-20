@@ -171,12 +171,12 @@ fun FeedScreen(
 	val galleryGridState = rememberLazyGridState()
 	val forYouListState = rememberLazyListState()
 	val keyboardController = LocalSoftwareKeyboardController.current
-	DismissKeyboardOnScroll(
+	DismissKeyboardOnScroll {
 		hubListState.isScrollInProgress ||
 			updatesListState.isScrollInProgress ||
 			galleryGridState.isScrollInProgress ||
-			forYouListState.isScrollInProgress,
-	)
+			forYouListState.isScrollInProgress
+	}
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 

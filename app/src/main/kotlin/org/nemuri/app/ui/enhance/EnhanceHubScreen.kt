@@ -135,7 +135,7 @@ fun EnhanceHubScreen(
 	val tabListStates = remember { EnhanceHubTab.entries.associateWith { LazyListState() } }
 	val listState = tabListStates.getValue(selectedTab)
 	val keyboardController = LocalSoftwareKeyboardController.current
-	DismissKeyboardOnScroll(listState.isScrollInProgress)
+	DismissKeyboardOnScroll { listState.isScrollInProgress }
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents, listState) {

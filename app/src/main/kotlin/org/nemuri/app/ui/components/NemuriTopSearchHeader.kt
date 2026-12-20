@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +44,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import org.nemuri.app.ui.theme.NemuriTheme
@@ -104,14 +106,19 @@ class SyncedTextFieldController internal constructor(
 }
 
 @Composable
-fun DismissKeyboardOnScroll(isScrollInProgress: Boolean) {
+fun DismissKeyboardOnScroll(isScrollInProgress: () -> Boolean) {
 	val keyboardController = LocalSoftwareKeyboardController.current
 	val focusManager = LocalFocusManager.current
-	LaunchedEffect(isScrollInProgress) {
-		if (isScrollInProgress) {
-			keyboardController?.hide()
-			focusManager.clearFocus()
-		}
+	val latestIsScrolling by rememberUpdatedState(isScrollInProgress)
+	LaunchedEffect(Unit) {
+		snapshotFlow { latestIsScrolling() }
+			.distinctUntilChanged()
+			.collect { scrolling ->
+				if (scrolling) {
+					keyboardController?.hide()
+					focusManager.clearFocus()
+				}
+			}
 	}
 }
 

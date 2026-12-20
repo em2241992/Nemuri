@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -186,10 +187,15 @@ fun rememberNemuriShimmerBrush(): Brush {
 fun NemuriGridSkeleton(
 	columns: Int = 3,
 	rows: Int = 4,
+	animated: Boolean = true,
 	modifier: Modifier = Modifier,
 ) {
 	val cols = columns.coerceIn(2, 6)
-	val brush = rememberNemuriShimmerBrush()
+	val brush = if (animated) {
+		rememberNemuriShimmerBrush()
+	} else {
+		SolidColor(NemuriTheme.colors.surfaceElevated.copy(alpha = 0.45f))
+	}
 	val cardShape = NemuriTheme.shapes.tileShape
 	Column(
 		modifier = modifier
@@ -219,9 +225,14 @@ fun NemuriGridSkeleton(
 @Composable
 fun NemuriListSkeleton(
 	rows: Int = 6,
+	animated: Boolean = true,
 	modifier: Modifier = Modifier,
 ) {
-	val brush = rememberNemuriShimmerBrush()
+	val brush = if (animated) {
+		rememberNemuriShimmerBrush()
+	} else {
+		SolidColor(NemuriTheme.colors.surfaceElevated.copy(alpha = 0.45f))
+	}
 	val cardShape = NemuriTheme.shape(14.dp)
 	val thumbShape = NemuriTheme.shape(10.dp)
 	val lineShape = NemuriTheme.shapes.pillOrSquare

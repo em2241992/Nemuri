@@ -505,7 +505,11 @@ fun BoxScope.NemuriFastScroller(
 					.systemGestureExclusion { layoutCoords ->
 						val w = layoutCoords.size.width.toFloat()
 						val h = layoutCoords.size.height.toFloat()
-						val centerY = computeThumbOffsetY() + thumbHeightPx * 0.5f
+						val centerY = if (isDragging) {
+							(dragFraction.coerceIn(0f, 1f) * (h - thumbHeightPx).coerceAtLeast(1f)) + thumbHeightPx * 0.5f
+						} else {
+							h * 0.5f
+						}
 						val halfBand = (maxExclHeightPx * 0.5f).coerceAtMost(h * 0.5f)
 						val top = (centerY - halfBand).coerceIn(0f, (h - 2f * halfBand).coerceAtLeast(0f))
 						Rect(left = 0f, top = top, right = w, bottom = (top + 2f * halfBand).coerceAtMost(h))

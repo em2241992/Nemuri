@@ -556,7 +556,7 @@ fun SourceBrowseScreen(
 				val useComfortable = layoutPrefs.cardStyle == MangaCardStyle.COMFORTABLE
 				val gridColumns = layoutPrefs.columnsForOrientation(isLandscape)
 				val browseGridState = rememberLazyGridState()
-				DismissKeyboardOnScroll(browseGridState.isScrollInProgress)
+				DismissKeyboardOnScroll { browseGridState.isScrollInProgress }
 				LazyVerticalGrid(
 					state = browseGridState,
 					columns = GridCells.Fixed(gridColumns),
@@ -629,7 +629,7 @@ fun SourceBrowseScreen(
 
 			else -> {
 				val browseListState = rememberLazyListState()
-				DismissKeyboardOnScroll(browseListState.isScrollInProgress)
+				DismissKeyboardOnScroll { browseListState.isScrollInProgress }
 				LazyColumn(
 					state = browseListState,
 					modifier = Modifier.fillMaxSize(),

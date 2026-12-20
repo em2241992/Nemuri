@@ -200,7 +200,7 @@ fun LibraryScreen(
 	val listState = rememberLazyListState()
 	val gridState = rememberLazyGridState()
 	val categoryScrollState = rememberScrollState()
-	DismissKeyboardOnScroll(listState.isScrollInProgress || gridState.isScrollInProgress)
+	DismissKeyboardOnScroll { listState.isScrollInProgress || gridState.isScrollInProgress }
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents, effectiveCardStyle) {
@@ -424,8 +424,8 @@ fun LibraryScreen(
 							modifier = Modifier
 								.weight(1f)
 								.horizontalFadingEdge(
-									fadeStart = categoryScrollState.canScrollBackward,
-									fadeEnd = categoryScrollState.canScrollForward,
+									scrollState = categoryScrollState,
+									fadeColor = NemuriTheme.colors.surfaceElevated,
 								)
 								.horizontalScroll(categoryScrollState),
 							horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -542,8 +542,8 @@ fun LibraryScreen(
 						modifier = Modifier
 							.weight(1f)
 							.horizontalFadingEdge(
-								fadeStart = statusScrollState.canScrollBackward,
-								fadeEnd = statusScrollState.canScrollForward,
+								scrollState = statusScrollState,
+								fadeColor = NemuriTheme.colors.surfaceElevated,
 							)
 							.horizontalScroll(statusScrollState),
 						horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -605,9 +605,9 @@ fun LibraryScreen(
 			) { page ->
 			if (page != selectedCategoryPageIdx) {
 				if (effectiveCardStyle == MangaCardStyle.DETAILED_LIST) {
-					NemuriListSkeleton()
+					NemuriListSkeleton(animated = false)
 				} else {
-					NemuriGridSkeleton(columns = gridColumns)
+					NemuriGridSkeleton(columns = gridColumns, animated = false)
 				}
 			} else {
 			when {
@@ -775,13 +775,14 @@ fun LibraryScreen(
 							) { item ->
 								val selected = item.manga.id in uiState.selectedIds
 								val shareKey = "lib-${item.manga.id}"
+								val sourceBadgeText = remember(item.sourceTitle) { item.sourceTitle.take(6).uppercase() }
 								if (effectiveCardStyle == MangaCardStyle.COMFORTABLE) {
 									MangaComfortableGridCard(
 										manga = item.manga,
 										unreadCount = item.unreadCount,
 										isCaughtUp = item.isCaughtUp,
 										isDownloaded = item.isDownloaded,
-										sourceBadge = item.sourceTitle.take(6).uppercase(),
+										sourceBadge = sourceBadgeText,
 										progress = item.progress,
 										isSelected = selected,
 										persistShelfThumb = true,
@@ -805,7 +806,7 @@ fun LibraryScreen(
 										unreadCount = item.unreadCount,
 										isCaughtUp = item.isCaughtUp,
 										isDownloaded = item.isDownloaded,
-										sourceBadge = item.sourceTitle.take(6).uppercase(),
+										sourceBadge = sourceBadgeText,
 										progress = item.progress,
 										isSelected = selected,
 										persistShelfThumb = true,

@@ -280,7 +280,7 @@ fun MangaDetailsScreen(
 
 	val isSelectionMode = uiState.selectedChapterIds.isNotEmpty()
 	val chapterListState = rememberLazyListState()
-	DismissKeyboardOnScroll(chapterListState.isScrollInProgress)
+	DismissKeyboardOnScroll { chapterListState.isScrollInProgress }
 	var pendingModeSwitchAnchor by remember { mutableStateOf<Pair<Any?, Int>?>(null) }
 	val handleDetailsUiModeChange: (DetailsUiMode) -> Unit = { targetMode ->
 		if (targetMode != uiState.detailsUiMode) {
@@ -2600,10 +2600,12 @@ private fun DetailsExpressiveHeader(
 			manga = manga,
 			coverUrl = uiState.backdropUrl,
 			contentScale = ContentScale.Crop,
+			targetWidthPx = 96,
+			targetHeightPx = 136,
 			modifier = Modifier
 				.fillMaxWidth()
 				.height(260.dp)
-				.blur(18.dp)
+				.blur(6.dp)
 				.alpha(0.32f),
 		)
 		Box(

@@ -16,6 +16,7 @@ import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -452,6 +453,54 @@ private fun NemuriAppRoot(
 		}
 	}
 
+	val openDetails: (org.koitharu.kotatsu.parsers.model.Manga, String?) -> Unit = remember(navController) {
+		{ manga, sharedKey ->
+			MangaTransferCache.put(manga)
+			navController.navigate(
+				AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
+			)
+		}
+	}
+	val openSettings: () -> Unit = remember(navController) {
+		{ navController.navigate(AppDestination.Settings()) }
+	}
+	val openExplore: () -> Unit = remember(navController) {
+		{ navController.selectTab(AppTab.EXPLORE) }
+	}
+	val openSourceBrowse: (String) -> Unit = remember(navController) {
+		{ sourceName -> navController.navigate(AppDestination.SourceBrowse(sourceName)) }
+	}
+	val openGlobalSearch: (String) -> Unit = remember(navController) {
+		{ query ->
+			val trimmed = query.trim()
+			if (trimmed.isNotEmpty()) {
+				navController.navigate(AppDestination.GlobalSearch(trimmed))
+			}
+		}
+	}
+	val openChapter: (org.koitharu.kotatsu.parsers.model.Manga, Long) -> Unit = remember(context) {
+		{ manga, chapterId ->
+			MangaTransferCache.put(manga)
+			context.startActivity(
+				ReaderActivity.newIntent(context, manga = manga, chapterId = chapterId),
+			)
+		}
+	}
+	val resumeReading: (org.koitharu.kotatsu.parsers.model.Manga, org.koitharu.kotatsu.core.model.MangaHistory) -> Unit = remember(context) {
+		{ manga, history ->
+			MangaTransferCache.put(manga)
+			context.startActivity(
+				ReaderActivity.newIntent(
+					context = context,
+					manga = manga,
+					chapterId = history.chapterId,
+					page = history.page,
+					scroll = history.scroll,
+				),
+			)
+		}
+	}
+
 	val coverVault = remember(context) {
 		runCatching {
 			EntryPointAccessors.fromApplication(
@@ -519,21 +568,21 @@ private fun NemuriAppRoot(
 									}
 
 									initialState is AppDestination.TabRoot && targetState is AppDestination.TabRoot -> {
-										fadeIn(tween(120, easing = FastOutSlowInEasing)) togetherWith
-											fadeOut(tween(90, easing = FastOutSlowInEasing))
+										fadeIn(tween(75, easing = FastOutSlowInEasing)) togetherWith
+											ExitTransition.None
 									}
 
 									navController.lastTransitionWasPop ||
 										(initialState !is AppDestination.TabRoot && targetState is AppDestination.TabRoot) -> {
-										fadeIn(tween(160, easing = FastOutSlowInEasing)) togetherWith
-											(slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 8 } +
-												fadeOut(tween(150, easing = FastOutSlowInEasing)))
+										fadeIn(tween(120, easing = FastOutSlowInEasing)) togetherWith
+											(slideOutHorizontally(tween(140, easing = FastOutSlowInEasing)) { it / 8 } +
+												fadeOut(tween(110, easing = FastOutSlowInEasing)))
 									}
 
 									else -> {
-										(slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 8 } +
-											fadeIn(tween(160, easing = FastOutSlowInEasing))) togetherWith
-											fadeOut(tween(120, easing = FastOutSlowInEasing))
+										(slideInHorizontally(tween(140, easing = FastOutSlowInEasing)) { it / 8 } +
+											fadeIn(tween(120, easing = FastOutSlowInEasing))) togetherWith
+											fadeOut(tween(110, easing = FastOutSlowInEasing))
 									}
 								}
 								contentTransform using null
@@ -604,80 +653,31 @@ private fun NemuriAppRoot(
 
 										is AppDestination.TabRoot -> when (targetDest.tab) {
 											AppTab.LIBRARY -> LibraryScreen(
-												onOpenDetails = { manga, sharedKey ->
-													MangaTransferCache.put(manga)
-													navController.navigate(
-														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
-													)
-												},
-												onOpenGlobalSearch = { query ->
-													val trimmed = query.trim()
-													if (trimmed.isNotEmpty()) {
-														navController.navigate(AppDestination.GlobalSearch(trimmed))
-													}
-												},
+												onOpenDetails = openDetails,
+												onOpenGlobalSearch = openGlobalSearch,
 												onOpenMigrate = { mangaId ->
 													navController.navigate(AppDestination.MigrateManga(mangaId))
 												},
 												onOpenBatchMigrate = { ids ->
 													navController.navigate(AppDestination.BrokenSourcesWizard(ids))
 												},
-												onOpenExplore = { navController.selectTab(AppTab.EXPLORE) },
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenExplore = openExplore,
+												onOpenSettings = openSettings,
 											)
 
 											AppTab.FEED -> FeedScreen(
-												onOpenDetails = { manga, sharedKey ->
-													MangaTransferCache.put(manga)
-													navController.navigate(
-														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
-													)
-												},
-												onOpenChapter = { manga, chapterId ->
-													MangaTransferCache.put(manga)
-													context.startActivity(
-														ReaderActivity.newIntent(context, manga = manga, chapterId = chapterId),
-													)
-												},
-												onResumeReading = { manga, history ->
-													MangaTransferCache.put(manga)
-													context.startActivity(
-														ReaderActivity.newIntent(
-															context = context,
-															manga = manga,
-															chapterId = history.chapterId,
-															page = history.page,
-															scroll = history.scroll,
-														),
-													)
-												},
-												onOpenSourceBrowse = { sourceName ->
-													navController.navigate(AppDestination.SourceBrowse(sourceName))
-												},
-												onOpenExplore = { navController.selectTab(AppTab.EXPLORE) },
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenDetails = openDetails,
+												onOpenChapter = openChapter,
+												onResumeReading = resumeReading,
+												onOpenSourceBrowse = openSourceBrowse,
+												onOpenExplore = openExplore,
+												onOpenSettings = openSettings,
 											)
 
 											AppTab.HISTORY -> HistoryScreen(
-												onOpenDetails = { manga, sharedKey ->
-													MangaTransferCache.put(manga)
-													navController.navigate(
-														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
-													)
-												},
-												onResumeReading = { manga, history ->
-													MangaTransferCache.put(manga)
-													context.startActivity(
-														ReaderActivity.newIntent(
-															context = context,
-															manga = manga,
-															chapterId = history.chapterId,
-															page = history.page,
-															scroll = history.scroll,
-														),
-													)
-												},
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenDetails = openDetails,
+												onResumeReading = resumeReading,
+												onOpenSettings = openSettings,
 											)
 
 											AppTab.EXPLORE -> ExploreScreen(
@@ -685,19 +685,10 @@ private fun NemuriAppRoot(
 												onOpenLocalFiles = { navController.navigate(AppDestination.LocalStorage) },
 												onOpenBookmarks = { navController.navigate(AppDestination.Bookmarks) },
 												onOpenDownloads = { navController.navigate(AppDestination.Downloads) },
-												onOpenSourceBrowse = { sourceName ->
-													navController.navigate(AppDestination.SourceBrowse(sourceName))
-												},
-												onOpenGlobalSearch = { query ->
-													navController.navigate(AppDestination.GlobalSearch(query))
-												},
-												onOpenDetails = { manga, sharedKey ->
-													MangaTransferCache.put(manga)
-													navController.navigate(
-														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
-													)
-												},
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenSourceBrowse = openSourceBrowse,
+												onOpenGlobalSearch = openGlobalSearch,
+												onOpenDetails = openDetails,
+												onOpenSettings = openSettings,
 											)
 
 											AppTab.ENHANCE -> EnhanceHubScreen(
@@ -707,7 +698,7 @@ private fun NemuriAppRoot(
 												onOpenReadingSettings = {
 													navController.navigate(AppDestination.Settings(SettingsSection.READING))
 												},
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenSettings = openSettings,
 												pendingTab = pendingEnhanceTab,
 												onPendingTabConsumed = { pendingEnhanceTab = null },
 											)

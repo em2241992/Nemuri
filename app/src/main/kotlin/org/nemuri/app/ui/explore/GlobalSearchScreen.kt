@@ -339,7 +339,7 @@ fun GlobalSearchScreen(
 
 		if (uiState.activeQuery.isBlank()) {
 			val recentListState = rememberLazyListState()
-			DismissKeyboardOnScroll(recentListState.isScrollInProgress)
+			DismissKeyboardOnScroll { recentListState.isScrollInProgress }
 			LazyColumn(
 				state = recentListState,
 				modifier = Modifier.fillMaxSize(),
@@ -447,7 +447,7 @@ fun GlobalSearchScreen(
 			)
 		} else {
 			val resultsListState = rememberLazyListState()
-			DismissKeyboardOnScroll(resultsListState.isScrollInProgress)
+			DismissKeyboardOnScroll { resultsListState.isScrollInProgress }
 			LazyColumn(
 				state = resultsListState,
 				modifier = Modifier.fillMaxSize(),
