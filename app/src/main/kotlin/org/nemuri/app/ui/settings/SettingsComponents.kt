@@ -48,7 +48,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.theme.NemuriTheme
 import java.util.Locale
@@ -155,14 +157,18 @@ fun SettingsGroupCard(
 			Text(
 				text = title.uppercase(Locale.ROOT),
 				style = MaterialTheme.typography.labelSmall,
-				color = NemuriTheme.colors.textDim,
+				letterSpacing = 0.8.sp,
+				color = NemuriTheme.colors.textMuted,
 				modifier = Modifier.padding(horizontal = 4.dp),
 			)
 		}
 		Surface(
 			color = NemuriTheme.colors.card,
 			shape = NemuriTheme.shapes.cardShape,
-			border = BorderStroke(1.dp, NemuriTheme.colors.border),
+			border = BorderStroke(
+				1.dp,
+				if (NemuriTheme.isSharpTacticalGeometry) NemuriTheme.colors.border else NemuriTheme.colors.border.copy(alpha = 0.45f),
+			),
 			modifier = Modifier.fillMaxWidth(),
 		) {
 			Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -171,10 +177,10 @@ fun SettingsGroupCard(
 }
 
 @Composable
-fun SettingsRowDivider() {
+fun SettingsRowDivider(startIndent: Dp = 16.dp) {
 	HorizontalDivider(
-		color = NemuriTheme.colors.border.copy(alpha = 0.65f),
-		modifier = Modifier.padding(horizontal = 16.dp),
+		color = NemuriTheme.colors.border.copy(alpha = 0.55f),
+		modifier = Modifier.padding(start = startIndent, end = 16.dp),
 	)
 }
 

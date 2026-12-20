@@ -151,9 +151,6 @@ class LibraryViewModel @Inject constructor(
 
 	init {
 		viewModelScope.launch(Dispatchers.IO) {
-			appUpdateRepository.fetchUpdate(force = false)
-		}
-		viewModelScope.launch(Dispatchers.IO) {
 			val resonanceEnabledFlow = settings.observeChanges()
 				.filter { it == null || it == AppSettings.KEY_AI_RESONANCE_ENABLED }
 				.onStart { emit(null) }
@@ -352,6 +349,10 @@ class LibraryViewModel @Inject constructor(
 				toastManager.show(err.localizedMessage ?: "Failed to download update")
 			}
 		}
+	}
+
+	fun openAvailableUpdatePrompt() {
+		uiState.value.availableUpdate?.let(appUpdateRepository::openUpdatePrompt)
 	}
 
 	fun dismissAvailableUpdate() {

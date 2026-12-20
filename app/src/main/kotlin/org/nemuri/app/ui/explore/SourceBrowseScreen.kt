@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed as lazyColumnItemsIndexed
@@ -106,6 +108,7 @@ import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.BatchCategoryPickerDialog
 import org.nemuri.app.ui.components.BatchLibrarySelectionBar
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaComfortableGridCard
 import org.nemuri.app.ui.components.MangaCompactGridCard
@@ -552,7 +555,10 @@ fun SourceBrowseScreen(
 			uiState.isGridMode -> {
 				val useComfortable = layoutPrefs.cardStyle == MangaCardStyle.COMFORTABLE
 				val gridColumns = layoutPrefs.columnsForOrientation(isLandscape)
+				val browseGridState = rememberLazyGridState()
+				DismissKeyboardOnScroll(browseGridState.isScrollInProgress)
 				LazyVerticalGrid(
+					state = browseGridState,
 					columns = GridCells.Fixed(gridColumns),
 					modifier = Modifier.fillMaxSize(),
 					contentPadding = PaddingValues(layoutPrefs.gutterDensity.outerPaddingDp.dp),
@@ -622,7 +628,10 @@ fun SourceBrowseScreen(
 			}
 
 			else -> {
+				val browseListState = rememberLazyListState()
+				DismissKeyboardOnScroll(browseListState.isScrollInProgress)
 				LazyColumn(
+					state = browseListState,
 					modifier = Modifier.fillMaxSize(),
 					contentPadding = PaddingValues(layoutPrefs.gutterDensity.outerPaddingDp.dp),
 					verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),

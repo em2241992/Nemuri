@@ -73,7 +73,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import org.nemuri.app.core.os.NemuriHaptics
 import androidx.compose.ui.unit.sp
 import org.koitharu.kotatsu.core.prefs.NavLabelVisibility
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -148,16 +150,16 @@ fun NemuriFloatingDockBar(
 		Box(
 			modifier = Modifier
 				.fillMaxWidth()
-				.height(54.dp)
 				.align(Alignment.BottomCenter)
 				.background(
 					Brush.verticalGradient(
-						colors = listOf(
-							Color.Transparent,
-							NemuriTheme.colors.background.copy(alpha = 0.94f),
-						),
+						0f to Color.Transparent,
+						0.42f to NemuriTheme.colors.background.copy(alpha = 0.72f),
+						1f to NemuriTheme.colors.background.copy(alpha = 0.96f),
 					),
-				),
+				)
+				.navigationBarsPadding()
+				.height(92.dp),
 		)
 
 		Column(
@@ -243,14 +245,19 @@ fun NemuriFloatingDockBar(
 
 				Spacer(modifier = Modifier.width(8.dp))
 
+				val dockContext = LocalContext.current
 				ContinueReadingFab(
 					isIncognito = isIncognito,
 					fabSize = fabSize,
 					onClick = {
+						NemuriHaptics.click(dockContext)
 						showContinuePeek = false
 						onContinueReading(recentReads.firstOrNull())
 					},
-					onLongClick = { showContinuePeek = !showContinuePeek },
+					onLongClick = {
+						NemuriHaptics.heavyClick(dockContext)
+						showContinuePeek = !showContinuePeek
+					},
 				)
 			}
 		}
@@ -317,14 +324,19 @@ fun NemuriClassicBottomBar(
 				)
 			}
 
+			val classicContext = LocalContext.current
 			ContinueReadingFab(
 				isIncognito = isIncognito,
 				fabSize = fabSize,
 				onClick = {
+					NemuriHaptics.click(classicContext)
 					showContinuePeek = false
 					onContinueReading(recentReads.firstOrNull())
 				},
-				onLongClick = { showContinuePeek = !showContinuePeek },
+				onLongClick = {
+					NemuriHaptics.heavyClick(classicContext)
+					showContinuePeek = !showContinuePeek
+				},
 			)
 		}
 
@@ -756,9 +768,13 @@ private fun ContinuePeekCard(
 					verticalAlignment = Alignment.CenterVertically,
 					horizontalArrangement = Arrangement.spacedBy(6.dp),
 				) {
+					val peekContext = LocalContext.current
 					Switch(
 						checked = isIncognito,
-						onCheckedChange = { onToggleIncognito() },
+						onCheckedChange = {
+							NemuriHaptics.tick(peekContext)
+							onToggleIncognito()
+						},
 					)
 					IconButton(
 						onClick = onDismiss,

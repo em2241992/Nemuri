@@ -7,11 +7,11 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -27,19 +27,20 @@ import org.nemuri.app.core.os.NemuriHaptics
 /**
  * 2-finger pinch gesture to step grid column counts up/down without consuming single-finger scrolls or taps.
  */
+@Composable
 fun Modifier.pinchToStepColumns(
 	currentColumns: Int,
 	minColumns: Int,
 	maxColumns: Int,
 	enabled: Boolean = true,
 	onStepColumns: (Int) -> Unit,
-): Modifier = composed {
-	if (!enabled) return@composed this
+): Modifier {
+	if (!enabled) return this
 	val context = LocalContext.current
 	val latestColumns by rememberUpdatedState(currentColumns)
 	val latestCallback by rememberUpdatedState(onStepColumns)
 
-	pointerInput(minColumns, maxColumns) {
+	return pointerInput(minColumns, maxColumns) {
 		awaitEachGesture {
 			awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
 			var zoomAccumulator = 1f
@@ -84,14 +85,15 @@ fun Modifier.pinchToStepColumns(
 /**
  * Drag-range multi-select after long-press across visible items in a LazyVerticalGrid.
  */
+@Composable
 fun <T> Modifier.gridDragRangeSelect(
 	gridState: LazyGridState,
 	orderedIds: List<T>,
 	selectedIds: Set<T>,
 	enabled: Boolean = true,
 	onSelectionChange: (Set<T>) -> Unit,
-): Modifier = composed {
-	if (!enabled) return@composed this
+): Modifier {
+	if (!enabled) return this
 	val context2 = LocalContext.current
 	val scope2 = rememberCoroutineScope()
 	val edgePx = with(LocalDensity.current) { 56.dp.toPx() }
@@ -99,7 +101,7 @@ fun <T> Modifier.gridDragRangeSelect(
 	val selState by rememberUpdatedState(selectedIds)
 	val cbState by rememberUpdatedState(onSelectionChange)
 
-	pointerInput(gridState, enabled) {
+	return pointerInput(gridState, enabled) {
 			var anchorIndex = -1
 			var lastHoveredIndex = -1
 			var baseSelection = emptySet<T>()
@@ -209,6 +211,7 @@ fun <T> Modifier.gridDragRangeSelect(
 /**
  * Drag-range multi-select after long-press across visible items in a LazyColumn.
  */
+@Composable
 fun <T> Modifier.listDragRangeSelect(
 	listState: LazyListState,
 	orderedIds: List<T>,
@@ -216,8 +219,8 @@ fun <T> Modifier.listDragRangeSelect(
 	enabled: Boolean = true,
 	keyMapper: (Any) -> T? = { key -> @Suppress("UNCHECKED_CAST") (key as? T) },
 	onSelectionChange: (Set<T>) -> Unit,
-): Modifier = composed {
-	if (!enabled) return@composed this
+): Modifier {
+	if (!enabled) return this
 	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 	val edgePx = with(LocalDensity.current) { 56.dp.toPx() }
@@ -226,7 +229,7 @@ fun <T> Modifier.listDragRangeSelect(
 	val cbState by rememberUpdatedState(onSelectionChange)
 	val mapperState by rememberUpdatedState(keyMapper)
 
-	pointerInput(listState, enabled) {
+	return pointerInput(listState, enabled) {
 		var anchorIndex = -1
 		var lastHoveredIndex = -1
 		var baseSelection = emptySet<T>()

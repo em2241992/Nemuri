@@ -80,6 +80,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import org.nemuri.app.core.os.NemuriHaptics
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -123,6 +126,7 @@ fun ExploreScreen(
 	viewModel: ExploreViewModel = viewModel(),
 ) {
 	val context = LocalContext.current
+	val keyboardController = LocalSoftwareKeyboardController.current
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val bottomPadding = rememberRootTabBottomPadding()
 	val isWideScreen = LocalConfiguration.current.screenWidthDp >= 700
@@ -136,6 +140,7 @@ fun ExploreScreen(
 	var actionTargetTile by remember { mutableStateOf<ExploreSourceTile?>(null) }
 	var languagePickerTile by remember { mutableStateOf<ExploreSourceTile?>(null) }
 	val gridState = rememberLazyGridState()
+	DismissKeyboardOnScroll(gridState.isScrollInProgress)
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents) {
@@ -145,6 +150,7 @@ fun ExploreScreen(
 				if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
 			} else {
 				runCatching { searchFocusRequester.requestFocus() }
+				keyboardController?.show()
 			}
 		}
 	}
@@ -339,7 +345,10 @@ fun ExploreScreen(
 									viewModel.trackSourceOpen(tile.sourceInfo.mangaSource)
 									onOpenSourceBrowse(tile.sourceName)
 								},
-								onLongClick = { actionTargetTile = tile },
+								onLongClick = {
+									NemuriHaptics.heavyClick(context)
+									actionTargetTile = tile
+								},
 							)
 						} else {
 							ExploreSourceListCard(
@@ -348,8 +357,14 @@ fun ExploreScreen(
 									viewModel.trackSourceOpen(tile.sourceInfo.mangaSource)
 									onOpenSourceBrowse(tile.sourceName)
 								},
-								onLongClick = { actionTargetTile = tile },
-								onTogglePin = { viewModel.togglePin(tile) },
+								onLongClick = {
+									NemuriHaptics.heavyClick(context)
+									actionTargetTile = tile
+								},
+								onTogglePin = {
+									NemuriHaptics.tick(context)
+									viewModel.togglePin(tile)
+								},
 							)
 						}
 					}
@@ -376,7 +391,10 @@ fun ExploreScreen(
 									viewModel.trackSourceOpen(tile.sourceInfo.mangaSource)
 									onOpenSourceBrowse(tile.sourceName)
 								},
-								onLongClick = { actionTargetTile = tile },
+								onLongClick = {
+									NemuriHaptics.heavyClick(context)
+									actionTargetTile = tile
+								},
 							)
 						} else {
 							ExploreSourceListCard(
@@ -385,8 +403,14 @@ fun ExploreScreen(
 									viewModel.trackSourceOpen(tile.sourceInfo.mangaSource)
 									onOpenSourceBrowse(tile.sourceName)
 								},
-								onLongClick = { actionTargetTile = tile },
-								onTogglePin = { viewModel.togglePin(tile) },
+								onLongClick = {
+									NemuriHaptics.heavyClick(context)
+									actionTargetTile = tile
+								},
+								onTogglePin = {
+									NemuriHaptics.tick(context)
+									viewModel.togglePin(tile)
+								},
 							)
 						}
 					}
@@ -637,6 +661,7 @@ fun ExploreScreen(
 					icon = if (sheetTile.isPinned) Icons.Outlined.PushPin else Icons.Default.PushPin,
 					label = if (sheetTile.isPinned) "Unpin Source" else "Pin Source to Top",
 					onClick = {
+						NemuriHaptics.tick(context)
 						viewModel.togglePin(sheetTile)
 						actionTargetTile = null
 					},
@@ -699,6 +724,7 @@ fun ExploreScreen(
 					label = "Disable / Hide Source",
 					isDestructive = true,
 					onClick = {
+						NemuriHaptics.heavyClick(context)
 						viewModel.hideSource(sheetTile)
 						actionTargetTile = null
 					},
@@ -1000,6 +1026,7 @@ private fun ExploreSourceListCard(
 ) {
 	val cardShape = NemuriTheme.shape(16.dp)
 	val iconShape = NemuriTheme.shape(12.dp)
+	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	Surface(
 		color = NemuriTheme.colors.card,
 		shape = cardShape,
@@ -1010,7 +1037,8 @@ private fun ExploreSourceListCard(
 				when {
 					tile.isHomeSource -> NemuriTheme.colors.cyan
 					tile.isPinned -> NemuriTheme.colors.cyan.copy(alpha = 0.42f)
-					else -> NemuriTheme.colors.border
+					isSharp -> NemuriTheme.colors.border
+					else -> NemuriTheme.colors.border.copy(alpha = 0.42f)
 				},
 				cardShape,
 			)
@@ -1030,7 +1058,9 @@ private fun ExploreSourceListCard(
 				shape = iconShape,
 				modifier = Modifier
 					.size(42.dp)
-					.border(1.dp, NemuriTheme.colors.border, iconShape),
+					.then(
+						if (isSharp) Modifier.border(1.dp, NemuriTheme.colors.border, iconShape) else Modifier,
+					),
 			) {
 				var showFallback by remember(tile.sourceName) { mutableStateOf(true) }
 				Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {

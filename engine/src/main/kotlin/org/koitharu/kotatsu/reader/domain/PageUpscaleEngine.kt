@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.util.Size
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
@@ -66,6 +67,11 @@ class PageUpscaleEngine @Inject constructor(
 	private val cachedSizeBytes = AtomicLong(0L)
 
 	init {
+		MemoryTrimmableRegistry.register(
+			object : MemoryTrimmableRegistry.Listener {
+				override fun onTrimMemory(level: Int) = this@PageUpscaleEngine.onTrimMemory(level)
+			},
+		)
 		engineScope.launch {
 			val initial = computeCacheSizeBytes()
 			cachedSizeBytes.set(initial)

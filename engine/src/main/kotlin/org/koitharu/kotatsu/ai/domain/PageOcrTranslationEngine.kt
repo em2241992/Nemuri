@@ -3,6 +3,7 @@ package org.koitharu.kotatsu.ai.domain
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.util.Base64
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -60,6 +61,15 @@ class PageOcrTranslationEngine @Inject constructor(
 ) {
 
 	private val recognizerClients = ConcurrentHashMap<String, Any>()
+
+	init {
+		MemoryTrimmableRegistry.register(
+			object : MemoryTrimmableRegistry.Listener {
+				override fun onTrimMemory(level: Int) = this@PageOcrTranslationEngine.onTrimMemory(level)
+				override fun onLowMemory() = release()
+			},
+		)
+	}
 
 	private val pageOverlayCache = object : LinkedHashMap<String, FullPageOcrResult>(32, 0.75f, true) {
 		override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FullPageOcrResult>?): Boolean =

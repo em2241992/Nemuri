@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.LruCache
 import android.util.Size
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.Immutable
@@ -249,7 +250,6 @@ data class ReaderUiState(
 	val isTranslatingFullPage: Boolean = false,
 	val spotOcrTranslation: SpotOcrTranslation? = null,
 	val fullPageOcrResult: FullPageOcrResult? = null,
-	val boundsRevision: Int = 0,
 	val showPageNumbers: Boolean = false,
 	val isZoomButtonsEnabled: Boolean = false,
 	val chapterStartPageNumber: Int = 1,
@@ -398,7 +398,9 @@ class ReaderViewModel @Inject constructor(
 	@Volatile
 	private var isProgressDirty: Boolean = false
 	private val rawPagesByChapter = java.util.concurrent.ConcurrentHashMap<Long, List<MangaPage>>()
-	private val pageBoundsCache = java.util.concurrent.ConcurrentHashMap<Long, Size>()
+	private val pageBoundsCache = LruCache<Long, Size>(512)
+	private val _boundsRevision = MutableStateFlow(0)
+	val boundsRevisionFlow: StateFlow<Int> = _boundsRevision.asStateFlow()
 	private val prebufferedChapterIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 	@Volatile
 	private var loadedMangaId: Long = -1L
@@ -2259,8 +2261,8 @@ class ReaderViewModel @Inject constructor(
 					autoSwitchToWebtoonOnSliceDetected()
 				}
 			}
-			if (prevSize == null) {
-				_uiState.update { it.copy(boundsRevision = it.boundsRevision + 1) }
+			if (prevSize == null && _uiState.value.readerMode != ReaderMode.WEBTOON) {
+				_boundsRevision.update { it + 1 }
 			}
 		}
 		return uri to bounds
@@ -2598,6 +2600,10 @@ class ReaderViewModel @Inject constructor(
 					}
 					val rawChapterList = rawSnapshot.filter { it.chapterId == chapter.id }.map { it.toMangaPage() }
 					rawPagesByChapter[chapter.id] = rawChapterList
+					if (rawPagesByChapter.size > 8) {
+						val activeChapterIds = rawSnapshot.mapTo(HashSet()) { it.chapterId }
+						rawPagesByChapter.keys.retainAll { it in activeChapterIds || it == chapter.id }
+					}
 					val snapshot = buildAllLoadedChaptersGrouped(rawSnapshot, isWebtoon = resolvedMode == ReaderMode.WEBTOON)
 
 					val firstIndexOfChapter = snapshot.indexOfFirst { it.chapterId == chapter.id }.coerceAtLeast(0)

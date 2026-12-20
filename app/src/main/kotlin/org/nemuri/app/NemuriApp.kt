@@ -17,9 +17,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import okhttp3.internal.platform.PlatformRegistry
 import java.util.concurrent.atomic.AtomicBoolean
-import org.koitharu.kotatsu.ai.domain.LocalEmbeddingClient
-import org.koitharu.kotatsu.ai.domain.LocalLlmClient
-import org.koitharu.kotatsu.ai.domain.PageOcrTranslationEngine
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.logs.AppLogger
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -84,15 +82,6 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 
 	@Inject
 	lateinit var appLockManager: Provider<AppLockManager>
-
-	@Inject
-	lateinit var localLlmClient: Provider<LocalLlmClient>
-
-	@Inject
-	lateinit var localEmbeddingClient: Provider<LocalEmbeddingClient>
-
-	@Inject
-	lateinit var pageOcrTranslationEngine: Provider<PageOcrTranslationEngine>
 
 	private val extensionsInitStarted = AtomicBoolean(false)
 
@@ -162,33 +151,14 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 	override fun onTrimMemory(level: Int) {
 		super.onTrimMemory(level)
 		if (isCrashProcess()) return
-		if (::localLlmClient.isInitialized) {
-			runCatching { localLlmClient.get().onTrimMemory(level) }
-		}
-		if (::localEmbeddingClient.isInitialized) {
-			runCatching { localEmbeddingClient.get().onTrimMemory(level) }
-		}
-		if (::pageOcrTranslationEngine.isInitialized) {
-			runCatching { pageOcrTranslationEngine.get().onTrimMemory(level) }
-		}
-		if (::pageUpscaleEngine.isInitialized) {
-			runCatching { pageUpscaleEngine.get().onTrimMemory(level) }
-		}
+		MemoryTrimmableRegistry.dispatchTrimMemory(level)
 	}
 
 	@Suppress("DEPRECATION")
 	override fun onLowMemory() {
 		super.onLowMemory()
 		if (isCrashProcess()) return
-		if (::localLlmClient.isInitialized) {
-			runCatching { localLlmClient.get().unloadAsync() }
-		}
-		if (::localEmbeddingClient.isInitialized) {
-			runCatching { localEmbeddingClient.get().release() }
-		}
-		if (::pageOcrTranslationEngine.isInitialized) {
-			runCatching { pageOcrTranslationEngine.get().release() }
-		}
+		MemoryTrimmableRegistry.dispatchLowMemory()
 	}
 
 	private fun cleanupDownloadedExtensionApks() {

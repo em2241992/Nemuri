@@ -64,6 +64,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +80,7 @@ import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.AppTab
 import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.ui.components.AiUpscalePreviewSheet
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
 import org.nemuri.app.ui.components.NemuriSegmentedTabBar
 import org.nemuri.app.ui.components.NemuriSegmentedTabItem
@@ -132,6 +134,8 @@ fun EnhanceHubScreen(
 	var showCloudEndpointsDialog by rememberSaveable { mutableStateOf(false) }
 	val tabListStates = remember { EnhanceHubTab.entries.associateWith { LazyListState() } }
 	val listState = tabListStates.getValue(selectedTab)
+	val keyboardController = LocalSoftwareKeyboardController.current
+	DismissKeyboardOnScroll(listState.isScrollInProgress)
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents, listState) {
@@ -141,6 +145,7 @@ fun EnhanceHubScreen(
 				if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
 			} else {
 				runCatching { searchFocusRequester.requestFocus() }
+				keyboardController?.show()
 			}
 		}
 	}
@@ -268,7 +273,7 @@ fun EnhanceHubScreen(
 			items = hubTabItems,
 			selectedIndex = hubTabs.indexOf(selectedTab).coerceAtLeast(0),
 			onSelect = { idx -> selectedTab = hubTabs[idx] },
-			modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+			modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
 		)
 
 		LazyColumn(
@@ -377,7 +382,7 @@ private fun LazyListScope.overviewTabContent(
 	onJumpToTab: (EnhanceHubTab) -> Unit,
 	onOpenStats: () -> Unit,
 ) {
-	item {
+	item(key = "eh_main_1", contentType = "hub_section") {
 		HubHealthHeaderRow(
 			title = "HARDWARE & PIPELINE OVERVIEW",
 			subtitle = "${uiState.libraryCount} saved titles • ${formatHubDuration(uiState.totalReadingTimeMs)} read",
@@ -386,7 +391,7 @@ private fun LazyListScope.overviewTabContent(
 		)
 	}
 
-	item {
+	item(key = "eh_main_2", contentType = "hub_section") {
 		HardwareTelemetryStrip(
 			activeDelegateOverride = when {
 				uiState.isNeuralUpscaleEnabled && uiState.activeNeuralDelegateLabel.isNotBlank() ->
@@ -399,7 +404,7 @@ private fun LazyListScope.overviewTabContent(
 	}
 
 	// Unified Storage & Memory Card
-	item {
+	item(key = "eh_main_3", contentType = "hub_section") {
 		SettingsGroupCard("Unified Storage & Memory") {
 			Row(
 				modifier = Modifier
@@ -457,7 +462,7 @@ private fun LazyListScope.overviewTabContent(
 					enabled = !uiState.isOptimizingCovers,
 				) {
 					Text(
-						text = if (uiState.isOptimizingCovers) "Working…" else "Optimize & Dedupe Covers",
+						text = if (uiState.isOptimizingCovers) "Working…" else "Optimize",
 						color = NemuriTheme.colors.cyan,
 						fontWeight = FontWeight.SemiBold,
 					)
@@ -510,7 +515,7 @@ private fun LazyListScope.overviewTabContent(
 	}
 
 	// Active Pipeline Summary Card
-	item {
+	item(key = "eh_main_4", contentType = "hub_section") {
 		SettingsGroupCard("Active Pipeline Summary") {
 			Column(
 				modifier = Modifier
@@ -564,7 +569,7 @@ private fun LazyListScope.overviewTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_main_5", contentType = "hub_section") {
 		Row(
 			modifier = Modifier.fillMaxWidth(),
 			horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -586,7 +591,7 @@ private fun LazyListScope.overviewTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_main_6", contentType = "hub_section") {
 		OnDeviceSafetyBanner()
 	}
 }
@@ -598,7 +603,7 @@ private fun LazyListScope.libraryCareTabContent(
 	onOpenBrokenSources: () -> Unit,
 	onOpenStats: () -> Unit,
 ) {
-	item {
+	item(key = "eh_main_7", contentType = "hub_section") {
 		HubHealthHeaderRow(
 			title = "LIBRARY CARE, CROSSWALK & HIATUS",
 			subtitle = "Canonical ID indexing, edition-aware merge guard, source recovery & dormant alerts",
@@ -620,7 +625,7 @@ private fun LazyListScope.libraryCareTabContent(
 	}
 
 	// 1. Canonical Crosswalk & Title Normalizer Card
-	item {
+	item(key = "eh_main_8", contentType = "hub_section") {
 		val indexedFormatted = remember(uiState.crosswalkMasterCount) {
 			NumberFormat.getIntegerInstance(Locale.getDefault()).format(uiState.crosswalkMasterCount)
 		}
@@ -717,7 +722,7 @@ private fun LazyListScope.libraryCareTabContent(
 	}
 
 	// 2. Tiered Duplicate & Merge Scanner (retaining secondary/orphaned sources under master work)
-	item {
+	item(key = "eh_main_9", contentType = "hub_section") {
 		DuplicateGuardStatusCard(
 			exactCount = uiState.duplicatePairsCount,
 			variantCount = uiState.editionVariantPairsCount,
@@ -727,7 +732,7 @@ private fun LazyListScope.libraryCareTabContent(
 		)
 	}
 
-	item {
+	item(key = "eh_main_10", contentType = "hub_section") {
 		DuplicateGuardPreferencesCard(
 			uiState = uiState,
 			onToggleCheckOnAdd = viewModel::setDuplicateCheckOnAdd,
@@ -738,7 +743,7 @@ private fun LazyListScope.libraryCareTabContent(
 	}
 
 	// 3. Extension / Source Repair & Metadata Recovery
-	item {
+	item(key = "eh_main_11", contentType = "hub_section") {
 		BrokenSourceRepairStatusCard(
 			brokenSourcesCount = uiState.brokenSourcesCount,
 			brokenTitlesCount = uiState.brokenTitlesCount,
@@ -747,7 +752,7 @@ private fun LazyListScope.libraryCareTabContent(
 	}
 
 	// 4. 🔥 Back from Hiatus Monitor
-	item {
+	item(key = "eh_main_12", contentType = "hub_section") {
 		SettingsGroupCard("🔥 Back from Hiatus Monitor") {
 			SettingsToggleRow(
 				title = "Priority Return-From-Hiatus Alerts",
@@ -828,14 +833,14 @@ private fun LazyListScope.libraryCareTabContent(
 	}
 
 	// 5. Storage & Cache Quota Reaper
-	item {
+	item(key = "eh_main_13", contentType = "hub_section") {
 		StorageQuotaReaperCard(
 			uiState = uiState,
 			onTrimNow = viewModel::trimCachesNow,
 		)
 	}
 
-	item {
+	item(key = "eh_main_14", contentType = "hub_section") {
 		EnhanceToolCard(
 			icon = Icons.Default.BarChart,
 			title = "Reading Statistics & Activity",

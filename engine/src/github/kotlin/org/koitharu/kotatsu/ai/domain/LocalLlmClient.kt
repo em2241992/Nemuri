@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Process
 import android.system.Os
 import android.util.Log
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -66,6 +67,15 @@ class LocalLlmClient @Inject constructor(
 	private var loadedBackendLabel: String = "NPU"
 	private var loadedRequestedAccel: LocalLlmAccelerator? = null
 	private var loadedVisionEnabled: Boolean = false
+
+	init {
+		MemoryTrimmableRegistry.register(
+			object : MemoryTrimmableRegistry.Listener {
+				override fun onTrimMemory(level: Int) = this@LocalLlmClient.onTrimMemory(level)
+				override fun onLowMemory() = unloadAsync()
+			},
+		)
+	}
 
 	fun hasReadyModel(): Boolean {
 		if (!isRuntimeSupported) return false

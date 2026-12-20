@@ -33,6 +33,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import org.nemuri.app.core.os.NemuriHaptics
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -94,7 +101,6 @@ import androidx.compose.ui.Alignment
 import org.nemuri.app.ui.components.NemuriCenteredDialog
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -103,6 +109,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,7 +124,10 @@ import org.koitharu.kotatsu.core.prefs.ListMode
 import org.koitharu.kotatsu.core.prefs.MangaCardStyle
 import org.koitharu.kotatsu.core.prefs.QuickScrollButtonsMode
 import org.koitharu.kotatsu.core.prefs.SelectionMenuStyle
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -129,8 +139,9 @@ import org.nemuri.app.ui.components.MangaComfortableGridCard
 import org.nemuri.app.ui.components.MangaCompactGridCard
 import org.nemuri.app.ui.components.MangaListRow
 import org.nemuri.app.ui.components.NemuriEmptyState
+import org.nemuri.app.ui.components.NemuriGridSkeleton
 import org.nemuri.app.ui.components.NemuriListNavigationOverlay
-import org.nemuri.app.ui.components.NemuriLoadingState
+import org.nemuri.app.ui.components.NemuriListSkeleton
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.NemuriTopSearchHeader
 import org.nemuri.app.ui.components.NemuriUpdateBanner
@@ -141,6 +152,7 @@ import org.nemuri.app.ui.components.rememberAppSettings
 import org.nemuri.app.ui.components.rememberNemuriScrollAdapter
 import org.nemuri.app.ui.components.rememberRootTabBottomPadding
 import org.nemuri.app.ui.theme.NemuriTheme
+import org.nemuri.app.ui.theme.horizontalFadingEdge
 import org.nemuri.app.ui.theme.nemuriEffectsSpring
 import org.nemuri.app.ui.theme.nemuriSpatialSpring
 
@@ -156,6 +168,8 @@ fun LibraryScreen(
 	viewModel: LibraryViewModel = viewModel(),
 ) {
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+	val context = LocalContext.current
+	val keyboardController = LocalSoftwareKeyboardController.current
 	val layoutPrefs = LocalLayoutStudioPrefs.current
 	val appSettings = rememberAppSettings()
 	val config = LocalConfiguration.current
@@ -185,6 +199,8 @@ fun LibraryScreen(
 	}
 	val listState = rememberLazyListState()
 	val gridState = rememberLazyGridState()
+	val categoryScrollState = rememberScrollState()
+	DismissKeyboardOnScroll(listState.isScrollInProgress || gridState.isScrollInProgress)
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents, effectiveCardStyle) {
@@ -203,9 +219,56 @@ fun LibraryScreen(
 				}
 			} else {
 				runCatching { searchFocusRequester.requestFocus() }
+				keyboardController?.show()
 			}
 		}
 	}
+
+	val pagerCategoryIds = remember(uiState.showAllCategoryTab, uiState.categories) {
+		buildList {
+			if (uiState.showAllCategoryTab || uiState.categories.isEmpty()) {
+				add(LibraryViewModel.ALL_CATEGORIES_ID)
+			}
+			uiState.categories.forEach { add(it.id) }
+		}
+	}
+	val selectedCategoryPageIdx = pagerCategoryIds.indexOf(uiState.selectedCategoryId).coerceAtLeast(0)
+	val categoryPagerState = rememberPagerState(
+		initialPage = selectedCategoryPageIdx,
+		pageCount = { pagerCategoryIds.size.coerceAtLeast(1) },
+	)
+	val latestPagerCategoryIds by rememberUpdatedState(pagerCategoryIds)
+	val latestSelectedCategoryId by rememberUpdatedState(uiState.selectedCategoryId)
+	val latestIsLoaded by rememberUpdatedState(uiState.isLoaded)
+
+	LaunchedEffect(selectedCategoryPageIdx, pagerCategoryIds.size) {
+		if (categoryPagerState.currentPage != selectedCategoryPageIdx) {
+			if (!uiState.isLoaded || abs(categoryPagerState.currentPage - selectedCategoryPageIdx) > 3) {
+				categoryPagerState.scrollToPage(selectedCategoryPageIdx)
+			} else {
+				categoryPagerState.animateScrollToPage(selectedCategoryPageIdx)
+			}
+		}
+		if (categoryScrollState.maxValue > 0 && pagerCategoryIds.size > 1) {
+			val targetPx = (selectedCategoryPageIdx.toFloat() / (pagerCategoryIds.size - 1).toFloat() * categoryScrollState.maxValue).toInt()
+			categoryScrollState.animateScrollTo(targetPx)
+		}
+	}
+	LaunchedEffect(categoryPagerState) {
+		snapshotFlow { categoryPagerState.settledPage }
+			.distinctUntilChanged()
+			.drop(1)
+			.collect { settledIdx ->
+				if (!latestIsLoaded || latestPagerCategoryIds.size <= 1) return@collect
+				val targetId = latestPagerCategoryIds.getOrNull(settledIdx) ?: return@collect
+				if (targetId != latestSelectedCategoryId) {
+					NemuriHaptics.tick(context)
+					viewModel.selectCategory(targetId)
+				}
+			}
+	}
+	val onToggleSelection = remember(viewModel) { viewModel::toggleSelection }
+	val onSetSelection = remember(viewModel) { viewModel::setSelection }
 
 	val orderedIds = remember(uiState.items) { uiState.items.map { it.manga.id } }
 	val libraryCalloutForIndex: (Int) -> String? = remember(uiState.items, uiState.sortOrder) {
@@ -310,6 +373,7 @@ fun LibraryScreen(
 						downloadProgress = uiState.updateDownloadProgress,
 						onInstall = viewModel::installAvailableUpdate,
 						onDismiss = viewModel::dismissAvailableUpdate,
+						onOpenDetails = viewModel::openAvailableUpdatePrompt,
 					)
 				}
 			}
@@ -322,10 +386,13 @@ fun LibraryScreen(
 				Surface(
 					color = NemuriTheme.colors.surfaceElevated.copy(alpha = 0.72f),
 					shape = trackShape,
-					border = BorderStroke(1.dp, NemuriTheme.colors.border),
+					border = BorderStroke(
+						1.dp,
+						if (NemuriTheme.isSharpTacticalGeometry) NemuriTheme.colors.border else NemuriTheme.colors.border.copy(alpha = 0.45f),
+					),
 					modifier = Modifier
 						.fillMaxWidth()
-						.padding(horizontal = 14.dp, vertical = 3.dp),
+						.padding(horizontal = 16.dp, vertical = 3.dp),
 				) {
 					Row(
 						modifier = Modifier
@@ -356,8 +423,11 @@ fun LibraryScreen(
 						Row(
 							modifier = Modifier
 								.weight(1f)
-								.clipToBounds()
-								.horizontalScroll(rememberScrollState()),
+								.horizontalFadingEdge(
+									fadeStart = categoryScrollState.canScrollBackward,
+									fadeEnd = categoryScrollState.canScrollForward,
+								)
+								.horizontalScroll(categoryScrollState),
 							horizontalArrangement = Arrangement.spacedBy(6.dp),
 							verticalAlignment = Alignment.CenterVertically,
 						) {
@@ -372,7 +442,10 @@ fun LibraryScreen(
 									label = "All",
 									count = allCount.takeIf { it > 0 },
 									selected = isAllSelected,
-									onClick = { viewModel.selectCategory(LibraryViewModel.ALL_CATEGORIES_ID) },
+									onClick = {
+										NemuriHaptics.tick(context)
+										viewModel.selectCategory(LibraryViewModel.ALL_CATEGORIES_ID)
+									},
 								)
 							}
 							uiState.categories.forEach { cat ->
@@ -386,7 +459,10 @@ fun LibraryScreen(
 									label = cat.title,
 									count = catCount,
 									selected = selected,
-									onClick = { viewModel.selectCategory(cat.id) },
+									onClick = {
+										NemuriHaptics.tick(context)
+										viewModel.selectCategory(cat.id)
+									},
 								)
 							}
 							Surface(
@@ -430,10 +506,13 @@ fun LibraryScreen(
 			Surface(
 				color = NemuriTheme.colors.surfaceElevated.copy(alpha = 0.72f),
 				shape = statusTrackShape,
-				border = BorderStroke(1.dp, NemuriTheme.colors.border),
+				border = BorderStroke(
+					1.dp,
+					if (NemuriTheme.isSharpTacticalGeometry) NemuriTheme.colors.border else NemuriTheme.colors.border.copy(alpha = 0.45f),
+				),
 				modifier = Modifier
 					.fillMaxWidth()
-					.padding(horizontal = 14.dp, vertical = 3.dp),
+					.padding(horizontal = 16.dp, vertical = 3.dp),
 			) {
 				Row(
 					modifier = Modifier
@@ -458,11 +537,15 @@ fun LibraryScreen(
 						}
 					}
 
+					val statusScrollState = rememberScrollState()
 					Row(
 						modifier = Modifier
 							.weight(1f)
-							.clipToBounds()
-							.horizontalScroll(rememberScrollState()),
+							.horizontalFadingEdge(
+								fadeStart = statusScrollState.canScrollBackward,
+								fadeEnd = statusScrollState.canScrollForward,
+							)
+							.horizontalScroll(statusScrollState),
 						horizontalArrangement = Arrangement.spacedBy(6.dp),
 						verticalAlignment = Alignment.CenterVertically,
 					) {
@@ -479,7 +562,10 @@ fun LibraryScreen(
 								label = filter.label,
 								dotColor = dotColor,
 								selected = uiState.quickFilter == filter,
-								onClick = { viewModel.setQuickFilter(filter) },
+								onClick = {
+									NemuriHaptics.tick(context)
+									viewModel.setQuickFilter(filter)
+								},
 							)
 						}
 					}
@@ -511,9 +597,26 @@ fun LibraryScreen(
 					.weight(1f)
 					.fillMaxWidth(),
 			) {
+			HorizontalPager(
+				state = categoryPagerState,
+				userScrollEnabled = !isSelectionMode && pagerCategoryIds.size > 1,
+				key = { pagerCategoryIds.getOrElse(it) { it.toLong() } },
+				modifier = Modifier.fillMaxSize(),
+			) { page ->
+			if (page != selectedCategoryPageIdx) {
+				if (effectiveCardStyle == MangaCardStyle.DETAILED_LIST) {
+					NemuriListSkeleton()
+				} else {
+					NemuriGridSkeleton(columns = gridColumns)
+				}
+			} else {
 			when {
 				!uiState.isLoaded -> {
-					NemuriLoadingState(message = "Loading library…")
+					if (effectiveCardStyle == MangaCardStyle.DETAILED_LIST) {
+						NemuriListSkeleton()
+					} else {
+						NemuriGridSkeleton(columns = gridColumns)
+					}
 				}
 
 				uiState.items.isEmpty() -> {
@@ -564,7 +667,7 @@ fun LibraryScreen(
 									listState = listState,
 									orderedIds = orderedIds,
 									selectedIds = uiState.selectedIds,
-									onSelectionChange = viewModel::setSelection,
+									onSelectionChange = onSetSelection,
 								),
 							contentPadding = PaddingValues(
 								start = layoutPrefs.gutterDensity.outerPaddingDp.dp,
@@ -588,17 +691,21 @@ fun LibraryScreen(
 									progress = item.progress,
 									isSelected = selected,
 									isDownloaded = item.isDownloaded,
+									persistShelfThumb = true,
 									tagsSummary = item.manga.tags.take(3).joinToString(" • ") { it.title }.takeIf { it.isNotBlank() },
 									sharedCoverKey = shareKey,
 									onClick = {
 										if (isSelectionMode) {
-											viewModel.toggleSelection(item.manga.id)
+											onToggleSelection(item.manga.id)
 										} else {
 											MangaTransferCache.put(item.manga)
 											onOpenDetails(item.manga, shareKey)
 										}
 									},
-									onLongClick = { viewModel.toggleSelection(item.manga.id) },
+									onLongClick = {
+										NemuriHaptics.heavyClick(context)
+										onToggleSelection(item.manga.id)
+									},
 								)
 							}
 							val footerQuery = uiState.query.trim()
@@ -648,7 +755,7 @@ fun LibraryScreen(
 									gridState = gridState,
 									orderedIds = orderedIds,
 									selectedIds = uiState.selectedIds,
-									onSelectionChange = viewModel::setSelection,
+									onSelectionChange = onSetSelection,
 								),
 							contentPadding = PaddingValues(
 								start = layoutPrefs.gutterDensity.outerPaddingDp.dp,
@@ -677,16 +784,20 @@ fun LibraryScreen(
 										sourceBadge = item.sourceTitle.take(6).uppercase(),
 										progress = item.progress,
 										isSelected = selected,
+										persistShelfThumb = true,
 										sharedCoverKey = shareKey,
 										onClick = {
 											if (isSelectionMode) {
-												viewModel.toggleSelection(item.manga.id)
+												onToggleSelection(item.manga.id)
 											} else {
 												MangaTransferCache.put(item.manga)
 												onOpenDetails(item.manga, shareKey)
 											}
 										},
-										onLongClick = { viewModel.toggleSelection(item.manga.id) },
+										onLongClick = {
+											NemuriHaptics.heavyClick(context)
+											onToggleSelection(item.manga.id)
+										},
 									)
 								} else {
 									MangaCompactGridCard(
@@ -697,16 +808,20 @@ fun LibraryScreen(
 										sourceBadge = item.sourceTitle.take(6).uppercase(),
 										progress = item.progress,
 										isSelected = selected,
+										persistShelfThumb = true,
 										sharedCoverKey = shareKey,
 										onClick = {
 											if (isSelectionMode) {
-												viewModel.toggleSelection(item.manga.id)
+												onToggleSelection(item.manga.id)
 											} else {
 												MangaTransferCache.put(item.manga)
 												onOpenDetails(item.manga, shareKey)
 											}
 										},
-										onLongClick = { viewModel.toggleSelection(item.manga.id) },
+										onLongClick = {
+											NemuriHaptics.heavyClick(context)
+											onToggleSelection(item.manga.id)
+										},
 									)
 								}
 							}
@@ -733,6 +848,8 @@ fun LibraryScreen(
 						)
 					}
 				}
+			}
+			}
 			}
 			}
 		}

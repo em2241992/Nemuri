@@ -1,5 +1,6 @@
 package org.nemuri.app.reader
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -9,7 +10,6 @@ import android.graphics.drawable.ColorDrawable
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
@@ -24,12 +24,10 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.text.format.DateFormat
 import android.view.GestureDetector
-import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.ImageView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -63,8 +61,10 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -100,8 +100,6 @@ import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -112,31 +110,26 @@ import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.Compare
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.filled.OpenInFull
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
@@ -151,7 +144,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -162,7 +154,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -181,19 +172,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect as ComposeRect
-import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -214,9 +198,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
@@ -231,6 +212,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Date
@@ -249,7 +231,6 @@ import org.koitharu.kotatsu.core.prefs.SelectionMenuStyle
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.core.util.ext.isPdfUri
 import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
 import org.koitharu.kotatsu.reader.domain.ReaderColorFilter
 import org.koitharu.kotatsu.reader.domain.ReaderShaderConfig
 import org.koitharu.kotatsu.reader.domain.ReaderShaderPreset
@@ -525,10 +506,6 @@ private fun ReaderRootScreen(
 		}
 	}
 
-	BackHandler(enabled = showHud) {
-		showHud = false
-	}
-
 	BackHandler(enabled = uiState.isOcrLensActive || uiState.isFullPageTranslateVisible) {
 		viewModel.closeOcrLens()
 	}
@@ -721,6 +698,7 @@ private fun ReaderRootScreen(
 					viewModel = viewModel,
 					onRegisterVolumeHandler = onRegisterVolumeHandler,
 					onToggleHud = { showHud = !showHud },
+					onDismissHud = { if (showHud) showHud = false },
 				)
 			}
 
@@ -734,6 +712,7 @@ private fun ReaderRootScreen(
 					zoomCommandDelta = zoomCommandDelta,
 					onRegisterVolumeHandler = onRegisterVolumeHandler,
 					onToggleHud = { showHud = !showHud },
+					onDismissHud = { if (showHud) showHud = false },
 					onLongPressPage = { page ->
 						if (uiState.isHapticsEnabled) {
 							NemuriHaptics.heavyClick(context, uiState.hapticStrength)
@@ -821,7 +800,7 @@ private fun ReaderRootScreen(
 		) {
 			val hudTopOffset by animateDpAsState(
 				targetValue = when {
-					showHud && uiState.scrubberEdge == ReaderScrubberEdge.TOP -> 116.dp
+					showHud && uiState.scrubberEdge == ReaderScrubberEdge.TOP -> 124.dp
 					showHud -> 68.dp
 					uiState.isTopInfoStripEnabled -> 26.dp
 					else -> 6.dp
@@ -974,7 +953,14 @@ private fun ReaderRootScreen(
 							)
 						}
 					}
-					IconButton(onClick = viewModel::toggleBookmark) {
+					IconButton(
+						onClick = {
+							if (uiState.isHapticsEnabled) {
+								NemuriHaptics.click(context, uiState.hapticStrength)
+							}
+							viewModel.toggleBookmark()
+						},
+					) {
 						Icon(
 							imageVector = if (uiState.isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
 							contentDescription = "Bookmark",
@@ -1338,7 +1324,137 @@ private fun ReaderRootScreen(
 			}
 		}
 
-		// Minimal Bottom HUD Pill (Prev Chapter | Next Chapter | Chapters | ✨ AI Preview | Reader & Enhance Sheet)
+		// Opposite-edge vertical brightness slide strip (when HUD & overlays are closed in vertical scrubber mode)
+		var isDraggingBrightness by remember { mutableStateOf(false) }
+		var brightnessPreviewValue by remember { mutableFloatStateOf(0.5f) }
+		var lastBrightnessTickStep by remember { mutableIntStateOf(-1) }
+		val latestBrightnessOverride by rememberUpdatedState(uiState.screenBrightnessOverride)
+		val latestHapticsEnabled by rememberUpdatedState(uiState.isHapticsEnabled)
+		val latestHapticStrength by rememberUpdatedState(uiState.hapticStrength)
+		val showEdgeBrightnessStrip = !uiState.isLoading &&
+			!showHud &&
+			!showChaptersSheet &&
+			!showEnhanceSheet &&
+			!showToolsSheet &&
+			!uiState.isOcrLensActive &&
+			!uiState.isFullPageTranslateVisible &&
+			uiState.scrubberEdge.isVertical
+
+		if (showEdgeBrightnessStrip) {
+			DisposableEffect(Unit) {
+				onDispose {
+					isDraggingBrightness = false
+					lastBrightnessTickStep = -1
+				}
+			}
+			val brightnessAlignment = if (uiState.scrubberEdge == ReaderScrubberEdge.RIGHT) {
+				Alignment.CenterStart
+			} else {
+				Alignment.CenterEnd
+			}
+			Box(
+				modifier = Modifier
+					.align(brightnessAlignment)
+					.width(20.dp)
+					.height(196.dp)
+					.systemGestureExclusion()
+					.pointerInput(Unit) {
+						detectVerticalDragGestures(
+							onDragStart = {
+								isDraggingBrightness = true
+								val initial = latestBrightnessOverride?.takeIf { it in 0.01f..1.0f }
+									?: (context as? Activity)?.window?.attributes?.screenBrightness?.takeIf { it in 0.01f..1.0f }
+									?: runCatching {
+										android.provider.Settings.System.getFloat(
+											context.contentResolver,
+											"screen_brightness_float",
+										).takeIf { it in 0.01f..1.0f }
+									}.getOrNull()
+									?: runCatching {
+										val raw = android.provider.Settings.System.getInt(
+											context.contentResolver,
+											android.provider.Settings.System.SCREEN_BRIGHTNESS,
+											128,
+										)
+										val maxId = context.resources.getIdentifier(
+											"config_screenBrightnessSettingMaximum",
+											"integer",
+											"android",
+										)
+										val maxVal = if (maxId != 0) context.resources.getInteger(maxId) else 255
+										val denom = when {
+											raw <= 255 -> 255f
+											maxVal >= raw -> maxVal.toFloat()
+											raw <= 1023 -> 1023f
+											else -> 4095f
+										}
+										(raw / denom).coerceIn(0.05f, 1.0f)
+									}.getOrDefault(0.5f)
+								brightnessPreviewValue = initial.coerceIn(0.05f, 1.0f)
+								lastBrightnessTickStep = (brightnessPreviewValue * 20f).roundToInt()
+							},
+							onDragEnd = {
+								isDraggingBrightness = false
+								lastBrightnessTickStep = -1
+							},
+							onDragCancel = {
+								isDraggingBrightness = false
+								lastBrightnessTickStep = -1
+							},
+							onVerticalDrag = { change, dragAmount ->
+								change.consume()
+								val delta = -dragAmount / size.height.toFloat().coerceAtLeast(1f)
+								val next = (brightnessPreviewValue + delta).coerceIn(0.05f, 1.0f)
+								brightnessPreviewValue = next
+								viewModel.setScreenBrightnessOverride(next)
+								val step = (next * 20f).roundToInt()
+								if (step != lastBrightnessTickStep) {
+									lastBrightnessTickStep = step
+									if (latestHapticsEnabled) {
+										NemuriHaptics.tick(context, latestHapticStrength)
+									}
+								}
+							},
+						)
+					},
+			)
+		}
+
+		AnimatedVisibility(
+			visible = isDraggingBrightness,
+			enter = fadeIn(),
+			exit = fadeOut(),
+			modifier = Modifier.align(Alignment.Center),
+		) {
+			val pct = (brightnessPreviewValue * 100f).roundToInt().coerceIn(5, 100)
+			Surface(
+				color = NemuriTheme.colors.dock.copy(alpha = 0.94f),
+				shape = NemuriTheme.shapes.pillOrSquare,
+				border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f)),
+				shadowElevation = 10.dp,
+			) {
+				Row(
+					modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					Icon(
+						imageVector = Icons.Default.Brightness6,
+						contentDescription = "Brightness",
+						tint = NemuriTheme.colors.cyan,
+						modifier = Modifier.size(18.dp),
+					)
+					Text(
+						text = "$pct%",
+						style = MaterialTheme.typography.titleSmall,
+						fontWeight = FontWeight.Bold,
+						color = NemuriTheme.colors.textPrimary,
+					)
+				}
+			}
+		}
+
+		// Minimal Bottom HUD Pill (Chapters | Bookmark | Enhance | Tools)
 		AnimatedVisibility(
 			visible = showHud,
 			enter = fadeIn() + slideInVertically { it },
@@ -1376,7 +1492,12 @@ private fun ReaderRootScreen(
 						shape = hudPillShape,
 						modifier = Modifier
 							.clip(hudPillShape)
-							.clickable { showChaptersSheet = true },
+							.clickable {
+								if (uiState.isHapticsEnabled) {
+									NemuriHaptics.click(context, uiState.hapticStrength)
+								}
+								showChaptersSheet = true
+							},
 					) {
 						Row(
 							modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1399,6 +1520,40 @@ private fun ReaderRootScreen(
 						}
 					}
 
+					Surface(
+						color = if (uiState.isBookmarked) {
+							NemuriTheme.colors.amber.copy(alpha = 0.16f)
+						} else {
+							NemuriTheme.colors.surfaceElevated
+						},
+						shape = hudPillShape,
+						border = if (uiState.isBookmarked) {
+							BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.55f))
+						} else {
+							null
+						},
+						modifier = Modifier
+							.clip(hudPillShape)
+							.clickable {
+								if (uiState.isHapticsEnabled) {
+									NemuriHaptics.click(context, uiState.hapticStrength)
+								}
+								viewModel.toggleBookmark()
+							},
+					) {
+						Box(
+							modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+							contentAlignment = Alignment.Center,
+						) {
+							Icon(
+								imageVector = if (uiState.isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+								contentDescription = "Bookmark",
+								tint = if (uiState.isBookmarked) NemuriTheme.colors.amber else NemuriTheme.colors.textSecondary,
+								modifier = Modifier.size(16.dp),
+							)
+						}
+					}
+
 					if (!uiState.isTextMode) {
 						Surface(
 							color = if (showEnhanceSheet) {
@@ -1415,6 +1570,9 @@ private fun ReaderRootScreen(
 							modifier = Modifier
 								.clip(hudPillShape)
 								.clickable {
+									if (uiState.isHapticsEnabled) {
+										NemuriHaptics.click(context, uiState.hapticStrength)
+									}
 									showEnhanceSheet = true
 								},
 						) {
@@ -1470,6 +1628,9 @@ private fun ReaderRootScreen(
 						modifier = Modifier
 							.clip(hudPillShape)
 							.clickable {
+								if (uiState.isHapticsEnabled) {
+									NemuriHaptics.click(context, uiState.hapticStrength)
+								}
 								showToolsSheet = true
 							},
 					) {
@@ -2041,12 +2202,14 @@ private fun MangaReaderViewport(
 	zoomCommandDelta: Int,
 	onRegisterVolumeHandler: (((Boolean) -> Unit)?) -> Unit,
 	onToggleHud: () -> Unit,
+	onDismissHud: () -> Unit = {},
 	onLongPressPage: (ReaderPage) -> Unit,
 	onLaunchCloudFlare: (org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException) -> Unit = {},
 	onLaunchInteractive: (org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException) -> Unit = {},
 ) {
 	val pages = uiState.pages
 	val latestOnToggleHud by rememberUpdatedState(onToggleHud)
+	val latestOnDismissHud by rememberUpdatedState(onDismissHud)
 	val latestOnLongPressPage by rememberUpdatedState(onLongPressPage)
 	if (pages.isEmpty()) {
 		Box(
@@ -2137,6 +2300,16 @@ private fun MangaReaderViewport(
 			}
 		}
 
+		LaunchedEffect(listState) {
+			listState.interactionSource.interactions
+				.filterIsInstance<DragInteraction.Start>()
+				.collect {
+					if (!latestIsScrubbing) {
+						latestOnDismissHud()
+					}
+				}
+		}
+
 		LaunchedEffect(listState, viewModel) {
 			snapshotFlow { Pair(listState.firstVisibleItemIndex, latestIsScrubbing) }
 				.distinctUntilChanged()
@@ -2149,6 +2322,7 @@ private fun MangaReaderViewport(
 
 		LaunchedEffect(listState, pages) {
 			onRegisterVolumeHandler { forward ->
+				latestOnDismissHud()
 				val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
 				val deltaPx = viewportPx * 0.82f * if (forward) 1f else -1f
 				coroutineScope.launch { listState.animateScrollBy(deltaPx) }
@@ -2163,10 +2337,12 @@ private fun MangaReaderViewport(
 			when (resolveTapZoneAction(normX, normY, currentTapZoneMode, isRtl = false, isWebtoon = true)) {
 				TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
 				TapZoneAction.PREV -> {
+					latestOnDismissHud()
 					val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
 					coroutineScope.launch { listState.animateScrollBy(-viewportPx * 0.82f) }
 				}
 				TapZoneAction.NEXT -> {
+					latestOnDismissHud()
 					val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
 					coroutineScope.launch { listState.animateScrollBy(viewportPx * 0.82f) }
 				}
@@ -2283,6 +2459,7 @@ private fun MangaReaderViewport(
 				items(
 					pages,
 					key = { page -> "${page.id}:${page.index}" },
+					contentType = { "webtoon_page" },
 				) { page ->
 					SsivPageView(
 						page = page,
@@ -2313,7 +2490,7 @@ private fun MangaReaderViewport(
 					)
 				}
 
-				item(key = "webtoon_footer") {
+				item(key = "webtoon_footer", contentType = "webtoon_footer") {
 					ChapterTransitionFooter(
 						hasNext = uiState.hasNextChapter,
 						onNext = { viewModel.goToAdjacentChapter(isNext = true) },
@@ -2331,6 +2508,7 @@ private fun MangaReaderViewport(
 			(uiState.isManualDoublePageEnabled || (isLandscapeViewport && uiState.isDoubleOnLandscape) || (isFoldableUnfolded && uiState.isDoubleOnFoldable))
 
 		val isRtl = uiState.readerMode == ReaderMode.REVERSED
+		val boundsRevision by viewModel.boundsRevisionFlow.collectAsStateWithLifecycle()
 		val spreadSlots = remember(
 			pages,
 			useDoublePages,
@@ -2338,7 +2516,7 @@ private fun MangaReaderViewport(
 			uiState.wideSplitMode,
 			uiState.manualSplitPageIds,
 			uiState.manualWholePageIds,
-			uiState.boundsRevision,
+			boundsRevision,
 			uiState.doublePagesSensitivity,
 			uiState.isDoublePageShiftCover,
 		) {
@@ -2396,6 +2574,16 @@ private fun MangaReaderViewport(
 			}
 		}
 
+		LaunchedEffect(pagerState) {
+			pagerState.interactionSource.interactions
+				.filterIsInstance<DragInteraction.Start>()
+				.collect {
+					if (!latestIsScrubbing) {
+						latestOnDismissHud()
+					}
+				}
+		}
+
 		LaunchedEffect(pagerState, viewModel) {
 			snapshotFlow { Triple(pagerState.settledPage, pagerState.isScrollInProgress, latestIsScrubbing) }
 				.collect { (slotIdx, isScrolling, scrubbing) ->
@@ -2409,6 +2597,7 @@ private fun MangaReaderViewport(
 
 		LaunchedEffect(pagerState, spreadSlots) {
 			onRegisterVolumeHandler { forward ->
+				latestOnDismissHud()
 				val delta = if (forward) 1 else -1
 				val target = (pagerState.currentPage + delta).coerceIn(0, (spreadSlots.size - 1).coerceAtLeast(0))
 				activeJumpJob?.cancel()
@@ -2448,6 +2637,7 @@ private fun MangaReaderViewport(
 			when (resolveTapZoneAction(normX, normY, currentTapZoneMode, isRtl = isRtl, isWebtoon = false)) {
 				TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
 				TapZoneAction.PREV -> {
+					latestOnDismissHud()
 					val target = pagerState.currentPage - 1
 					if (target >= 0) {
 						activeJumpJob?.cancel()
@@ -2459,6 +2649,7 @@ private fun MangaReaderViewport(
 					}
 				}
 				TapZoneAction.NEXT -> {
+					latestOnDismissHud()
 					val target = pagerState.currentPage + 1
 					if (target <= spreadSlots.lastIndex) {
 						activeJumpJob?.cancel()
@@ -2862,6 +3053,7 @@ private fun SsivPageView(
 						isPanEnabled = !isWebtoon
 						bitmapDecoderFactory = AvifCapableImageDecoder.Factory(bitmapConfig)
 						regionDecoderFactory = AvifCapableRegionDecoder.Factory(bitmapConfig, isLowRam)
+						var hadMultiTouch = false
 						val tapDetector = GestureDetector(
 							ctx,
 							object : GestureDetector.SimpleOnGestureListener() {
@@ -2871,15 +3063,31 @@ private fun SsivPageView(
 									latestOnTap(nx, ny)
 									return true
 								}
+
+								override fun onLongPress(e: MotionEvent) {
+									if (!hadMultiTouch) {
+										latestOnLongPress()
+									}
+								}
 							},
-						)
-						isLongClickable = true
-						setOnLongClickListener {
-							latestOnLongPress()
-							true
+						).apply {
+							setIsLongpressEnabled(true)
 						}
 						setOnTouchListener { _, event ->
-							tapDetector.onTouchEvent(event)
+							when (event.actionMasked) {
+								MotionEvent.ACTION_DOWN -> hadMultiTouch = false
+								MotionEvent.ACTION_POINTER_DOWN -> {
+									hadMultiTouch = true
+									val cancelEvent = MotionEvent.obtain(event).apply {
+										action = MotionEvent.ACTION_CANCEL
+									}
+									tapDetector.onTouchEvent(cancelEvent)
+									cancelEvent.recycle()
+								}
+							}
+							if (!hadMultiTouch && event.pointerCount == 1) {
+								tapDetector.onTouchEvent(event)
+							}
 							false
 						}
 						addOnImageEventListener(
@@ -3177,11 +3385,13 @@ private fun NovelReaderViewport(
 	viewModel: ReaderViewModel,
 	onRegisterVolumeHandler: (((Boolean) -> Unit)?) -> Unit,
 	onToggleHud: () -> Unit,
+	onDismissHud: () -> Unit = {},
 ) {
 	val context = LocalContext.current
 	val density = LocalDensity.current
 	val listState = rememberLazyListState()
 	val coroutineScope = rememberCoroutineScope()
+	val latestOnDismissHud by rememberUpdatedState(onDismissHud)
 
 	LaunchedEffect(uiState.isAutoScrollEnabled, uiState.isAutoScrollPaused, uiState.autoScrollSpeed) {
 		if (!uiState.isAutoScrollEnabled || uiState.isAutoScrollPaused) return@LaunchedEffect
@@ -3224,6 +3434,14 @@ private fun NovelReaderViewport(
 		}
 	}
 
+	LaunchedEffect(listState) {
+		listState.interactionSource.interactions
+			.filterIsInstance<DragInteraction.Start>()
+			.collect {
+				latestOnDismissHud()
+			}
+	}
+
 	LaunchedEffect(listState, uiState.novelBlocks) {
 		snapshotFlow { (listState.firstVisibleItemIndex - 1).coerceAtLeast(0) }
 			.distinctUntilChanged()
@@ -3236,6 +3454,7 @@ private fun NovelReaderViewport(
 
 	LaunchedEffect(listState, uiState.novelBlocks) {
 		onRegisterVolumeHandler { forward ->
+			latestOnDismissHud()
 			val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
 			val deltaPx = viewportPx * 0.82f * if (forward) 1f else -1f
 			coroutineScope.launch { listState.animateScrollBy(deltaPx) }
@@ -3289,10 +3508,12 @@ private fun NovelReaderViewport(
 							when (resolveTapZoneAction(nx, ny, currentTapZoneMode, isRtl = false, isWebtoon = true)) {
 								TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
 								TapZoneAction.PREV -> {
+									latestOnDismissHud()
 									val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
 									coroutineScope.launch { listState.animateScrollBy(-viewportPx * 0.82f) }
 								}
 								TapZoneAction.NEXT -> {
+									latestOnDismissHud()
 									val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
 									coroutineScope.launch { listState.animateScrollBy(viewportPx * 0.82f) }
 								}
@@ -3302,7 +3523,7 @@ private fun NovelReaderViewport(
 				}
 				.statusBarsPadding(),
 		) {
-			item(key = "novel_chapter_header") {
+			item(key = "novel_chapter_header", contentType = "novel_header") {
 				Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
 					Row(
 						verticalAlignment = Alignment.CenterVertically,
@@ -3332,7 +3553,11 @@ private fun NovelReaderViewport(
 				}
 			}
 
-			items(uiState.novelBlocks, key = { it.id }) { block ->
+			items(
+				uiState.novelBlocks,
+				key = { it.id },
+				contentType = { it::class.simpleName },
+			) { block ->
 				when (block) {
 					is NovelBlock.Heading -> {
 						Text(
@@ -3378,7 +3603,7 @@ private fun NovelReaderViewport(
 				}
 			}
 
-			item(key = "novel_footer_nav") {
+			item(key = "novel_footer_nav", contentType = "novel_footer") {
 				Row(
 					modifier = Modifier
 						.fillMaxWidth()
@@ -4728,10 +4953,10 @@ private fun ReaderMovableCapsuleScrubber(
 			)
 		}
 
-	val navButtonShape = NemuriTheme.shape(14.dp)
-	val verticalCapsuleShape = NemuriTheme.shape(20.dp)
-	val horizontalNavShape = NemuriTheme.shape(13.dp)
-	val horizontalCapsuleShape = NemuriTheme.shape(21.dp)
+	val navButtonShape = NemuriTheme.shape(16.dp)
+	val verticalCapsuleShape = NemuriTheme.shape(24.dp)
+	val horizontalNavShape = NemuriTheme.shape(15.dp)
+	val horizontalCapsuleShape = NemuriTheme.shape(25.dp)
 	val previewPct = (progress * 100f).roundToInt().coerceIn(0, 100)
 
 	@Composable
@@ -4764,10 +4989,15 @@ private fun ReaderMovableCapsuleScrubber(
 				color = capsuleBg,
 				shape = navButtonShape,
 				border = capsuleBorder,
-				modifier = Modifier.size(40.dp),
+				modifier = Modifier.size(46.dp),
 			) {
 				IconButton(
-					onClick = onPrevChapter,
+					onClick = {
+						if (isHapticsEnabled) {
+							NemuriHaptics.click(context, hapticStrength)
+						}
+						onPrevChapter()
+					},
 					enabled = canGoPrevChapter,
 					modifier = Modifier.fillMaxSize(),
 				) {
@@ -4776,7 +5006,7 @@ private fun ReaderMovableCapsuleScrubber(
 						contentDescription = "Previous chapter",
 						tint = if (canGoPrevChapter) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textDim,
 						modifier = Modifier
-							.size(20.dp)
+							.size(22.dp)
 							.rotate(90f),
 					)
 				}
@@ -4787,8 +5017,8 @@ private fun ReaderMovableCapsuleScrubber(
 				shape = verticalCapsuleShape,
 				border = capsuleBorder,
 				modifier = Modifier
-					.width(40.dp)
-					.height(204.dp),
+					.width(48.dp)
+					.height(264.dp),
 			) {
 				Column(
 					modifier = Modifier
@@ -4799,7 +5029,7 @@ private fun ReaderMovableCapsuleScrubber(
 				) {
 					Text(
 						text = "$shownDisplayNumber",
-						style = MaterialTheme.typography.labelSmall,
+						style = MaterialTheme.typography.labelMedium,
 						fontWeight = FontWeight.Bold,
 						color = accentColor,
 					)
@@ -4847,22 +5077,22 @@ private fun ReaderMovableCapsuleScrubber(
 								color = verticalInactiveTrackColor,
 								start = Offset(centerX, trackTop),
 								end = Offset(centerX, trackBottom),
-								strokeWidth = 3.dp.toPx(),
+								strokeWidth = 4.5.dp.toPx(),
 								cap = StrokeCap.Round,
 							)
 							drawLine(
 								color = accentColor,
 								start = Offset(centerX, trackTop),
 								end = Offset(centerX, thumbY),
-								strokeWidth = 3.5.dp.toPx(),
+								strokeWidth = 5.dp.toPx(),
 								cap = StrokeCap.Round,
 							)
-							val halfThumbW = 10.dp.toPx()
+							val halfThumbW = 12.dp.toPx()
 							drawLine(
 								color = accentColor,
 								start = Offset(centerX - halfThumbW, thumbY),
 								end = Offset(centerX + halfThumbW, thumbY),
-								strokeWidth = 3.5.dp.toPx(),
+								strokeWidth = 5.dp.toPx(),
 								cap = StrokeCap.Round,
 							)
 						}
@@ -4870,7 +5100,7 @@ private fun ReaderMovableCapsuleScrubber(
 
 					Text(
 						text = "$totalDisplayNumber",
-						style = MaterialTheme.typography.labelSmall,
+						style = MaterialTheme.typography.labelMedium,
 						color = NemuriTheme.colors.textSecondary,
 					)
 				}
@@ -4880,10 +5110,15 @@ private fun ReaderMovableCapsuleScrubber(
 				color = capsuleBg,
 				shape = navButtonShape,
 				border = capsuleBorder,
-				modifier = Modifier.size(40.dp),
+				modifier = Modifier.size(46.dp),
 			) {
 				IconButton(
-					onClick = onNextChapter,
+					onClick = {
+						if (isHapticsEnabled) {
+							NemuriHaptics.click(context, hapticStrength)
+						}
+						onNextChapter()
+					},
 					enabled = canGoNextChapter,
 					modifier = Modifier.fillMaxSize(),
 				) {
@@ -4892,7 +5127,7 @@ private fun ReaderMovableCapsuleScrubber(
 						contentDescription = "Next chapter",
 						tint = if (canGoNextChapter) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textDim,
 						modifier = Modifier
-							.size(20.dp)
+							.size(22.dp)
 							.rotate(90f),
 					)
 				}
@@ -4913,10 +5148,15 @@ private fun ReaderMovableCapsuleScrubber(
 				color = capsuleBg,
 				shape = horizontalNavShape,
 				border = capsuleBorder,
-				modifier = Modifier.size(42.dp),
+				modifier = Modifier.size(48.dp),
 			) {
 				IconButton(
-					onClick = { if (isRtl) onNextChapter() else onPrevChapter() },
+					onClick = {
+						if (isHapticsEnabled) {
+							NemuriHaptics.click(context, hapticStrength)
+						}
+						if (isRtl) onNextChapter() else onPrevChapter()
+					},
 					enabled = leftEnabled,
 					modifier = Modifier.fillMaxSize(),
 				) {
@@ -4924,7 +5164,7 @@ private fun ReaderMovableCapsuleScrubber(
 						imageVector = Icons.Default.SkipPrevious,
 						contentDescription = if (isRtl) "Next chapter" else "Previous chapter",
 						tint = if (leftEnabled) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textDim,
-						modifier = Modifier.size(20.dp),
+						modifier = Modifier.size(22.dp),
 					)
 				}
 			}
@@ -4935,7 +5175,7 @@ private fun ReaderMovableCapsuleScrubber(
 				border = capsuleBorder,
 				modifier = Modifier
 					.weight(1f)
-					.height(42.dp),
+					.height(50.dp),
 			) {
 				Row(
 					modifier = Modifier
@@ -4949,7 +5189,7 @@ private fun ReaderMovableCapsuleScrubber(
 
 					Text(
 						text = leftLabel,
-						style = MaterialTheme.typography.labelSmall,
+						style = MaterialTheme.typography.labelMedium,
 						fontWeight = if (!isRtl) FontWeight.Bold else FontWeight.Normal,
 						color = if (!isRtl) accentColor else NemuriTheme.colors.textSecondary,
 					)
@@ -4997,7 +5237,7 @@ private fun ReaderMovableCapsuleScrubber(
 								color = horizontalInactiveTrackColor,
 								start = Offset(trackLeft, centerY),
 								end = Offset(trackRight, centerY),
-								strokeWidth = 3.dp.toPx(),
+								strokeWidth = 4.5.dp.toPx(),
 								cap = StrokeCap.Round,
 							)
 							if (isRtl) {
@@ -5005,7 +5245,7 @@ private fun ReaderMovableCapsuleScrubber(
 									color = accentColor,
 									start = Offset(thumbX, centerY),
 									end = Offset(trackRight, centerY),
-									strokeWidth = 3.5.dp.toPx(),
+									strokeWidth = 5.dp.toPx(),
 									cap = StrokeCap.Round,
 								)
 							} else {
@@ -5013,16 +5253,16 @@ private fun ReaderMovableCapsuleScrubber(
 									color = accentColor,
 									start = Offset(trackLeft, centerY),
 									end = Offset(thumbX, centerY),
-									strokeWidth = 3.5.dp.toPx(),
+									strokeWidth = 5.dp.toPx(),
 									cap = StrokeCap.Round,
 								)
 							}
-							val halfThumbH = 9.dp.toPx()
+							val halfThumbH = 11.dp.toPx()
 							drawLine(
 								color = accentColor,
 								start = Offset(thumbX, centerY - halfThumbH),
 								end = Offset(thumbX, centerY + halfThumbH),
-								strokeWidth = 3.5.dp.toPx(),
+								strokeWidth = 5.dp.toPx(),
 								cap = StrokeCap.Round,
 							)
 						}
@@ -5030,7 +5270,7 @@ private fun ReaderMovableCapsuleScrubber(
 
 					Text(
 						text = rightLabel,
-						style = MaterialTheme.typography.labelSmall,
+						style = MaterialTheme.typography.labelMedium,
 						fontWeight = if (isRtl) FontWeight.Bold else FontWeight.Normal,
 						color = if (isRtl) accentColor else NemuriTheme.colors.textSecondary,
 					)
@@ -5041,10 +5281,15 @@ private fun ReaderMovableCapsuleScrubber(
 				color = capsuleBg,
 				shape = horizontalNavShape,
 				border = capsuleBorder,
-				modifier = Modifier.size(42.dp),
+				modifier = Modifier.size(48.dp),
 			) {
 				IconButton(
-					onClick = { if (isRtl) onPrevChapter() else onNextChapter() },
+					onClick = {
+						if (isHapticsEnabled) {
+							NemuriHaptics.click(context, hapticStrength)
+						}
+						if (isRtl) onPrevChapter() else onNextChapter()
+					},
 					enabled = rightEnabled,
 					modifier = Modifier.fillMaxSize(),
 				) {
@@ -5052,7 +5297,7 @@ private fun ReaderMovableCapsuleScrubber(
 						imageVector = Icons.Default.SkipNext,
 						contentDescription = if (isRtl) "Previous chapter" else "Next chapter",
 						tint = if (rightEnabled) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textDim,
-						modifier = Modifier.size(20.dp),
+						modifier = Modifier.size(22.dp),
 					)
 				}
 			}
@@ -5061,7 +5306,7 @@ private fun ReaderMovableCapsuleScrubber(
 
 	if (edge.isVertical) {
 		Row(
-			modifier = dragSnapModifier,
+			modifier = dragSnapModifier.systemGestureExclusion(),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(10.dp),
 		) {

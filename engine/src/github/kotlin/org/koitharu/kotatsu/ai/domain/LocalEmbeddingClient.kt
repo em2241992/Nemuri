@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.EmbeddingEngine
 import com.google.ai.edge.litertlm.EmbeddingEngineConfig
@@ -41,6 +42,15 @@ class LocalEmbeddingClient @Inject constructor(
 	private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 	private var loadedEngine: EmbeddingEngine? = null
 	private var loadedModelPath: String? = null
+
+	init {
+		MemoryTrimmableRegistry.register(
+			object : MemoryTrimmableRegistry.Listener {
+				override fun onTrimMemory(level: Int) = this@LocalEmbeddingClient.onTrimMemory(level)
+				override fun onLowMemory() = release()
+			},
+		)
+	}
 
 	private val vectorCache = Collections.synchronizedMap(
 		object : LinkedHashMap<String, FloatArray>(128, 0.75f, true) {

@@ -142,7 +142,7 @@ val NemuriTypography = Typography(
 		lineHeight = 16.sp,
 	),
 	labelSmall = TextStyle(
-		fontFamily = JetBrainsMonoFamily,
+		fontFamily = InterBodyFamily,
 		fontWeight = FontWeight.Medium,
 		fontSize = 11.sp,
 		lineHeight = 14.sp,

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -57,6 +58,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -80,6 +82,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -98,10 +101,11 @@ import org.koitharu.kotatsu.core.prefs.QuickScrollButtonsMode
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.nemuri.app.browser.CloudFlareActivity
 import org.nemuri.app.browser.NemuriBrowserActivity
+import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.AppTab
 import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.navigation.MangaTransferCache
-import org.nemuri.app.ui.components.CornerSafeCoverProgressBar
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import org.nemuri.app.ui.components.LayoutStudioPrefs
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaComfortableGridCard
@@ -126,6 +130,13 @@ import org.nemuri.app.ui.components.rememberRootTabBottomPadding
 import org.nemuri.app.ui.theme.NemuriTheme
 import org.nemuri.app.ui.theme.nemuriSharedCover
 import org.nemuri.app.ui.theme.yorhaTacticalBrackets
+
+private val FEED_MODE_ORDER = listOf(
+	FeedScreenMode.HUB,
+	FeedScreenMode.UPDATES,
+	FeedScreenMode.GALLERY,
+	FeedScreenMode.FOR_YOU,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -159,6 +170,13 @@ fun FeedScreen(
 	val updatesListState = rememberLazyListState()
 	val galleryGridState = rememberLazyGridState()
 	val forYouListState = rememberLazyListState()
+	val keyboardController = LocalSoftwareKeyboardController.current
+	DismissKeyboardOnScroll(
+		hubListState.isScrollInProgress ||
+			updatesListState.isScrollInProgress ||
+			galleryGridState.isScrollInProgress ||
+			forYouListState.isScrollInProgress,
+	)
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 
@@ -170,6 +188,7 @@ fun FeedScreen(
 						if (hubListState.firstVisibleItemIndex > 30) hubListState.scrollToItem(0) else hubListState.animateScrollToItem(0)
 					} else {
 						runCatching { searchFocusRequester.requestFocus() }
+						keyboardController?.show()
 					}
 				}
 				FeedScreenMode.UPDATES -> {
@@ -177,6 +196,7 @@ fun FeedScreen(
 						if (updatesListState.firstVisibleItemIndex > 30) updatesListState.scrollToItem(0) else updatesListState.animateScrollToItem(0)
 					} else {
 						runCatching { searchFocusRequester.requestFocus() }
+						keyboardController?.show()
 					}
 				}
 				FeedScreenMode.GALLERY -> {
@@ -184,6 +204,7 @@ fun FeedScreen(
 						if (galleryGridState.firstVisibleItemIndex > 30) galleryGridState.scrollToItem(0) else galleryGridState.animateScrollToItem(0)
 					} else {
 						runCatching { searchFocusRequester.requestFocus() }
+						keyboardController?.show()
 					}
 				}
 				FeedScreenMode.FOR_YOU -> {
@@ -191,6 +212,7 @@ fun FeedScreen(
 						if (forYouListState.firstVisibleItemIndex > 30) forYouListState.scrollToItem(0) else forYouListState.animateScrollToItem(0)
 					} else {
 						runCatching { searchFocusRequester.requestFocus() }
+						keyboardController?.show()
 					}
 				}
 			}
@@ -232,70 +254,75 @@ fun FeedScreen(
 				downloadProgress = uiState.updateDownloadProgress,
 				onInstall = viewModel::installAvailableUpdate,
 				onDismiss = viewModel::dismissAvailableUpdate,
+				onOpenDetails = viewModel::openAvailableUpdatePrompt,
 			)
 		}
 
 		// Row 1: 4 Equal-Width Persisted Mode Tabs (Hub | Updates | Gallery | For You)
-		val feedTabs = listOf(
-			org.nemuri.app.ui.components.NemuriSegmentedTabItem(
-				label = "Hub",
-				icon = Icons.Default.Dashboard,
-			),
-			org.nemuri.app.ui.components.NemuriSegmentedTabItem(
-				label = "Updates",
-				icon = Icons.Default.Bolt,
-				badgeCount = uiState.unreadCount,
-			),
-			org.nemuri.app.ui.components.NemuriSegmentedTabItem(
-				label = "Gallery",
-				icon = Icons.Default.GridView,
-			),
-			org.nemuri.app.ui.components.NemuriSegmentedTabItem(
-				label = "For You",
-				icon = Icons.Default.AutoAwesome,
-			),
-		)
-		val modeOrder = listOf(
-			FeedScreenMode.HUB,
-			FeedScreenMode.UPDATES,
-			FeedScreenMode.GALLERY,
-			FeedScreenMode.FOR_YOU,
-		)
+		val feedTabs = remember(uiState.unreadCount) {
+			listOf(
+				org.nemuri.app.ui.components.NemuriSegmentedTabItem(
+					label = "Hub",
+					icon = Icons.Default.Dashboard,
+				),
+				org.nemuri.app.ui.components.NemuriSegmentedTabItem(
+					label = "Updates",
+					icon = Icons.Default.Bolt,
+					badgeCount = uiState.unreadCount,
+				),
+				org.nemuri.app.ui.components.NemuriSegmentedTabItem(
+					label = "Gallery",
+					icon = Icons.Default.GridView,
+				),
+				org.nemuri.app.ui.components.NemuriSegmentedTabItem(
+					label = "For You",
+					icon = Icons.Default.AutoAwesome,
+				),
+			)
+		}
 		org.nemuri.app.ui.components.NemuriSegmentedTabBar(
 			items = feedTabs,
-			selectedIndex = modeOrder.indexOf(uiState.mode).coerceAtLeast(0),
-			onSelect = { idx -> viewModel.setMode(modeOrder[idx]) },
-			modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+			selectedIndex = FEED_MODE_ORDER.indexOf(uiState.mode).coerceAtLeast(0),
+			onSelect = { idx ->
+				NemuriHaptics.tick(context)
+				viewModel.setMode(FEED_MODE_ORDER[idx])
+			},
+			modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
 		)
 
-		// Row 2: Decluttered Full-Width Secondary Filter Chips (All | Unread | Downloaded | Not in Library)
-		LazyRow(
-			modifier = Modifier
-				.fillMaxWidth()
-				.clipToBounds()
-				.padding(vertical = 2.dp),
-			horizontalArrangement = Arrangement.spacedBy(6.dp),
-			verticalAlignment = Alignment.CenterVertically,
-			contentPadding = PaddingValues(horizontal = 14.dp),
-		) {
-			items(FeedSecondaryFilter.entries, key = { it.name }) { filter ->
-				val selected = uiState.secondaryFilter == filter
-				val chipLabel = if (filter == FeedSecondaryFilter.UNREAD && uiState.unreadCount > 0) {
-					"Unread (${uiState.unreadCount})"
-				} else {
-					filter.label
+		// Row 2: Secondary Filter Chips shown only on Updates & Gallery so Hub and For You maximize above-the-fold space
+		if (uiState.mode == FeedScreenMode.UPDATES || uiState.mode == FeedScreenMode.GALLERY) {
+			LazyRow(
+				modifier = Modifier
+					.fillMaxWidth()
+					.clipToBounds()
+					.padding(vertical = 2.dp),
+				horizontalArrangement = Arrangement.spacedBy(6.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				contentPadding = PaddingValues(horizontal = 16.dp),
+			) {
+				items(FeedSecondaryFilter.entries, key = { it.name }) { filter ->
+					val selected = uiState.secondaryFilter == filter
+					val chipLabel = if (filter == FeedSecondaryFilter.UNREAD && uiState.unreadCount > 0) {
+						"Unread (${uiState.unreadCount})"
+					} else {
+						filter.label
+					}
+					FeedFilterChip(
+						label = chipLabel,
+						selected = selected,
+						onClick = {
+							NemuriHaptics.tick(context)
+							viewModel.setSecondaryFilter(filter)
+						},
+					)
 				}
-				FeedFilterChip(
-					label = chipLabel,
-					selected = selected,
-					onClick = { viewModel.setSecondaryFilter(filter) },
-				)
 			}
 		}
 
 		when {
 			!uiState.isLoaded -> {
-				NemuriLoadingState(message = "Loading reading feed…")
+				org.nemuri.app.ui.components.NemuriListSkeleton()
 			}
 
 			uiState.mode == FeedScreenMode.HUB -> {
@@ -309,8 +336,7 @@ fun FeedScreen(
 						listState = hubListState,
 						cornerRadiusDp = layoutPrefs.cardCornerRadiusDp,
 						aspectRatio = layoutPrefs.coverAspectRatio.ratio,
-						swipeEnabled = layoutPrefs.isSwipeActionsEnabled,
-						bottomPadding = actionPillBottomPadding,
+						bottomPadding = baseBottomPadding,
 						onOpenDetails = onOpenDetails,
 						onOpenChapter = onOpenChapter,
 						onResumeReading = onResumeReading,
@@ -336,17 +362,6 @@ fun FeedScreen(
 						onSeeAllUpdates = { viewModel.setMode(FeedScreenMode.UPDATES) },
 						onSeeAllForYou = { viewModel.setMode(FeedScreenMode.FOR_YOU) },
 						onCheckUpdatesNow = viewModel::checkForUpdatesNow,
-						onMarkAllRead = viewModel::markAllRead,
-						onClearReadEntries = viewModel::clearReadFeedEntries,
-						onOpenClearAllDialog = { showClearDialog = true },
-						onDownloadEntry = viewModel::downloadUpdates,
-						onMarkOrDismissEntry = { entry ->
-							if (entry.logItem.isNew) {
-								viewModel.markMangaRead(entry.logItem.manga.id)
-							} else {
-								viewModel.removeLogEntry(entry.logId)
-							}
-						},
 						onEnableSuggestions = viewModel::enablePersonalizedSuggestions,
 						onDismissSuggestions = viewModel::dismissSuggestionsPrompt,
 					)
@@ -887,6 +902,7 @@ fun FeedScreen(
 			confirmButton = {
 				TextButton(
 					onClick = {
+						NemuriHaptics.heavyClick(context)
 						viewModel.clearFeedHistory()
 						showClearDialog = false
 					},
@@ -1055,7 +1071,6 @@ private fun FeedHubView(
 	uiState: FeedUiState,
 	cornerRadiusDp: Int,
 	aspectRatio: Float,
-	swipeEnabled: Boolean,
 	bottomPadding: Dp,
 	onOpenDetails: (Manga, String?) -> Unit,
 	onOpenChapter: (Manga, Long) -> Unit,
@@ -1068,11 +1083,6 @@ private fun FeedHubView(
 	onSeeAllUpdates: () -> Unit,
 	onSeeAllForYou: () -> Unit,
 	onCheckUpdatesNow: () -> Unit,
-	onMarkAllRead: () -> Unit,
-	onClearReadEntries: () -> Unit,
-	onOpenClearAllDialog: () -> Unit,
-	onDownloadEntry: (FeedEntryItem) -> Unit,
-	onMarkOrDismissEntry: (FeedEntryItem) -> Unit,
 	onEnableSuggestions: () -> Unit,
 	onDismissSuggestions: () -> Unit,
 	listState: LazyListState = rememberLazyListState(),
@@ -1114,27 +1124,18 @@ private fun FeedHubView(
 				contentPadding = PaddingValues(top = 8.dp, bottom = bottomPadding),
 				verticalArrangement = Arrangement.spacedBy(18.dp),
 			) {
-				if (uiState.showSuggestionsOptIn) {
-					item(key = "hub_suggestions_optin") {
-						NemuriSuggestionsOptInCard(
-							onEnable = onEnableSuggestions,
-							onDismiss = onDismissSuggestions,
-							modifier = Modifier.padding(horizontal = 16.dp),
-						)
-					}
-				}
-				// 1. Continue Reading Row
+				// 1. Continue Reading Hero Resume Row (Personal)
 				if (uiState.continueReading.isNotEmpty()) {
-					item(key = "hub_continue_header") {
+					item(key = "hub_continue_header", contentType = "section_header") {
 						HubSectionHeader(
 							title = "CONTINUE READING",
-							subtitle = "Tap cover to jump back into your chapter",
+							subtitle = "Tap card to resume • Tap cover for details",
 						)
 					}
-					item(key = "hub_continue_row") {
+					item(key = "hub_continue_row", contentType = "continue_row") {
 						LazyRow(
 							contentPadding = PaddingValues(horizontal = 16.dp),
-							horizontalArrangement = Arrangement.spacedBy(10.dp),
+							horizontalArrangement = Arrangement.spacedBy(12.dp),
 						) {
 							items(uiState.continueReading, key = { "cont:${it.manga.id}" }) { item ->
 								val shareKey = "feed-cont-${item.manga.id}"
@@ -1157,16 +1158,18 @@ private fun FeedHubView(
 					}
 				}
 
-				// 2. Compact Updates Horizontal Cover Carousel ("See all ->" jumps to Updates)
+				// 2. Compact Updates Horizontal Cover Carousel (Personal — inline refresh + "See all →")
 				if (uiState.hubUpdates.isNotEmpty()) {
-					item(key = "hub_updates_header") {
+					item(key = "hub_updates_header", contentType = "section_header") {
 						HubSectionHeader(
 							title = if (uiState.unreadCount > 0) "UPDATES (${uiState.unreadCount} NEW)" else "RECENT UPDATES",
+							onRefreshClick = onCheckUpdatesNow,
+							isRefreshing = uiState.isTrackerRunning,
 							actionLabel = "See all →",
 							onAction = onSeeAllUpdates,
 						)
 					}
-					item(key = "hub_updates_row") {
+					item(key = "hub_updates_row", contentType = "poster_row") {
 						LazyRow(
 							contentPadding = PaddingValues(horizontal = 16.dp),
 							horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1194,61 +1197,33 @@ private fun FeedHubView(
 					}
 				}
 
-				// 3. Prominent "SUGGESTED FOR YOU" Carousel ("See all ->" switches to FeedScreenMode.FOR_YOU)
-				if (uiState.discoveryPreview.isNotEmpty() || (uiState.isDiscoveryLoading && uiState.enabledSources.isNotEmpty())) {
-					item(key = "hub_foryou_header") {
+				// 3. Recently Added Library Row (Personal — grouped above discovery)
+				if (uiState.recentlyAdded.isNotEmpty()) {
+					item(key = "hub_recent_header", contentType = "section_header") {
 						HubSectionHeader(
-							title = "SUGGESTED FOR YOU",
-							subtitle = if (uiState.discoveryGenres.isNotEmpty()) {
-								"Matched to ${uiState.discoveryGenres.take(3).joinToString(", ")}"
-							} else {
-								"Personalized picks across your enabled sources"
-							},
-							actionLabel = "See all →",
-							onAction = onSeeAllForYou,
+							title = "RECENTLY ADDED",
+							subtitle = "Latest titles saved to your library",
 						)
 					}
-					if (uiState.discoveryPreview.isNotEmpty()) {
-						item(key = "hub_foryou_row") {
-							LazyRow(
-								contentPadding = PaddingValues(horizontal = 16.dp),
-								horizontalArrangement = Arrangement.spacedBy(10.dp),
-							) {
-								items(uiState.discoveryPreview, key = { "fy_prev:${it.manga.id}" }) { rec ->
-									val shareKey = "feed-fy-prev-${rec.manga.id}"
-									HubDiscoveryPosterCard(
-										manga = rec.manga,
-										subtitle = rec.reasonLabel,
-										inLibrary = rec.inLibrary,
-										cornerRadiusDp = cornerRadiusDp,
-										aspectRatio = aspectRatio,
-										sharedCoverKey = shareKey,
-										onClick = {
-											MangaTransferCache.put(rec.manga)
-											onOpenDetails(rec.manga, shareKey)
-										},
-									)
-								}
-							}
-						}
-					} else {
-						item(key = "hub_foryou_loading") {
-							Row(
-								modifier = Modifier
-									.fillMaxWidth()
-									.padding(horizontal = 16.dp, vertical = 6.dp),
-								verticalAlignment = Alignment.CenterVertically,
-								horizontalArrangement = Arrangement.spacedBy(8.dp),
-							) {
-								CircularProgressIndicator(
-									color = NemuriTheme.colors.cyan,
-									strokeWidth = 2.dp,
-									modifier = Modifier.size(14.dp),
-								)
-								Text(
-									text = "Curating personalized suggestions…",
-									style = MaterialTheme.typography.bodySmall,
-									color = NemuriTheme.colors.textMuted,
+					item(key = "hub_recent_row", contentType = "poster_row") {
+						LazyRow(
+							contentPadding = PaddingValues(horizontal = 16.dp),
+							horizontalArrangement = Arrangement.spacedBy(10.dp),
+						) {
+							items(uiState.recentlyAdded, key = { "rec:${it.id}" }) { manga ->
+								val shareKey = "feed-rec-${manga.id}"
+								HubDiscoveryPosterCard(
+									manga = manga,
+									subtitle = null,
+									inLibrary = false,
+									persistShelfThumb = true,
+									cornerRadiusDp = cornerRadiusDp,
+									aspectRatio = aspectRatio,
+									sharedCoverKey = shareKey,
+									onClick = {
+										MangaTransferCache.put(manga)
+										onOpenDetails(manga, shareKey)
+									},
 								)
 							}
 						}
@@ -1411,32 +1386,70 @@ private fun FeedHubView(
 					}
 				}
 
-				// 5. Recently Added Library Row
-				if (uiState.recentlyAdded.isNotEmpty()) {
-					item(key = "hub_recent_header") {
-						HubSectionHeader(
-							title = "RECENTLY ADDED",
-							subtitle = "Latest titles saved to your library",
+				// 5. Cold Discovery: Suggestions Opt-In Card + "SUGGESTED FOR YOU" Carousel
+				if (uiState.showSuggestionsOptIn) {
+					item(key = "hub_suggestions_optin", contentType = "hub_suggestions_opt_in") {
+						NemuriSuggestionsOptInCard(
+							onEnable = onEnableSuggestions,
+							onDismiss = onDismissSuggestions,
+							modifier = Modifier.padding(horizontal = 16.dp),
 						)
 					}
-					item(key = "hub_recent_row") {
-						LazyRow(
-							contentPadding = PaddingValues(horizontal = 16.dp),
-							horizontalArrangement = Arrangement.spacedBy(10.dp),
-						) {
-							items(uiState.recentlyAdded, key = { "rec:${it.id}" }) { manga ->
-								val shareKey = "feed-rec-${manga.id}"
-								HubDiscoveryPosterCard(
-									manga = manga,
-									subtitle = null,
-									inLibrary = false,
-									cornerRadiusDp = cornerRadiusDp,
-									aspectRatio = aspectRatio,
-									sharedCoverKey = shareKey,
-									onClick = {
-										MangaTransferCache.put(manga)
-										onOpenDetails(manga, shareKey)
-									},
+				}
+				if (uiState.discoveryPreview.isNotEmpty() || (uiState.isDiscoveryLoading && uiState.enabledSources.isNotEmpty())) {
+					item(key = "hub_foryou_header", contentType = "hub_section_header") {
+						HubSectionHeader(
+							title = "SUGGESTED FOR YOU",
+							subtitle = if (uiState.discoveryGenres.isNotEmpty()) {
+								"Matched to ${uiState.discoveryGenres.take(3).joinToString(", ")}"
+							} else {
+								"Personalized picks across your enabled sources"
+							},
+							actionLabel = "See all →",
+							onAction = onSeeAllForYou,
+						)
+					}
+					if (uiState.discoveryPreview.isNotEmpty()) {
+						item(key = "hub_foryou_row", contentType = "hub_discovery_row") {
+							LazyRow(
+								contentPadding = PaddingValues(horizontal = 16.dp),
+								horizontalArrangement = Arrangement.spacedBy(10.dp),
+							) {
+								items(uiState.discoveryPreview, key = { "fy_prev:${it.manga.id}" }) { rec ->
+									val shareKey = "feed-fy-prev-${rec.manga.id}"
+									HubDiscoveryPosterCard(
+										manga = rec.manga,
+										subtitle = rec.reasonLabel,
+										inLibrary = rec.inLibrary,
+										cornerRadiusDp = cornerRadiusDp,
+										aspectRatio = aspectRatio,
+										sharedCoverKey = shareKey,
+										onClick = {
+											MangaTransferCache.put(rec.manga)
+											onOpenDetails(rec.manga, shareKey)
+										},
+									)
+								}
+							}
+						}
+					} else {
+						item(key = "hub_foryou_loading", contentType = "hub_discovery_loading") {
+							Row(
+								modifier = Modifier
+									.fillMaxWidth()
+									.padding(horizontal = 16.dp, vertical = 6.dp),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								CircularProgressIndicator(
+									color = NemuriTheme.colors.cyan,
+									strokeWidth = 2.dp,
+									modifier = Modifier.size(14.dp),
+								)
+								Text(
+									text = "Curating personalized suggestions…",
+									style = MaterialTheme.typography.bodySmall,
+									color = NemuriTheme.colors.textMuted,
 								)
 							}
 						}
@@ -1448,18 +1461,6 @@ private fun FeedHubView(
 		NemuriListNavigationOverlay(
 			adapter = scrollAdapter,
 			hasBottomDock = true,
-			bottomCenterAccessory = {
-				FeedThumbActionPill(
-					isTrackerRunning = uiState.isTrackerRunning,
-					unreadCount = uiState.unreadCount,
-					readFeedCount = uiState.readFeedCount,
-					showClearWhenAllUnread = false,
-					onCheckNow = onCheckUpdatesNow,
-					onMarkAllRead = onMarkAllRead,
-					onClearRead = onClearReadEntries,
-					onOpenClearAllDialog = onOpenClearAllDialog,
-				)
-			},
 		)
 	}
 }
@@ -1544,7 +1545,7 @@ private fun FeedUpdatesListView(
 						)
 					}
 
-					items(entries, key = { it.logId }) { entry ->
+					items(entries, key = { it.logId }, contentType = { "feed_entry_row" }) { entry ->
 						val shareKey = "feed-upd-${entry.logId}"
 						Box(modifier = Modifier.animateItem()) {
 							if (swipeEnabled) {
@@ -1688,7 +1689,7 @@ private fun FeedGalleryStreamView(
 			horizontalArrangement = Arrangement.spacedBy(gridGap),
 			verticalArrangement = Arrangement.spacedBy(gridGap),
 		) {
-			items(uiState.galleryEntries, key = { "gal:${it.logId}" }) { entry ->
+			items(uiState.galleryEntries, key = { "gal:${it.logId}" }, contentType = { "gallery_card" }) { entry ->
 				val manga = entry.logItem.manga
 				val isNew = entry.logItem.isNew
 				val shareKey = "feed-gal-${entry.logId}"
@@ -2171,7 +2172,7 @@ private fun HubSectionHeader(
 	Row(
 		modifier = Modifier
 			.fillMaxWidth()
-			.padding(horizontal = 14.dp),
+			.padding(horizontal = 16.dp),
 		verticalAlignment = Alignment.CenterVertically,
 		horizontalArrangement = Arrangement.SpaceBetween,
 	) {
@@ -2360,95 +2361,120 @@ private fun HubUpdatePosterCard(
 private fun ContinueReadingCard(
 	item: ContinueReadingItem,
 	cornerRadiusDp: Int,
-	aspectRatio: Float,
+	@Suppress("UNUSED_PARAMETER") aspectRatio: Float,
 	sharedCoverKey: String,
 	onResume: () -> Unit,
 	onOpenDetails: () -> Unit,
 ) {
-	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
-	val coverShape = NemuriTheme.shape(safeCorner.dp)
-	Column(
+	val isSharp = NemuriTheme.isSharpTacticalGeometry
+	val safeCorner = if (isSharp) 0 else cornerRadiusDp.coerceIn(0, 16)
+	val cardShape = NemuriTheme.shape(safeCorner.dp)
+	val thumbCorner = if (isSharp) 0 else (safeCorner - 4).coerceIn(4, 12)
+	val thumbShape = NemuriTheme.shape(thumbCorner.dp)
+	Surface(
+		color = NemuriTheme.colors.card,
+		shape = cardShape,
+		border = BorderStroke(
+			1.dp,
+			if (isSharp) NemuriTheme.colors.border else NemuriTheme.colors.border.copy(alpha = 0.42f),
+		),
 		modifier = Modifier
-			.width(128.dp)
+			.width(248.dp)
+			.height(106.dp)
+			.clip(cardShape)
 			.clickable(onClick = onResume),
-		verticalArrangement = Arrangement.spacedBy(6.dp),
 	) {
-		Box(
+		Row(
 			modifier = Modifier
-				.fillMaxWidth()
-				.aspectRatio(aspectRatio)
-				.clip(coverShape)
-				.border(1.dp, NemuriTheme.colors.border, coverShape),
+				.fillMaxSize()
+				.padding(9.dp),
+			horizontalArrangement = Arrangement.spacedBy(11.dp),
+			verticalAlignment = Alignment.CenterVertically,
 		) {
 			MangaCoverImage(
 				manga = item.manga,
 				coverUrl = item.manga.coverUrl,
+				persistShelfThumb = true,
 				modifier = Modifier
-					.fillMaxSize()
-					.nemuriSharedCover(sharedCoverKey, safeCorner.dp),
+					.size(width = 62.dp, height = 88.dp)
+					.clip(thumbShape)
+					.nemuriSharedCover(sharedCoverKey, thumbCorner.dp)
+					.clickable(onClick = onOpenDetails),
 			)
-			Surface(
-				color = NemuriTheme.colors.dock.copy(alpha = 0.90f),
-				shape = NemuriTheme.pillShape(),
+			Column(
 				modifier = Modifier
-					.align(Alignment.BottomEnd)
-					.padding(
-						end = cornerSafeBadgeInset(safeCorner),
-						bottom = cornerSafeBadgeInset(safeCorner) + 6.dp,
-					)
-					.border(0.8.dp, NemuriTheme.colors.border, NemuriTheme.pillShape()),
+					.weight(1f)
+					.fillMaxHeight(),
+				verticalArrangement = Arrangement.SpaceBetween,
 			) {
-				Row(
-					modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(3.dp),
-				) {
-					Icon(
-						imageVector = Icons.Default.PlayArrow,
-						contentDescription = "Resume",
-						tint = NemuriTheme.colors.cyan,
-						modifier = Modifier.size(12.dp),
+				Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+					Text(
+						text = item.manga.title,
+						style = MaterialTheme.typography.titleSmall,
+						fontWeight = FontWeight.Bold,
+						color = NemuriTheme.colors.textPrimary,
+						maxLines = 2,
+						overflow = TextOverflow.Ellipsis,
 					)
 					Text(
-						text = item.progressPercentLabel,
+						text = item.sourceTitle,
 						style = MaterialTheme.typography.labelSmall,
-						fontSize = 10.sp,
-						color = NemuriTheme.colors.textPrimary,
+						color = NemuriTheme.colors.textMuted,
 						maxLines = 1,
-						softWrap = false,
+						overflow = TextOverflow.Ellipsis,
 					)
 				}
+				Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+					LinearProgressIndicator(
+						progress = { item.progressBarFraction.coerceIn(0.04f, 1f) },
+						color = NemuriTheme.colors.cyan,
+						trackColor = NemuriTheme.colors.surfaceElevated,
+						modifier = Modifier
+							.fillMaxWidth()
+							.height(4.dp)
+							.clip(NemuriTheme.pillShape()),
+					)
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.SpaceBetween,
+						verticalAlignment = Alignment.CenterVertically,
+					) {
+						Text(
+							text = item.progressPercentLabel,
+							style = MaterialTheme.typography.labelSmall,
+							fontWeight = FontWeight.SemiBold,
+							color = NemuriTheme.colors.cyan,
+							maxLines = 1,
+							softWrap = false,
+						)
+						Surface(
+							color = NemuriTheme.colors.tealContainer,
+							shape = NemuriTheme.pillShape(),
+						) {
+							Row(
+								modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.spacedBy(2.dp),
+							) {
+								Icon(
+									imageVector = Icons.Default.PlayArrow,
+									contentDescription = "Resume",
+									tint = NemuriTheme.colors.cyan,
+									modifier = Modifier.size(12.dp),
+								)
+								Text(
+									text = "Resume",
+									style = MaterialTheme.typography.labelSmall,
+									fontWeight = FontWeight.SemiBold,
+									color = NemuriTheme.colors.cyan,
+									maxLines = 1,
+									softWrap = false,
+								)
+							}
+						}
+					}
+				}
 			}
-			CornerSafeCoverProgressBar(
-				progress = item.progressBarFraction.coerceIn(0.04f, 1f),
-				cornerRadiusDp = safeCorner,
-				fillColor = NemuriTheme.colors.cyan,
-				modifier = Modifier.align(Alignment.BottomCenter),
-			)
-		}
-		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.clip(NemuriTheme.shape(8.dp))
-				.clickable(onClick = onOpenDetails)
-				.padding(horizontal = 2.dp),
-			verticalArrangement = Arrangement.spacedBy(2.dp),
-		) {
-			Text(
-				text = item.manga.title,
-				style = MaterialTheme.typography.labelMedium,
-				color = NemuriTheme.colors.textPrimary,
-				minLines = 2,
-				maxLines = 2,
-				overflow = TextOverflow.Ellipsis,
-			)
-			Text(
-				text = item.sourceTitle,
-				style = MaterialTheme.typography.labelSmall,
-				color = NemuriTheme.colors.textDim,
-				maxLines = 1,
-				overflow = TextOverflow.Ellipsis,
-			)
 		}
 	}
 }
@@ -2461,6 +2487,7 @@ private fun HubDiscoveryPosterCard(
 	cornerRadiusDp: Int,
 	aspectRatio: Float,
 	sharedCoverKey: String,
+	persistShelfThumb: Boolean = false,
 	onClick: () -> Unit,
 ) {
 	val safeCorner = if (NemuriTheme.isSharpTacticalGeometry) 0 else cornerRadiusDp.coerceIn(0, 24)
@@ -2485,6 +2512,7 @@ private fun HubDiscoveryPosterCard(
 			MangaCoverImage(
 				manga = manga,
 				coverUrl = manga.coverUrl,
+				persistShelfThumb = persistShelfThumb,
 				modifier = Modifier
 					.fillMaxSize()
 					.nemuriSharedCover(sharedCoverKey, safeCorner.dp),
@@ -2592,7 +2620,11 @@ private fun FeedEntryCard(
 			.fillMaxWidth()
 			.border(
 				1.dp,
-				if (isNew) NemuriTheme.colors.cyan.copy(alpha = 0.45f) else NemuriTheme.colors.border,
+				when {
+					isNew -> NemuriTheme.colors.cyan.copy(alpha = 0.45f)
+					NemuriTheme.isSharpTacticalGeometry -> NemuriTheme.colors.border
+					else -> NemuriTheme.colors.border.copy(alpha = 0.42f)
+				},
 				cardShape,
 			)
 			.clip(cardShape)

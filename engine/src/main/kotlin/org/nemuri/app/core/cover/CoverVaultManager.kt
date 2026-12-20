@@ -32,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -176,7 +177,6 @@ class CoverVaultManager @Inject constructor(
 			passiveFlushJob = scope.launch {
 				delay(2_500L)
 				persistPalettesSnapshot()
-				refreshStats()
 			}
 		}
 	}
@@ -510,6 +510,8 @@ class CoverVaultManager @Inject constructor(
 		val dest = thumbFileForHash(hash)
 		dest.parentFile?.mkdirs()
 		val tmp = File(dest.parentFile, "$hash.tmp")
+		val prevFile = thumbIndex[hash]
+		val prevBytes = prevFile?.takeIf { it.isFile }?.length() ?: 0L
 		return try {
 			val palette = extractVerticalGradient(scaled)
 			FileOutputStream(tmp).use { out ->
@@ -521,8 +523,15 @@ class CoverVaultManager @Inject constructor(
 				tmp.copyTo(dest, overwrite = true)
 				tmp.delete()
 			}
+			val newBytes = dest.length()
 			thumbIndex[hash] = dest
 			paletteCache[hash] = palette
+			_stats.update { s ->
+				s.copy(
+					shelfThumbBytes = (s.shelfThumbBytes - prevBytes + newBytes).coerceAtLeast(0L),
+					shelfThumbCount = if (prevFile == null) s.shelfThumbCount + 1 else s.shelfThumbCount,
+				)
+			}
 			if (persistNow) {
 				persistPalettesSnapshot()
 			}

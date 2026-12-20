@@ -1,11 +1,18 @@
 package org.nemuri.app
 
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -30,7 +37,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
@@ -44,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -63,7 +70,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
+import java.io.File
+import org.koitharu.kotatsu.core.github.AppVersion
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.reader.ui.ReaderState
 import org.nemuri.app.core.cache.CacheQuotaTrimmer
@@ -94,6 +105,7 @@ import org.nemuri.app.ui.components.NemuriClassicBottomBar
 import org.nemuri.app.ui.components.NemuriFloatingDockBar
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.components.NemuriNavigationRail
+import org.nemuri.app.ui.components.NemuriUpdatePromptDialog
 import org.nemuri.app.ui.components.rememberObservedLayoutStudioPrefs
 import org.nemuri.app.ui.components.rememberRootTabBottomPadding
 import org.nemuri.app.ui.details.MangaDetailsScreen
@@ -223,6 +235,7 @@ class MainActivity : FragmentActivity() {
 						navController = navController,
 						shellState = shellState,
 						shellViewModel = shellViewModel,
+						isAppLocked = isAppLocked,
 					)
 					if (isResolvingExternalLink && !isAppLocked) {
 						Box(
@@ -271,9 +284,102 @@ private fun NemuriAppRoot(
 	navController: NemuriNavController,
 	shellState: NemuriShellUiState,
 	shellViewModel: NemuriShellViewModel,
+	isAppLocked: Boolean,
 ) {
 	val context = LocalContext.current
 	val isWideLayout = LocalConfiguration.current.screenWidthDp >= 700
+	val updatePromptVersion by shellViewModel.updatePromptVersion.collectAsStateWithLifecycle()
+	val isDownloadingAppUpdate by shellViewModel.isDownloadingAppUpdate.collectAsStateWithLifecycle()
+	val appUpdateDownloadProgress by shellViewModel.appUpdateDownloadProgress.collectAsStateWithLifecycle()
+	val appUpdateDownloadedBytes by shellViewModel.appUpdateDownloadedBytes.collectAsStateWithLifecycle()
+	val pendingAppInstall by shellViewModel.pendingAppInstall.collectAsStateWithLifecycle()
+	var awaitingUnknownSourcesApk by remember { mutableStateOf<Pair<AppVersion, File>?>(null) }
+	var canInstallUnknownApps by remember {
+		mutableStateOf(
+			Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+				runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true),
+		)
+	}
+	LaunchedEffect(updatePromptVersion?.id) {
+		canInstallUnknownApps = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+			runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+	}
+
+	@Suppress("DEPRECATION")
+	fun launchAppUpdateInstaller(apkFile: File) {
+		val mimeApk = "application/vnd.android.package-archive"
+		val apkUri = runCatching {
+			FileProvider.getUriForFile(context, "${context.packageName}.files", apkFile)
+		}.getOrElse { err ->
+			shellViewModel.showToast(err.localizedMessage ?: "Unable to prepare update APK")
+			return
+		}
+		val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
+			.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			.setDataAndType(apkUri, mimeApk)
+			.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+		val installerTargets = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+		installerTargets.firstOrNull { info ->
+			val pkg = info.activityInfo?.packageName ?: return@firstOrNull false
+			pkg.contains("packageinstaller", ignoreCase = true) ||
+				pkg.contains("package.installer", ignoreCase = true)
+		}?.activityInfo?.packageName?.let(intent::setPackage)
+		for (info in installerTargets) {
+			val targetPkg = info.activityInfo?.packageName ?: continue
+			runCatching { context.grantUriPermission(targetPkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+		}
+		runCatching {
+			context.startActivity(intent)
+		}.onFailure {
+			val fallback = Intent(Intent.ACTION_VIEW)
+				.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+				.setDataAndType(apkUri, mimeApk)
+			val fallbackTargets = context.packageManager.queryIntentActivities(fallback, PackageManager.MATCH_DEFAULT_ONLY)
+			for (info in fallbackTargets) {
+				val targetPkg = info.activityInfo?.packageName ?: continue
+				runCatching { context.grantUriPermission(targetPkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+			}
+			runCatching {
+				context.startActivity(fallback)
+			}.onFailure { fallbackErr ->
+				shellViewModel.showToast(fallbackErr.localizedMessage ?: "Unable to open Android package installer")
+			}
+		}
+	}
+
+	val unknownSourcesLauncher = rememberLauncherForActivityResult(
+		ActivityResultContracts.StartActivityForResult(),
+	) {
+		val pending = awaitingUnknownSourcesApk ?: return@rememberLauncherForActivityResult
+		awaitingUnknownSourcesApk = null
+		val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+			runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+		canInstallUnknownApps = granted
+		if (granted) {
+			launchAppUpdateInstaller(pending.second)
+		} else {
+			shellViewModel.showToast("Allow 'Install unknown apps' for Nemuri to finish updating")
+		}
+	}
+
+	LaunchedEffect(pendingAppInstall) {
+		val pending = pendingAppInstall ?: return@LaunchedEffect
+		shellViewModel.consumePendingAppInstall()
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+			awaitingUnknownSourcesApk = pending
+			shellViewModel.showToast("Allow 'Install unknown apps' for Nemuri to install the update")
+			val permIntent = Intent(
+				Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+				"package:${context.packageName}".toUri(),
+			)
+			runCatching { unknownSourcesLauncher.launch(permIntent) }.onFailure {
+				awaitingUnknownSourcesApk = null
+				shellViewModel.showToast("Unable to open unknown app sources settings")
+			}
+		} else {
+			launchAppUpdateInstaller(pending.second)
+		}
+	}
 	val rawDestination = navController.currentDestination
 	val effectiveDestination = if (!shellState.isOnboardingCompleted) {
 		AppDestination.Onboarding
@@ -311,6 +417,7 @@ private fun NemuriAppRoot(
 				NemuriHaptics.tick(context)
 				tabReselectFlow.tryEmit(clickedTab)
 			} else {
+				NemuriHaptics.tick(context)
 				navController.selectTab(clickedTab)
 			}
 		}
@@ -918,6 +1025,34 @@ private fun NemuriAppRoot(
 					applyNavBarPadding = false,
 					modifier = Modifier.align(Alignment.BottomCenter),
 				)
+
+				val promptVersion = updatePromptVersion
+				if (promptVersion != null && !isOnboardingActive && !isAppLocked) {
+					val needsInstallPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canInstallUnknownApps
+					val isApkReady by produceState(
+						initialValue = false,
+						key1 = promptVersion.id,
+						key2 = isDownloadingAppUpdate,
+					) {
+						value = withContext(Dispatchers.IO) {
+							shellViewModel.isUpdateApkCached(promptVersion)
+						}
+					}
+					NemuriUpdatePromptDialog(
+						version = promptVersion,
+						installedVersionName = BuildConfig.VERSION_NAME,
+						isDebugBuild = BuildConfig.DEBUG || context.packageName.endsWith(".debug"),
+						isApkReady = isApkReady,
+						needsInstallPermission = needsInstallPerm,
+						isDownloading = isDownloadingAppUpdate,
+						downloadProgress = appUpdateDownloadProgress,
+						downloadedBytes = appUpdateDownloadedBytes,
+						onDownloadAndInstall = { shellViewModel.startAppUpdateInstall(promptVersion) },
+						onCancelDownload = shellViewModel::cancelAppUpdateDownload,
+						onLater = shellViewModel::snoozeAppUpdatePrompt,
+						onSkipVersion = { shellViewModel.skipAppUpdateVersion(promptVersion) },
+					)
+				}
 			}
 		}
 	}

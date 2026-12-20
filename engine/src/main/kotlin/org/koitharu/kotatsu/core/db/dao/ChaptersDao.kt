@@ -37,6 +37,16 @@ abstract class ChaptersDao {
 		@ColumnInfo(name = "chapters_count") val chaptersCount: Int,
 	)
 
+	@Query("SELECT manga_id, chapter_id, number, `index` FROM chapters WHERE chapter_id IN (:chapterIds)")
+	abstract suspend fun findMetaByChapterIds(chapterIds: Collection<Long>): List<ChapterMetaTuple>
+
+	data class ChapterMetaTuple(
+		@ColumnInfo(name = "manga_id") val mangaId: Long,
+		@ColumnInfo(name = "chapter_id") val chapterId: Long,
+		@ColumnInfo(name = "number") val number: Float,
+		@ColumnInfo(name = "index") val index: Int,
+	)
+
 	@Query("DELETE FROM chapters WHERE manga_id = :mangaId")
 	abstract suspend fun deleteAll(mangaId: Long)
 

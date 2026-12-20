@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.nemuri.app.BuildConfig
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.github.AppUpdateRepository
 import org.koitharu.kotatsu.core.github.AppVersion
@@ -758,24 +759,27 @@ class SettingsViewModel @Inject constructor(
 		viewModelScope.launch(Dispatchers.IO) {
 			isCheckingAppUpdateFlow.value = true
 			appUpdateStatusFlow.value = "Checking GitHub releases…"
-			val update = appUpdateRepository.fetchUpdate(force = true)
+			appUpdateRepository.fetchUpdateResult(force = true)
+				.onSuccess { update ->
+					if (update != null) {
+						appUpdateStatusFlow.value = "Update available: v${update.name}"
+						appUpdateRepository.openUpdatePrompt(update)
+					} else {
+						appUpdateStatusFlow.value = "Up to date (v${BuildConfig.VERSION_NAME})"
+						toastManager.show("Nemuri is up to date")
+					}
+				}
+				.onFailure { err ->
+					val msg = err.localizedMessage ?: "Network error"
+					appUpdateStatusFlow.value = "Update check failed: $msg"
+					toastManager.show("Update check failed: $msg")
+				}
 			isCheckingAppUpdateFlow.value = false
-			if (update != null) {
-				appUpdateStatusFlow.value = "Update available: v${update.name}"
-				toastManager.show("Update available: v${update.name}")
-			} else {
-				appUpdateStatusFlow.value = "You are on the latest release"
-				toastManager.show("Nemuri is up to date")
-			}
 		}
 	}
 
 	fun installAvailableAppUpdate() {
 		val update = appUpdateRepository.observeAvailableUpdate().value ?: return
-		viewModelScope.launch(Dispatchers.IO) {
-			appUpdateRepository.downloadAndInstallUpdate(update).onFailure { err ->
-				toastManager.show(err.localizedMessage ?: "Failed to download update")
-			}
-		}
+		appUpdateRepository.openUpdatePrompt(update)
 	}
 }

@@ -7,21 +7,25 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
+import org.koitharu.kotatsu.core.github.AppUpdateRepository
+import org.koitharu.kotatsu.core.github.AppVersion
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ColorScheme
@@ -66,7 +70,8 @@ class NemuriShellViewModel @Inject constructor(
 	trackingRepository: TrackingRepository,
 	extensionStoreManager: ExtensionStoreManager,
 	historyRepository: HistoryRepository,
-	favouritesRepositoryProvider: Provider<FavouritesRepository>,
+	private val favouritesRepositoryProvider: Provider<FavouritesRepository>,
+	private val appUpdateRepository: AppUpdateRepository,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
@@ -87,6 +92,12 @@ class NemuriShellViewModel @Inject constructor(
 		super.onCleared()
 	}
 
+	val updatePromptVersion: StateFlow<AppVersion?> = appUpdateRepository.observeUpdatePromptVersion()
+	val isDownloadingAppUpdate: StateFlow<Boolean> = appUpdateRepository.observeIsDownloading()
+	val appUpdateDownloadProgress: StateFlow<Float?> = appUpdateRepository.observeDownloadProgress()
+	val appUpdateDownloadedBytes: StateFlow<Long> = appUpdateRepository.observeDownloadedBytes()
+	val pendingAppInstall: StateFlow<Pair<AppVersion, File>?> = appUpdateRepository.observePendingInstall()
+
 	init {
 		viewModelScope.launch(Dispatchers.IO) {
 			if (!settings.hasOnboardingDecisionRecorded) {
@@ -100,6 +111,10 @@ class NemuriShellViewModel @Inject constructor(
 				}
 				onboardingGuardResolved.value = true
 			}
+		}
+		viewModelScope.launch(Dispatchers.IO) {
+			delay(1_800L)
+			appUpdateRepository.fetchUpdateResult(force = false)
 		}
 	}
 
@@ -143,6 +158,8 @@ class NemuriShellViewModel @Inject constructor(
 		)
 	}
 
+	private val lastSyncedShortcutKey = AtomicReference<Pair<List<Long>, Boolean>?>(null)
+
 	val uiState: StateFlow<NemuriShellUiState> = combine(
 		prefStateFlow,
 		contentStatsFlow,
@@ -158,6 +175,17 @@ class NemuriShellViewModel @Inject constructor(
 			recentReads = content.recentReads,
 		)
 	}
+		.onEach { state ->
+			val key = state.recentReads.take(3).map { it.id } to state.isIncognito
+			if (lastSyncedShortcutKey.getAndSet(key) != key) {
+				NemuriLauncherShortcuts.syncRecentReadShortcuts(
+					context = appContext,
+					recentReads = state.recentReads,
+					isIncognito = state.isIncognito,
+					resolveCoverFile = { manga -> coverVaultManagerProvider.get().getShelfThumbFile(manga.coverUrl) },
+				)
+			}
+		}
 		.flowOn(Dispatchers.IO)
 		.stateIn(
 			scope = viewModelScope,
@@ -167,11 +195,7 @@ class NemuriShellViewModel @Inject constructor(
 				isAmoled = settings.isAmoledTheme,
 				colorScheme = settings.colorScheme,
 				isIncognito = settings.isIncognitoModeEnabled,
-				isOnboardingCompleted = if (settings.hasOnboardingDecisionRecorded) {
-					settings.isOnboardingCompleted
-				} else {
-					true
-				},
+				isOnboardingCompleted = if (settings.hasOnboardingDecisionRecorded) settings.isOnboardingCompleted else true,
 			),
 		)
 
@@ -193,27 +217,39 @@ class NemuriShellViewModel @Inject constructor(
 		toastManager.show(message)
 	}
 
+	fun isUpdateApkCached(version: AppVersion): Boolean = appUpdateRepository.isApkCachedAndValid(version)
+
+	fun startAppUpdateInstall(version: AppVersion) {
+		viewModelScope.launch(Dispatchers.IO) {
+			appUpdateRepository.downloadAndInstallUpdate(version).onFailure { err ->
+				if (err !is CancellationException) {
+					toastManager.show(err.localizedMessage ?: "Failed to download update")
+				}
+			}
+		}
+	}
+
+	fun cancelAppUpdateDownload() {
+		appUpdateRepository.cancelDownload()
+	}
+
+	fun snoozeAppUpdatePrompt() {
+		appUpdateRepository.snoozeUpdatePrompt()
+	}
+
+	fun skipAppUpdateVersion(version: AppVersion) {
+		appUpdateRepository.dismissUpdate(version.id)
+	}
+
+	fun consumePendingAppInstall() {
+		appUpdateRepository.consumePendingInstall()
+	}
+
 	suspend fun resolveShortcutManga(mangaId: Long): Manga? {
 		if (mangaId == 0L) return null
 		uiState.value.recentReads.firstOrNull { it.id == mangaId }?.let { return it }
 		return withContext(Dispatchers.IO) {
 			runCatching { mangaDataRepository.findMangaById(mangaId, withChapters = false) }.getOrNull()
-		}
-	}
-
-	init {
-		viewModelScope.launch(Dispatchers.IO) {
-			uiState
-				.map { state -> state.recentReads.take(3).map { it.id } to state.isIncognito }
-				.distinctUntilChanged()
-				.collect { (_, isIncognito) ->
-					NemuriLauncherShortcuts.syncRecentReadShortcuts(
-						context = appContext,
-						recentReads = uiState.value.recentReads,
-						isIncognito = isIncognito,
-						resolveCoverFile = { manga -> coverVaultManagerProvider.get().getShelfThumbFile(manga.coverUrl) },
-					)
-				}
 		}
 	}
 

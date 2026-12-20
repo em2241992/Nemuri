@@ -1,14 +1,17 @@
 package org.koitharu.kotatsu.core.github
 
 import android.content.Context
-import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -26,6 +29,8 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -41,8 +46,17 @@ class AppUpdateRepository @Inject constructor(
 ) {
 
 	private val availableUpdate = MutableStateFlow<AppVersion?>(null)
+	private val updatePromptVersion = MutableStateFlow<AppVersion?>(null)
 	private val downloadProgress = MutableStateFlow<Float?>(null)
+	private val downloadedBytes = MutableStateFlow(0L)
 	private val isDownloading = MutableStateFlow(false)
+	private val pendingInstall = MutableStateFlow<Pair<AppVersion, File>?>(null)
+	private val activeDownloadCall = AtomicReference<Call?>(null)
+	private val wasUserCancelled = AtomicBoolean(false)
+	private val fetchMutex = Mutex()
+
+	@Volatile
+	private var promptedVersionIdInSession: Long = 0L
 
 	private val configuredRepo: String = context.getString(R.string.github_updates_repo).trim()
 	private val releasesUrl = buildString {
@@ -59,16 +73,63 @@ class AppUpdateRepository @Inject constructor(
 
 	fun observeAvailableUpdate() = availableUpdate.asStateFlow()
 
+	fun observeUpdatePromptVersion() = updatePromptVersion.asStateFlow()
+
 	fun observeDownloadProgress() = downloadProgress.asStateFlow()
 
+	fun observeDownloadedBytes() = downloadedBytes.asStateFlow()
+
 	fun observeIsDownloading() = isDownloading.asStateFlow()
+
+	fun observePendingInstall() = pendingInstall.asStateFlow()
+
+	fun openUpdatePrompt(version: AppVersion) {
+		promptedVersionIdInSession = version.id
+		updatePromptVersion.value = version
+	}
+
+	fun snoozeUpdatePrompt() {
+		updatePromptVersion.value = null
+	}
+
+	fun consumePendingInstall() {
+		pendingInstall.value = null
+	}
+
+	fun cancelDownload() {
+		wasUserCancelled.set(true)
+		activeDownloadCall.getAndSet(null)?.cancel()
+	}
 
 	fun dismissUpdate(versionId: Long) {
 		settings.dismissedUpdateId = versionId
 		if (availableUpdate.value?.id == versionId) {
 			availableUpdate.value = null
 		}
+		if (updatePromptVersion.value?.id == versionId) {
+			updatePromptVersion.value = null
+		}
 	}
+
+	fun isApkCachedAndValid(version: AppVersion): Boolean {
+		val apkFile = File(File(context.cacheDir, "updates"), "nemuri-${version.id}.apk")
+		if (!apkFile.isFile || apkFile.length() <= 0L) return false
+		if (version.apkSize > 0L && apkFile.length() != version.apkSize) return false
+		return isValidUpdateApk(apkFile)
+	}
+
+	@Suppress("DEPRECATION")
+	private fun isValidUpdateApk(apkFile: File): Boolean = runCatching {
+		val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+			context.packageManager.getPackageArchiveInfo(
+				apkFile.absolutePath,
+				PackageManager.PackageInfoFlags.of(0L),
+			)
+		} else {
+			context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
+		}
+		pkgInfo?.packageName == context.packageName
+	}.getOrDefault(false)
 
 	suspend fun getAvailableVersions(): List<AppVersion> {
 		if (!isUpdateSupported()) {
@@ -78,15 +139,26 @@ class AppUpdateRepository @Inject constructor(
 			.get()
 			.header("Accept", "application/vnd.github+json")
 			.url(releasesUrl)
-		val jsonArray = okHttpProvider.get().newCall(request.build()).await().parseJsonArray()
+		val response = okHttpProvider.get().newCall(request.build()).await()
+		val jsonArray = response.use { resp ->
+			if (!resp.isSuccessful) {
+				error("GitHub API returned HTTP ${resp.code}")
+			}
+			resp.parseJsonArray()
+		}
 		return jsonArray.mapJSONNotNull { json ->
 			if (json.optBoolean("draft", false)) return@mapJSONNotNull null
 			val asset = selectBestApkAsset(json.optJSONArray("assets")) ?: return@mapJSONNotNull null
-			val rawName = json.optString("name").ifBlank { json.optString("tag_name") }
+			val resolvedVersion = extractReleaseVersionName(
+				assetName = asset.optString("name"),
+				tagName = json.optString("tag_name"),
+				releaseName = json.optString("name"),
+			) ?: return@mapJSONNotNull null
+			val uniqueId = asset.optLong("id").takeIf { it > 0L } ?: json.getLong("id")
 			AppVersion(
-				id = json.getLong("id"),
+				id = uniqueId,
 				url = json.getString("html_url"),
-				name = rawName.removePrefix("v").removePrefix("V"),
+				name = resolvedVersion,
 				apkSize = asset.optLong("size", 0L),
 				apkUrl = asset.getString("browser_download_url"),
 				description = json.optString("body", ""),
@@ -94,49 +166,73 @@ class AppUpdateRepository @Inject constructor(
 		}
 	}
 
-	suspend fun fetchUpdate(force: Boolean = false): AppVersion? = withContext(Dispatchers.IO) {
-		if (!isUpdateSupported()) {
-			availableUpdate.value = null
-			return@withContext null
-		}
-		val now = System.currentTimeMillis()
-		if (!force && (now - settings.lastUpdateCheckAt) < AUTO_CHECK_COOLDOWN_MS) {
-			return@withContext availableUpdate.value
-		}
-		runCatchingCancellable {
-			settings.lastUpdateCheckAt = now
-			val currentVersion = VersionId(currentVersionName)
-			val available = getAvailableVersions().asArrayList()
-			available.sortBy { it.versionId }
-			if (currentVersion.isStable) {
-				available.retainAll { it.versionId.isStable }
+	suspend fun fetchUpdate(force: Boolean = false): AppVersion? =
+		fetchUpdateResult(force = force).getOrNull()
+
+	suspend fun fetchUpdateResult(force: Boolean = false): Result<AppVersion?> = withContext(Dispatchers.IO) {
+		fetchMutex.withLock {
+			if (!isUpdateSupported()) {
+				availableUpdate.value = null
+				updatePromptVersion.value = null
+				return@withLock Result.success(null)
 			}
-			val best = available.maxByOrNull { it.versionId }
-				?.takeIf { it.versionId > currentVersion }
-			if (!force && best != null && best.id == settings.dismissedUpdateId) {
-				null
-			} else {
-				best
+			val now = System.currentTimeMillis()
+			if (!force && (now - settings.lastUpdateCheckAt) < AUTO_CHECK_COOLDOWN_MS) {
+				return@withLock Result.success(availableUpdate.value)
 			}
-		}.onFailure {
-			it.printStackTraceDebug()
-		}.onSuccess {
-			availableUpdate.value = it
-		}.getOrNull()
+			runCatchingCancellable {
+				val currentVersion = VersionId(currentVersionName)
+				val available = getAvailableVersions().asArrayList()
+				available.sortBy { it.versionId }
+				if (currentVersion.isStable) {
+					available.retainAll { it.versionId.isStable }
+				}
+				val best = available.maxByOrNull { it.versionId }
+					?.takeIf { it.versionId > currentVersion }
+				if (!force && best != null && best.id == settings.dismissedUpdateId) {
+					null
+				} else {
+					best
+				}
+			}.onFailure {
+				it.printStackTraceDebug()
+			}.onSuccess { best ->
+				settings.lastUpdateCheckAt = now
+				availableUpdate.value = best
+				if (best != null) {
+					if (force || promptedVersionIdInSession != best.id) {
+						promptedVersionIdInSession = best.id
+						updatePromptVersion.value = best
+					}
+				} else {
+					updatePromptVersion.value = null
+				}
+			}
+		}
 	}
 
 	suspend fun downloadAndInstallUpdate(version: AppVersion): Result<Unit> = withContext(Dispatchers.IO) {
 		if (isDownloading.value) {
 			return@withContext Result.failure(IllegalStateException("Download already in progress"))
 		}
+		val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+		val apkFile = File(updatesDir, "nemuri-${version.id}.apk")
+		val partFile = File(updatesDir, "nemuri-${version.id}.apk.part")
+		if (isApkCachedAndValid(version)) {
+			pendingInstall.value = version to apkFile
+			return@withContext Result.success(Unit)
+		}
+		updatesDir.listFiles()?.forEach { file ->
+			if (file.isFile && file.name != apkFile.name) {
+				file.delete()
+			}
+		}
 		isDownloading.value = true
 		downloadProgress.value = 0f
-		runCatchingCancellable {
-			val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-			val apkFile = File(updatesDir, "nemuri-${version.id}.apk")
-			val partFile = File(updatesDir, "nemuri-${version.id}.apk.part")
+		downloadedBytes.value = 0L
+		wasUserCancelled.set(false)
+		try {
 			partFile.delete()
-
 			val client = okHttpProvider.get().newBuilder()
 				.connectTimeout(30, TimeUnit.SECONDS)
 				.readTimeout(120, TimeUnit.SECONDS)
@@ -144,7 +240,9 @@ class AppUpdateRepository @Inject constructor(
 				.followSslRedirects(true)
 				.build()
 			val req = Request.Builder().url(version.apkUrl).get().build()
-			client.newCall(req).execute().use { resp ->
+			val call = client.newCall(req)
+			activeDownloadCall.set(call)
+			call.execute().use { resp ->
 				if (!resp.isSuccessful) {
 					error("HTTP ${resp.code} downloading update APK")
 				}
@@ -163,6 +261,7 @@ class AppUpdateRepository @Inject constructor(
 							val now = System.currentTimeMillis()
 							if (now - lastEmit >= 120L) {
 								lastEmit = now
+								downloadedBytes.value = copied
 								downloadProgress.value = if (total > 0L) {
 									(copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
 								} else {
@@ -173,29 +272,35 @@ class AppUpdateRepository @Inject constructor(
 						out.flush()
 					}
 				}
+				downloadedBytes.value = copied
 			}
 			if (apkFile.exists()) apkFile.delete()
 			if (!partFile.renameTo(apkFile)) {
 				partFile.copyTo(apkFile, overwrite = true)
 				partFile.delete()
 			}
+			if (!isValidUpdateApk(apkFile)) {
+				apkFile.delete()
+				error("Downloaded APK does not match installed Nemuri build (${context.packageName})")
+			}
 			downloadProgress.value = 1f
-
-			val uri = FileProvider.getUriForFile(
-				context,
-				"${context.packageName}.files",
-				apkFile,
-			)
-			val installIntent = Intent(Intent.ACTION_VIEW).apply {
-				setDataAndType(uri, CONTENT_TYPE_APK)
-				addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			pendingInstall.value = version to apkFile
+			Result.success(Unit)
+		} catch (e: CancellationException) {
+			partFile.delete()
+			throw e
+		} catch (t: Throwable) {
+			partFile.delete()
+			if (wasUserCancelled.get()) {
+				throw CancellationException("Update download canceled")
 			}
-			withContext(Dispatchers.Main) {
-				context.startActivity(installIntent)
-			}
-		}.also {
+			Result.failure(t)
+		} finally {
+			wasUserCancelled.set(false)
+			activeDownloadCall.set(null)
 			isDownloading.value = false
 			downloadProgress.value = null
+			downloadedBytes.value = 0L
 		}
 	}
 
@@ -241,6 +346,29 @@ class AppUpdateRepository @Inject constructor(
 	}
 
 	companion object {
+		private val SEMVER_TOKEN_REGEX = Regex(
+			"""(?i)(?:^|[-_\s])v?(\d+\.\d+(?:\.\d+)?(?:-(?:alpha|beta|rc|preview|dev|a|b)\d*)?)(?=$|[-_.\s])""",
+		)
+
+		internal fun extractReleaseVersionName(
+			assetName: String?,
+			tagName: String?,
+			releaseName: String?,
+		): String? {
+			val candidates = listOf(
+				assetName?.removeSuffix(".apk")?.removeSuffix(".APK"),
+				tagName,
+				releaseName,
+			)
+			for (raw in candidates) {
+				val trimmed = raw?.trim().orEmpty()
+				if (trimmed.isEmpty()) continue
+				val match = SEMVER_TOKEN_REGEX.find(trimmed) ?: continue
+				return match.groupValues[1]
+			}
+			return null
+		}
+
 		internal fun pickBestApkAssetName(
 			assetNames: List<String>,
 			supportedAbis: List<String>,
@@ -260,7 +388,11 @@ class AppUpdateRepository @Inject constructor(
 				val nonDebug = candidates.filterNot { "-debug" in it.lowercase() || "debug.apk" in it.lowercase() }
 				if (nonDebug.isEmpty()) return null
 				nonDebug.filter { "-release" in it.lowercase() }.ifEmpty { nonDebug }
-			}
+			}.sortedWith(
+				compareByDescending<String> { name ->
+					extractReleaseVersionName(name, null, null)?.let(::VersionId) ?: VersionId(0, 0, 0, "z", 0)
+				},
+			)
 
 			val abisLower = supportedAbis.map { it.lowercase() }
 			for (abi in abisLower) {

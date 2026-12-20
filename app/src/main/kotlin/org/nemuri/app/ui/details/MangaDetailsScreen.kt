@@ -9,7 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -46,12 +45,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -67,9 +64,9 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
@@ -91,11 +88,10 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -115,7 +111,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -129,7 +124,6 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -175,6 +169,7 @@ import org.nemuri.app.browser.isLikelyChallengeErrorMessage
 import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.reader.ReaderActivity
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaCompactGridCard
 import org.nemuri.app.ui.components.MangaCoverImage
@@ -183,18 +178,16 @@ import org.nemuri.app.ui.components.NemuriErrorState
 import org.nemuri.app.ui.components.NemuriListNavigationOverlay
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.components.NemuriModalSheet
-import org.nemuri.app.ui.components.NonWrappingBadgeText
 import org.nemuri.app.ui.components.SnappingSwipeRow
 import org.nemuri.app.ui.components.listDragRangeSelect
 import org.nemuri.app.ui.components.rememberNemuriScrollAdapter
 import org.nemuri.app.ui.components.rememberPushScreenBottomPadding
 import org.nemuri.app.ui.components.rememberSyncedTextField
 import org.nemuri.app.ui.theme.NemuriTheme
-import org.nemuri.app.ui.theme.nemuriFastSpatialSpring
 import org.nemuri.app.ui.theme.nemuriSharedCover
 import org.nemuri.app.ui.theme.nemuriSpatialSpring
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MangaDetailsScreen(
 	mangaId: Long,
@@ -287,6 +280,7 @@ fun MangaDetailsScreen(
 
 	val isSelectionMode = uiState.selectedChapterIds.isNotEmpty()
 	val chapterListState = rememberLazyListState()
+	DismissKeyboardOnScroll(chapterListState.isScrollInProgress)
 	var pendingModeSwitchAnchor by remember { mutableStateOf<Pair<Any?, Int>?>(null) }
 	val handleDetailsUiModeChange: (DetailsUiMode) -> Unit = { targetMode ->
 		if (targetMode != uiState.detailsUiMode) {
@@ -426,8 +420,32 @@ fun MangaDetailsScreen(
 				}
 
 				val isContinueFabExpanded = chapterListState.isScrollingUp()
+				val locateCurrentChapter: () -> Unit = {
+					val targetIdx = uiState.chapters.indexOfFirst { it.isCurrent }.takeIf { it >= 0 }
+						?: if (uiState.isReversed) {
+							uiState.chapters.indexOfLast { !it.isRead }
+						} else {
+							uiState.chapters.indexOfFirst { !it.isRead }
+						}
+					if (targetIdx >= 0) {
+						NemuriHaptics.tick(context)
+						val targetListIdx = chaptersHeaderIndex + 1 + targetIdx
+						coroutineScope.launch {
+							if (kotlin.math.abs(chapterListState.firstVisibleItemIndex - targetListIdx) > 30) {
+								chapterListState.scrollToItem(targetListIdx)
+							} else {
+								chapterListState.animateScrollToItem(targetListIdx)
+							}
+						}
+					}
+				}
 
 				Box(modifier = Modifier.fillMaxSize()) {
+					PullToRefreshBox(
+						isRefreshing = uiState.isRefreshing,
+						onRefresh = { if (!isSelectionMode) viewModel.retry(force = true) },
+						modifier = Modifier.fillMaxSize(),
+					) {
 					LazyColumn(
 						state = chapterListState,
 						modifier = Modifier
@@ -475,6 +493,7 @@ fun MangaDetailsScreen(
 						}
 
 						val handleFavoriteTap: () -> Unit = {
+							NemuriHaptics.click(context)
 							if (!uiState.isInLibrary && uiState.isFavouritesQuickAddEnabled) {
 								viewModel.quickToggleLibrary()
 							} else {
@@ -706,8 +725,23 @@ fun MangaDetailsScreen(
 											}
 										}
 									}
+									if (uiState.chapters.size > 10) {
+										IconButton(
+											onClick = locateCurrentChapter,
+											modifier = Modifier.size(DETAILS_COMPACT_CONTROL_HEIGHT),
+										) {
+											Icon(
+												imageVector = Icons.Default.MyLocation,
+												contentDescription = "Locate current chapter",
+												tint = NemuriTheme.colors.cyan,
+											)
+										}
+									}
 									IconButton(
-										onClick = viewModel::toggleChaptersReversed,
+										onClick = {
+											NemuriHaptics.tick(context)
+											viewModel.toggleChaptersReversed()
+										},
 										modifier = Modifier.size(DETAILS_COMPACT_CONTROL_HEIGHT),
 									) {
 										Icon(
@@ -721,7 +755,10 @@ fun MangaDetailsScreen(
 										uiState.chaptersSortOrder != ChaptersSortOrder.SOURCE ||
 										hasBranchFilter
 									IconButton(
-										onClick = { showChaptersFilterSheet = true },
+										onClick = {
+											NemuriHaptics.tick(context)
+											showChaptersFilterSheet = true
+										},
 										modifier = Modifier.size(DETAILS_COMPACT_CONTROL_HEIGHT),
 									) {
 										Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
@@ -903,6 +940,7 @@ fun MangaDetailsScreen(
 						}
 					}
 					}
+					}
 
 					val chapterCalloutForIndex: (Int) -> String? = remember(uiState.chapters, chaptersHeaderIndex) {
 						{ idx ->
@@ -1064,18 +1102,22 @@ fun MangaDetailsScreen(
 							expanded = isContinueFabExpanded,
 							canStartFromChapterOne = firstChapterId != null,
 							onPrimaryClick = {
+								NemuriHaptics.click(context)
 								val chapterId = targetContinueChapterId ?: return@DetailsContinueSplitButton
 								requestOpenReader(manga, chapterId)
 							},
 							onReadInIncognito = {
+								NemuriHaptics.click(context)
 								val chapterId = targetContinueChapterId ?: return@DetailsContinueSplitButton
 								launchReaderSession(manga, chapterId, incognito = true)
 							},
 							onToggleIncognitoMode = viewModel::toggleHeaderIncognito,
 							onStartFromChapterOne = {
+								NemuriHaptics.click(context)
 								val chapterId = firstChapterId ?: return@DetailsContinueSplitButton
 								requestOpenReader(manga, chapterId)
 							},
+							onLocateCurrentChapter = if (uiState.chapters.isNotEmpty()) locateCurrentChapter else null,
 						)
 					}
 				}
@@ -1225,6 +1267,7 @@ fun MangaDetailsScreen(
 						label = "Delete Downloaded Chapter",
 						tint = NemuriTheme.colors.danger,
 						onClick = {
+							NemuriHaptics.heavyClick(context)
 							viewModel.deleteDownloadedChapters(setOf(menuChapter.chapter.id))
 							chapterMenuTarget = null
 						},
@@ -1530,6 +1573,7 @@ fun MangaDetailsScreen(
 					}
 					Button(
 						onClick = {
+							NemuriHaptics.heavyClick(context)
 							val allDlIds = uiState.chapters
 								.filter { it.isDownloaded }
 								.mapTo(HashSet()) { it.chapter.id }
@@ -3043,6 +3087,7 @@ private fun DetailsContinueSplitButton(
 	onReadInIncognito: () -> Unit,
 	onToggleIncognitoMode: () -> Unit,
 	onStartFromChapterOne: () -> Unit,
+	onLocateCurrentChapter: (() -> Unit)? = null,
 	modifier: Modifier = Modifier,
 ) {
 	var menuExpanded by remember { mutableStateOf(false) }
@@ -3191,6 +3236,28 @@ private fun DetailsContinueSplitButton(
 					onStartFromChapterOne()
 				},
 			)
+			if (onLocateCurrentChapter != null) {
+				DropdownMenuItem(
+					text = {
+						Text(
+							text = "Locate Current Chapter",
+							color = NemuriTheme.colors.textPrimary,
+						)
+					},
+					leadingIcon = {
+						Icon(
+							imageVector = Icons.Default.MyLocation,
+							contentDescription = null,
+							tint = NemuriTheme.colors.cyan,
+							modifier = Modifier.size(18.dp),
+						)
+					},
+					onClick = {
+						menuExpanded = false
+						onLocateCurrentChapter()
+					},
+				)
+			}
 		}
 	}
 }
@@ -3699,7 +3766,7 @@ private fun DetailsAiActionPillsRow(
 						text = if (resonanceMatchPercent != null) {
 							"Resonance • $resonanceMatchPercent%"
 						} else {
-							"〰️ Resonance"
+							"Resonance"
 						},
 						style = MaterialTheme.typography.labelLarge,
 						fontWeight = FontWeight.SemiBold,
@@ -3808,13 +3875,14 @@ private fun ChapterRowView(
 		shape = rowShape,
 		modifier = Modifier
 			.fillMaxWidth()
-			.padding(horizontal = 14.dp, vertical = 3.dp)
+			.padding(horizontal = 16.dp, vertical = 3.dp)
 			.border(
 				width = if (isSelected || row.isCurrent) 1.2.dp else 1.dp,
 				color = when {
 					isSelected -> NemuriTheme.colors.cyan
 					row.isCurrent -> NemuriTheme.colors.cyan.copy(alpha = 0.55f)
-					else -> NemuriTheme.colors.border
+					NemuriTheme.isSharpTacticalGeometry -> NemuriTheme.colors.border
+					else -> NemuriTheme.colors.border.copy(alpha = 0.35f)
 				},
 				shape = rowShape,
 			)
@@ -4147,14 +4215,14 @@ private fun DetailsSynopsisSection(
 									},
 								),
 								modifier = Modifier
-									.height(24.dp)
+									.height(32.dp)
 									.clip(translateShape)
 									.clickable(enabled = !uiState.isTranslatingSynopsis, onClick = onToggleTranslation),
 							) {
 								Row(
 									modifier = Modifier
 										.fillMaxHeight()
-										.padding(horizontal = 6.dp),
+										.padding(horizontal = 10.dp),
 									verticalAlignment = Alignment.CenterVertically,
 									horizontalArrangement = Arrangement.spacedBy(4.dp),
 								) {
@@ -4166,7 +4234,7 @@ private fun DetailsSynopsisSection(
 										)
 									}
 									Text(
-										text = if (isTranslatedView) "文→A" else "G→文",
+										text = if (isTranslatedView) "Original" else "Translate",
 										fontSize = 11.5.sp,
 										fontWeight = FontWeight.SemiBold,
 										color = if (isTranslatedView) {

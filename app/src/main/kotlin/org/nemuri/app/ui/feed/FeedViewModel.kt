@@ -298,22 +298,39 @@ class FeedViewModel @Inject constructor(
 			.distinctUntilChanged()
 			.mapLatest { historyList ->
 				val chaptersDao = db.getChaptersDao()
-				historyList
-					.distinctBy { it.manga.id }
-					.map { item ->
-						val (label, barFraction) = resolveMeaningfulReadProgress(
-							mangaId = item.manga.id,
-							history = item.history,
-							chaptersDao = chaptersDao,
-						)
-						ContinueReadingItem(
-							manga = item.manga,
-							history = item.history,
-							progressPercentLabel = label,
-							progressBarFraction = barFraction,
-							sourceTitle = item.manga.source.getTitle(context),
-						)
-					}
+				val uniqueItems = historyList.distinctBy { it.manga.id }
+				val chapterIds = uniqueItems.mapNotNull { it.history.chapterId.takeIf { id -> id != 0L } }.distinct()
+				val mangaIds = uniqueItems.map { it.manga.id }.distinct()
+				val metaByChapterId = if (chapterIds.isNotEmpty()) {
+					runCatching { chaptersDao.findMetaByChapterIds(chapterIds) }
+						.getOrDefault(emptyList())
+						.associateBy { it.mangaId to it.chapterId }
+				} else {
+					emptyMap()
+				}
+				val countByMangaId = if (mangaIds.isNotEmpty()) {
+					runCatching { chaptersDao.countByMangaIds(mangaIds) }
+						.getOrDefault(emptyList())
+						.associate { it.mangaId to it.chaptersCount }
+				} else {
+					emptyMap()
+				}
+				uniqueItems.map { item ->
+					val matched = metaByChapterId[item.manga.id to item.history.chapterId]
+					val totalCount = countByMangaId[item.manga.id] ?: item.history.chaptersCount
+					val (label, barFraction) = resolveMeaningfulReadProgress(
+						matchedChapter = matched,
+						totalChaptersCount = totalCount,
+						history = item.history,
+					)
+					ContinueReadingItem(
+						manga = item.manga,
+						history = item.history,
+						progressPercentLabel = label,
+						progressBarFraction = barFraction,
+						sourceTitle = item.manga.source.getTitle(context),
+					)
+				}
 			}
 	}
 
@@ -346,10 +363,6 @@ class FeedViewModel @Inject constructor(
 	}
 
 	init {
-		viewModelScope.launch(Dispatchers.IO) {
-			appUpdateRepository.fetchUpdate(force = false)
-		}
-
 		// Load Pinned Home Source (Popular & Latest Updates) only when Hub mode is active
 		viewModelScope.launch(Dispatchers.IO) {
 			combine(enabledSourceOptionsFlow, prefsFlow) { sources, prefs ->
@@ -393,13 +406,12 @@ class FeedViewModel @Inject constructor(
 	}
 
 	private val baseFeedFlow = combine(
-		filteredLogsFlow,
 		localHubDataFlow,
 		prefsFlow,
 		queryFlow,
 		secondaryFilterFlow,
-	) { logs, localData, prefs, query, secFilter ->
-		BaseFeedInputs(logs, localData, prefs, query, secFilter)
+	) { localData, prefs, query, secFilter ->
+		BaseFeedInputs(localData, prefs, query, secFilter)
 	}
 
 	private val remoteFeedFlow = combine(
@@ -412,18 +424,24 @@ class FeedViewModel @Inject constructor(
 		RemoteFeedInputs(sources, homeRaw, discoveryRaw, activeGenre, isTrackerRunning)
 	}
 
-	val uiState: StateFlow<FeedUiState> = combine(
-		baseFeedFlow,
-		remoteFeedFlow,
-		updateFlow,
-	) { base, remote, upd ->
-		val trimmed = base.query.trim()
+	private data class MappedLogsResult(
+		val entries: List<FeedEntryItem>,
+		val groups: Map<String, List<FeedEntryItem>>,
+		val hubUpdates: List<FeedEntryItem>,
+	)
+
+	private val mappedLogsFlow = combine(
+		filteredLogsFlow,
+		queryFlow,
+		secondaryFilterFlow,
+	) { logs, query, secFilter ->
+		val trimmed = query.trim()
 		val zoneId = ZoneId.systemDefault()
 		val today = LocalDate.now(zoneId)
 		val yesterday = today.minusDays(1)
 		val dateFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
 
-		val filteredEntries = base.logs
+		val filteredEntries = logs
 			.asSequence()
 			.filter { item ->
 				trimmed.isEmpty() ||
@@ -471,6 +489,28 @@ class FeedViewModel @Inject constructor(
 			.toList()
 			.distinctBy { it.logId }
 
+		val hubUpdates = if (secFilter == FeedSecondaryFilter.ALL) {
+			(filteredEntries.filter { it.logItem.isNew }.ifEmpty { filteredEntries }).take(6)
+		} else {
+			filteredEntries.take(6)
+		}
+		MappedLogsResult(
+			entries = filteredEntries,
+			groups = filteredEntries.groupBy { it.dateGroup },
+			hubUpdates = hubUpdates,
+		)
+	}.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+	val uiState: StateFlow<FeedUiState> = combine(
+		baseFeedFlow,
+		mappedLogsFlow,
+		remoteFeedFlow,
+		updateFlow,
+	) { base, mappedLogs, remote, upd ->
+		val trimmed = base.query.trim()
+		val filteredEntries = mappedLogs.entries
+		val hubUpdates = mappedLogs.hubUpdates
+
 		val continueItems = base.localData.continueItems.filter { item ->
 			trimmed.isEmpty() || item.manga.title.contains(trimmed, ignoreCase = true)
 		}
@@ -478,12 +518,6 @@ class FeedViewModel @Inject constructor(
 		val recentAddedItems = base.localData.recentFavs.filter { manga ->
 			trimmed.isEmpty() || manga.title.contains(trimmed, ignoreCase = true)
 		}.distinctBy { it.id }
-
-		val hubUpdates = if (base.secondaryFilter == FeedSecondaryFilter.ALL) {
-			(filteredEntries.filter { it.logItem.isNew }.ifEmpty { filteredEntries }).take(6)
-		} else {
-			filteredEntries.take(6)
-		}
 
 		val libIds = base.localData.allFavIdUrls.mapTo(HashSet(base.localData.allFavIdUrls.size)) { it.mangaId }
 		val libUrls = base.localData.allFavIdUrls.mapTo(HashSet(base.localData.allFavIdUrls.size)) { it.url }
@@ -564,7 +598,7 @@ class FeedViewModel @Inject constructor(
 			recentlyAdded = recentAddedItems,
 			hubUpdates = hubUpdates,
 			galleryEntries = filteredEntries,
-			groups = filteredEntries.groupBy { it.dateGroup },
+			groups = mappedLogs.groups,
 			totalCount = filteredEntries.size,
 			unreadCount = base.localData.unreadCount,
 			readFeedCount = base.localData.readFeedCount,
@@ -616,6 +650,10 @@ class FeedViewModel @Inject constructor(
 		}
 	}
 
+	fun openAvailableUpdatePrompt() {
+		uiState.value.availableUpdate?.let(appUpdateRepository::openUpdatePrompt)
+	}
+
 	fun dismissAvailableUpdate() {
 		val version = uiState.value.availableUpdate ?: return
 		appUpdateRepository.dismissUpdate(version.id)
@@ -639,14 +677,11 @@ class FeedViewModel @Inject constructor(
 		settings.isSuggestionsPromptHandled = true
 	}
 
-	private suspend fun resolveMeaningfulReadProgress(
-		mangaId: Long,
+	private fun resolveMeaningfulReadProgress(
+		matchedChapter: org.koitharu.kotatsu.core.db.dao.ChaptersDao.ChapterMetaTuple?,
+		totalChaptersCount: Int,
 		history: MangaHistory,
-		chaptersDao: org.koitharu.kotatsu.core.db.dao.ChaptersDao,
 	): Pair<String, Float> {
-		val cachedChapters = runCatching { chaptersDao.findAll(mangaId) }.getOrDefault(emptyList())
-		val matchedChapter = cachedChapters.firstOrNull { it.chapterId == history.chapterId }
-
 		val chapterLabel: String? = when {
 			matchedChapter != null && matchedChapter.number > 0f -> {
 				val num = matchedChapter.number
@@ -660,8 +695,8 @@ class FeedViewModel @Inject constructor(
 			matchedChapter != null && matchedChapter.index >= 0 -> {
 				"Ch. ${matchedChapter.index + 1}"
 			}
-			history.percent in 0f..1f && history.chaptersCount > 0 -> {
-				val estimatedCh = (history.percent * history.chaptersCount).roundToInt().coerceAtLeast(1)
+			history.percent in 0f..1f && totalChaptersCount > 0 -> {
+				val estimatedCh = (history.percent * totalChaptersCount).roundToInt().coerceAtLeast(1)
 				"Ch. $estimatedCh"
 			}
 			else -> null
@@ -683,8 +718,8 @@ class FeedViewModel @Inject constructor(
 
 		val barFraction = when {
 			validPct && history.percent > 0f -> history.percent.coerceIn(0.03f, 1f)
-			matchedChapter != null && cachedChapters.isNotEmpty() -> {
-				((matchedChapter.index + 1f) / cachedChapters.size.toFloat()).coerceIn(0.04f, 1f)
+			matchedChapter != null && totalChaptersCount > 0 -> {
+				((matchedChapter.index + 1f) / totalChaptersCount.toFloat()).coerceIn(0.04f, 1f)
 			}
 			else -> 0.04f
 		}
@@ -982,7 +1017,6 @@ class FeedViewModel @Inject constructor(
 	)
 
 	private data class BaseFeedInputs(
-		val logs: List<TrackingLogItem>,
 		val localData: LocalHubSnapshot,
 		val prefs: FeedPrefsSnapshot,
 		val query: String,

@@ -108,11 +108,11 @@ internal fun LazyListScope.shadersAndPageTabContent(
 	viewModel: EnhanceHubViewModel,
 	onExpandSplitPreview: () -> Unit,
 ) {
-	item {
+	item(key = "eh_tab_1", contentType = "hub_section") {
 		HubSectionOverline("LIVE SHADER & ENHANCE WIPE PREVIEW")
 	}
 
-	item {
+	item(key = "eh_tab_2", contentType = "hub_section") {
 		InlineAiUpscaleSplitPreview(
 			shaderConfig = ReaderShaderConfig(
 				preset = uiState.readerShaderPreset,
@@ -131,11 +131,11 @@ internal fun LazyListScope.shadersAndPageTabContent(
 		)
 	}
 
-	item {
+	item(key = "eh_tab_3", contentType = "hub_section") {
 		HubSectionOverline("GPU SHADERS & VISUAL DEFAULTS")
 	}
 
-	item {
+	item(key = "eh_tab_4", contentType = "hub_section") {
 		SettingsGroupCard("Real-Time GPU Shaders & Levels") {
 			Column(
 				modifier = Modifier
@@ -256,7 +256,7 @@ internal fun LazyListScope.shadersAndPageTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_tab_5", contentType = "hub_section") {
 		SettingsGroupCard("Page Stitching & Wide Spreads") {
 			Column(
 				modifier = Modifier
@@ -380,7 +380,7 @@ internal fun LazyListScope.shadersAndPageTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_tab_6", contentType = "hub_section") {
 		SettingsGroupCard("Hardware Haptics") {
 			val context = LocalContext.current
 			Column(
@@ -442,12 +442,12 @@ internal fun LazyListScope.npuUpscalerTabContent(
 	uiState: EnhanceHubUiState,
 	viewModel: EnhanceHubViewModel,
 ) {
-	item {
+	item(key = "eh_tab_7", contentType = "hub_section") {
 		val builtInUpscalerCount = AiModelRegistry.upscalerModels.count { it.downloadUrl != null }
 		HubSectionOverline("NEURAL 2X SUPER-RESOLUTION & $builtInUpscalerCount-MODEL STUDIO")
 	}
 
-	item {
+	item(key = "eh_tab_8", contentType = "hub_section") {
 		HardwareTelemetryStrip(
 			activeDelegateOverride = when {
 				uiState.isNeuralUpscaleEnabled && uiState.activeNeuralDelegateLabel.isNotBlank() ->
@@ -459,7 +459,7 @@ internal fun LazyListScope.npuUpscalerTabContent(
 		)
 	}
 
-	item {
+	item(key = "eh_tab_9", contentType = "hub_section") {
 		SettingsGroupCard("Neural Upscaler Engine") {
 			SettingsToggleRow(
 				title = "Neural 2x Super-Resolution",
@@ -649,7 +649,7 @@ internal fun LazyListScope.npuUpscalerTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_tab_10", contentType = "hub_section") {
 		val importModelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
 			if (uri != null) {
 				viewModel.importCustomNeuralModel(uri)
@@ -889,7 +889,7 @@ internal fun LazyListScope.npuUpscalerTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_tab_11", contentType = "hub_section") {
 		SettingsGroupCard("WebP Disk Cache (${NemuriTuningDefaults.WEBP_CACHE_LIMIT_MB} MB Cap)") {
 			Row(
 				modifier = Modifier
@@ -932,15 +932,15 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 	onOpenRecapDialog: () -> Unit,
 	onOpenCloudEndpointsDialog: () -> Unit,
 ) {
-	item {
+	item(key = "eh_tab_12", contentType = "hub_section") {
 		HardwareTelemetryStrip()
 	}
 
-	item {
+	item(key = "eh_tab_13", contentType = "hub_section") {
 		HubSectionOverline("ACTIVE LLM ENGINE & VISION SUITE")
 	}
 
-	item {
+	item(key = "eh_tab_14", contentType = "hub_section") {
 		SettingsGroupCard("Active LLM Engine Selector") {
 			Column(
 				modifier = Modifier
@@ -1311,7 +1311,7 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_tab_15", contentType = "hub_section") {
 		val importLocalModelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
 			if (uri != null) {
 				viewModel.importLocalModelUri(uri)
@@ -1834,7 +1834,7 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_tab_16", contentType = "hub_section") {
 		SettingsGroupCard("\"Where Was I?\" Recaps") {
 			Row(
 				modifier = Modifier
@@ -1906,7 +1906,7 @@ internal fun LazyListScope.textAndVisionAiTabContent(
 		}
 	}
 
-	item {
+	item(key = "eh_tab_17", contentType = "hub_section") {
 		SettingsGroupCard("Resonance, Codex & Vision Tools") {
 			SettingsToggleRow(
 				title = "〰️ Resonance",

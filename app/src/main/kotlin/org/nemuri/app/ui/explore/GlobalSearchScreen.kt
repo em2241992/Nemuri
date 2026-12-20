@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -86,6 +87,7 @@ import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.BatchCategoryPickerDialog
 import org.nemuri.app.ui.components.BatchLibrarySelectionBar
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import org.nemuri.app.ui.components.MangaCompactGridCard
 import org.nemuri.app.ui.components.MangaCoverImage
 import org.nemuri.app.ui.components.NemuriEmptyState
@@ -336,7 +338,10 @@ fun GlobalSearchScreen(
 		}
 
 		if (uiState.activeQuery.isBlank()) {
+			val recentListState = rememberLazyListState()
+			DismissKeyboardOnScroll(recentListState.isScrollInProgress)
 			LazyColumn(
+				state = recentListState,
 				modifier = Modifier.fillMaxSize(),
 				contentPadding = PaddingValues(16.dp),
 				verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -441,7 +446,10 @@ fun GlobalSearchScreen(
 				onAction = if (uiState.activeQuery.isNotBlank()) { { viewModel.submitSearch("") } } else null,
 			)
 		} else {
+			val resultsListState = rememberLazyListState()
+			DismissKeyboardOnScroll(resultsListState.isScrollInProgress)
 			LazyColumn(
+				state = resultsListState,
 				modifier = Modifier.fillMaxSize(),
 				contentPadding = PaddingValues(vertical = 12.dp),
 				verticalArrangement = Arrangement.spacedBy(16.dp),

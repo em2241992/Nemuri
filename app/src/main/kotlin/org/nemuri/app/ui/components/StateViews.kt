@@ -1,13 +1,26 @@
 package org.nemuri.app.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.Button
@@ -15,10 +28,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -69,15 +86,25 @@ fun NemuriEmptyState(
 		contentAlignment = Alignment.Center,
 	) {
 		Column(
+			modifier = Modifier.widthIn(max = 320.dp),
 			horizontalAlignment = Alignment.CenterHorizontally,
 			verticalArrangement = Arrangement.spacedBy(8.dp),
 		) {
-			Icon(
-				imageVector = icon,
-				contentDescription = null,
-				tint = NemuriTheme.colors.textDim,
-				modifier = Modifier.size(48.dp),
-			)
+			Surface(
+				color = NemuriTheme.colors.surfaceElevated,
+				shape = NemuriTheme.shapes.pillOrSquare,
+				border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.25f)),
+				modifier = Modifier.size(64.dp),
+			) {
+				Box(contentAlignment = Alignment.Center) {
+					Icon(
+						imageVector = icon,
+						contentDescription = null,
+						tint = NemuriTheme.colors.cyan.copy(alpha = 0.85f),
+						modifier = Modifier.size(30.dp),
+					)
+				}
+			}
 			Spacer(modifier = Modifier.height(4.dp))
 			Text(
 				text = title,
@@ -131,4 +158,122 @@ fun NemuriErrorState(
 		onAction = onRetry,
 		modifier = modifier,
 	)
+}
+
+@Composable
+fun rememberNemuriShimmerBrush(): Brush {
+	val transition = rememberInfiniteTransition(label = "nemuri_shimmer")
+	val alpha by transition.animateFloat(
+		initialValue = 0.35f,
+		targetValue = 0.72f,
+		animationSpec = infiniteRepeatable(
+			animation = tween(durationMillis = 850, easing = LinearEasing),
+			repeatMode = RepeatMode.Reverse,
+		),
+		label = "nemuri_shimmer_alpha",
+	)
+	val base = NemuriTheme.colors.surfaceElevated
+	return Brush.horizontalGradient(
+		colors = listOf(
+			base.copy(alpha = alpha),
+			base.copy(alpha = (alpha + 0.18f).coerceAtMost(0.95f)),
+			base.copy(alpha = alpha),
+		),
+	)
+}
+
+@Composable
+fun NemuriGridSkeleton(
+	columns: Int = 3,
+	rows: Int = 4,
+	modifier: Modifier = Modifier,
+) {
+	val cols = columns.coerceIn(2, 6)
+	val brush = rememberNemuriShimmerBrush()
+	val cardShape = NemuriTheme.shapes.tileShape
+	Column(
+		modifier = modifier
+			.fillMaxSize()
+			.padding(horizontal = 16.dp, vertical = 10.dp),
+		verticalArrangement = Arrangement.spacedBy(10.dp),
+	) {
+		repeat(rows) {
+			Row(
+				modifier = Modifier.fillMaxWidth(),
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				repeat(cols) {
+					Box(
+						modifier = Modifier
+							.weight(1f)
+							.aspectRatio(0.67f)
+							.clip(cardShape)
+							.background(brush),
+					)
+				}
+			}
+		}
+	}
+}
+
+@Composable
+fun NemuriListSkeleton(
+	rows: Int = 6,
+	modifier: Modifier = Modifier,
+) {
+	val brush = rememberNemuriShimmerBrush()
+	val cardShape = NemuriTheme.shape(14.dp)
+	val thumbShape = NemuriTheme.shape(10.dp)
+	val lineShape = NemuriTheme.shapes.pillOrSquare
+	Column(
+		modifier = modifier
+			.fillMaxSize()
+			.padding(horizontal = 16.dp, vertical = 10.dp),
+		verticalArrangement = Arrangement.spacedBy(10.dp),
+	) {
+		repeat(rows) {
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.clip(cardShape)
+					.background(NemuriTheme.colors.card.copy(alpha = 0.65f))
+					.padding(10.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(12.dp),
+			) {
+				Box(
+					modifier = Modifier
+						.size(width = 52.dp, height = 74.dp)
+						.clip(thumbShape)
+						.background(brush),
+				)
+				Column(
+					modifier = Modifier.weight(1f),
+					verticalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					Box(
+						modifier = Modifier
+							.fillMaxWidth(0.72f)
+							.height(14.dp)
+							.clip(lineShape)
+							.background(brush),
+					)
+					Box(
+						modifier = Modifier
+							.fillMaxWidth(0.48f)
+							.height(11.dp)
+							.clip(lineShape)
+							.background(brush),
+					)
+					Box(
+						modifier = Modifier
+							.fillMaxWidth(0.32f)
+							.height(10.dp)
+							.clip(lineShape)
+							.background(brush),
+					)
+				}
+			}
+		}
+	}
 }
