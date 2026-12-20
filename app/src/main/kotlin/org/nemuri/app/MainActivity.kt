@@ -467,6 +467,12 @@ private fun NemuriAppRoot(
 	val openExplore: () -> Unit = remember(navController) {
 		{ navController.selectTab(AppTab.EXPLORE) }
 	}
+	val openLocalFiles: () -> Unit = remember(navController) {
+		{ navController.navigate(AppDestination.LocalStorage) }
+	}
+	val openBrokenSources: () -> Unit = remember(navController) {
+		{ navController.navigate(AppDestination.BrokenSourcesWizard()) }
+	}
 	val openSourceBrowse: (String) -> Unit = remember(navController) {
 		{ sourceName -> navController.navigate(AppDestination.SourceBrowse(sourceName)) }
 	}
@@ -671,6 +677,8 @@ private fun NemuriAppRoot(
 												onResumeReading = resumeReading,
 												onOpenSourceBrowse = openSourceBrowse,
 												onOpenExplore = openExplore,
+												onOpenLocalFiles = openLocalFiles,
+												onOpenBrokenSources = openBrokenSources,
 												onOpenSettings = openSettings,
 											)
 

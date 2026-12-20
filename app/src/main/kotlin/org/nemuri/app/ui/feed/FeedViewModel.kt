@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
@@ -70,6 +73,29 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Provider
 import kotlin.math.roundToInt
+import kotlin.random.Random
+
+enum class HubSection(val key: String, val label: String) {
+	CONTINUE_READING("continue_reading", "Continue Reading"),
+	UPDATES("updates", "Recent Updates"),
+	RECENTLY_ADDED("recently_added", "Recently Added"),
+	HOME_SOURCE("home_source", "Pinned Home Source"),
+	SUGGESTED_FOR_YOU("suggested_for_you", "Suggested For You"),
+}
+
+enum class HubPickNextMode(val label: String, val subtitle: String) {
+	QUICK_CATCH_UP("Quick Catch-Up", "In-progress series with 1–3 chapters left"),
+	BINGE_READY("Binge Ready", "Titles with 20+ unread chapters ready to dive into"),
+	SURPRISE_ME("Surprise Me", "Random unread pick from your library"),
+}
+
+enum class DiscoveryVibe(val label: String, val query: String) {
+	DARK("Dark", "dark psychological thriller tragedy gritty horror mature"),
+	COZY("Cozy", "cozy slice life healing wholesome warm relaxing gentle"),
+	HIGH_STAKES("High Stakes", "survival battle action revenge tournament tension danger"),
+	MIND_BENDING("Mind-Bending", "mystery psychological time loop detective twist conspiracy"),
+	HIDDEN_GEMS("Hidden Gems", "seinen drama craft merchant medical historical slice mature"),
+}
 
 enum class FeedSecondaryFilter(val label: String) {
 	ALL("All"),
@@ -117,11 +143,17 @@ data class ContinueReadingItem(
 	val progressPercentLabel: String,
 	val progressBarFraction: Float,
 	val sourceTitle: String,
+	val newChaptersBadgeCount: Int = 0,
+	val remainingChapters: Int? = null,
+	val daysSinceLastRead: Int = 0,
 )
 
 @Immutable
 data class FeedUiState(
 	val mode: FeedScreenMode = FeedScreenMode.HUB,
+	val isUpdatesGridView: Boolean = false,
+	val hiddenHubSections: Set<String> = emptySet(),
+	val offlineCount: Int = 0,
 	val secondaryFilter: FeedSecondaryFilter = FeedSecondaryFilter.ALL,
 	val continueReading: List<ContinueReadingItem> = emptyList(),
 	val recentlyAdded: List<Manga> = emptyList(),
@@ -149,6 +181,8 @@ data class FeedUiState(
 	// For You Recommendations & Interactive Taste Profile Filter
 	val isDiscoveryLoading: Boolean = false,
 	val selectedGenre: String? = null,
+	val selectedVibe: DiscoveryVibe? = null,
+	val isScoringVibe: Boolean = false,
 	val discoveryPreview: List<DiscoveryRecommendation> = emptyList(),
 	val discoverySections: List<DiscoverySection> = emptyList(),
 	val discoveryGridItems: List<DiscoveryRecommendation> = emptyList(),
@@ -161,6 +195,8 @@ data class FeedUiState(
 
 private data class FeedPrefsSnapshot(
 	val mode: FeedScreenMode,
+	val isUpdatesGridView: Boolean,
+	val hiddenHubSections: Set<String>,
 	val unreadOnlyDefault: Boolean,
 	val preferredHomeSourceName: String?,
 	val showSuggestionsOptIn: Boolean,
@@ -198,6 +234,7 @@ class FeedViewModel @Inject constructor(
 	private val sourcesRepository: MangaSourcesRepository,
 	private val mangaRepositoryFactoryProvider: Provider<MangaRepository.Factory>,
 	private val feedDiscoveryUseCase: FeedDiscoveryUseCase,
+	private val storyResonanceUseCase: StoryResonanceUseCase,
 	private val trackScheduler: TrackWorker.Scheduler,
 	private val downloadScheduler: DownloadWorker.Scheduler,
 	private val suggestionsScheduler: SuggestionsWorker.Scheduler,
@@ -211,6 +248,9 @@ class FeedViewModel @Inject constructor(
 		if (settings.isFeedUnreadOnly) FeedSecondaryFilter.UNREAD else FeedSecondaryFilter.ALL,
 	)
 	private val selectedGenreFlow = MutableStateFlow<String?>(null)
+	private val selectedVibeFlow = MutableStateFlow<DiscoveryVibe?>(null)
+	private val vibeScoresFlow = MutableStateFlow<Map<Long, Int>>(emptyMap())
+	private val isScoringVibeFlow = MutableStateFlow(false)
 	private val homeSourceRawFlow = MutableStateFlow(HomeSourceRawState())
 	private val discoveryRawFlow = MutableStateFlow(DiscoveryRawState(isLoading = true))
 
@@ -218,11 +258,14 @@ class FeedViewModel @Inject constructor(
 	private var loadedHomeSourceName: String? = null
 	private var homeSourceJob: Job? = null
 	private var discoveryJob: Job? = null
+	private var vibeScoreJob: Job? = null
 
 	private val prefsFlow = settings.observeChanges()
 		.filter { key ->
 			key == null ||
 				key == AppSettings.KEY_FEED_MODE ||
+				key == AppSettings.KEY_FEED_UPDATES_GRID_VIEW ||
+				key == AppSettings.KEY_HIDDEN_HUB_SECTIONS ||
 				key == AppSettings.KEY_FEED_HUB_MODE ||
 				key == AppSettings.KEY_FEED_UNREAD_ONLY ||
 				key == AppSettings.KEY_EXPLORE_HOME_SOURCE ||
@@ -233,6 +276,8 @@ class FeedViewModel @Inject constructor(
 		.map {
 			FeedPrefsSnapshot(
 				mode = settings.feedMode,
+				isUpdatesGridView = settings.isFeedUpdatesGridView,
+				hiddenHubSections = settings.hiddenHubSections,
 				unreadOnlyDefault = settings.isFeedUnreadOnly,
 				preferredHomeSourceName = settings.exploreHomeSource,
 				showSuggestionsOptIn = !settings.isSuggestionsPromptHandled,
@@ -315,6 +360,7 @@ class FeedViewModel @Inject constructor(
 				} else {
 					emptyMap()
 				}
+				val nowMs = System.currentTimeMillis()
 				uniqueItems.map { item ->
 					val matched = metaByChapterId[item.manga.id to item.history.chapterId]
 					val totalCount = countByMangaId[item.manga.id] ?: item.history.chaptersCount
@@ -323,12 +369,22 @@ class FeedViewModel @Inject constructor(
 						totalChaptersCount = totalCount,
 						history = item.history,
 					)
+					val remaining = if (matched != null && totalCount > 0) {
+						(totalCount - (matched.index + 1)).takeIf { it > 0 }
+					} else {
+						null
+					}
+					val daysSince = ((nowMs - item.history.updatedAt.toEpochMilli()) / 86_400_000L)
+						.toInt()
+						.coerceAtLeast(0)
 					ContinueReadingItem(
 						manga = item.manga,
 						history = item.history,
 						progressPercentLabel = label,
 						progressBarFraction = barFraction,
 						sourceTitle = item.manga.source.getTitle(context),
+						remainingChapters = remaining,
+						daysSinceLastRead = daysSince,
 					)
 				}
 			}
@@ -346,31 +402,45 @@ class FeedViewModel @Inject constructor(
 		}
 	}
 
+	private val offlineCountFlow = db.getLocalMangaIndexDao()
+		.observeAllMangaIds()
+		.map { it.size }
+		.distinctUntilChanged()
+
+	private val countersFlow = combine(
+		trackingRepository.observeUnreadUpdatesCount(),
+		readLogsCountFlow,
+		offlineCountFlow,
+	) { unreadCount, readCount, offlineCount ->
+		Triple(unreadCount, readCount, offlineCount)
+	}
+
 	private val localHubDataFlow = combine(
 		continueItemsFlow,
 		recentFavsFlow,
 		favouriteIdUrlsFlow,
-		trackingRepository.observeUnreadUpdatesCount(),
-		readLogsCountFlow,
-	) { continueItems, recentFavs, allFavIdUrls, unreadCount, readCount ->
+		countersFlow,
+	) { continueItems, recentFavs, allFavIdUrls, counters ->
 		LocalHubSnapshot(
 			continueItems = continueItems,
 			recentFavs = recentFavs,
 			allFavIdUrls = allFavIdUrls,
-			unreadCount = unreadCount,
-			readFeedCount = readCount,
+			unreadCount = counters.first,
+			readFeedCount = counters.second,
+			offlineCount = counters.third,
 		)
 	}
 
 	init {
-		// Load Pinned Home Source (Popular & Latest Updates) only when Hub mode is active
+		// Load Pinned Home Source (Popular & Latest Updates) only when Hub mode is active and section visible
 		viewModelScope.launch(Dispatchers.IO) {
 			combine(enabledSourceOptionsFlow, prefsFlow) { sources, prefs ->
-				prefs.mode to resolveHomeSourceOption(sources, prefs.preferredHomeSourceName)
+				val hidden = HubSection.HOME_SOURCE.key in prefs.hiddenHubSections
+				Triple(prefs.mode, hidden, resolveHomeSourceOption(sources, prefs.preferredHomeSourceName))
 			}
-				.distinctUntilChanged { a, b -> a.first == b.first && a.second?.sourceName == b.second?.sourceName }
-				.collect { (mode, resolved) ->
-					if (mode != FeedScreenMode.HUB) return@collect
+				.distinctUntilChanged { a, b -> a.first == b.first && a.second == b.second && a.third?.sourceName == b.third?.sourceName }
+				.collect { (mode, isHidden, resolved) ->
+					if (mode != FeedScreenMode.HUB || isHidden) return@collect
 					if (resolved == null) {
 						loadedHomeSourceName = null
 						homeSourceJob?.cancel()
@@ -381,14 +451,15 @@ class FeedViewModel @Inject constructor(
 				}
 		}
 
-		// Load For You discovery recommendations only when Hub or For You mode is active
+		// Load For You discovery recommendations only when For You or visible Hub teaser is active
 		viewModelScope.launch(Dispatchers.IO) {
 			combine(
 				enabledSourceOptionsFlow.map { it.size }.distinctUntilChanged(),
-				prefsFlow.map { it.mode }.distinctUntilChanged(),
-			) { count, mode -> count to mode }
-				.collect { (count, mode) ->
-					if (mode != FeedScreenMode.HUB && mode != FeedScreenMode.FOR_YOU) {
+				prefsFlow.map { it.mode to (HubSection.SUGGESTED_FOR_YOU.key in it.hiddenHubSections) }.distinctUntilChanged(),
+			) { count, modeHidden -> Triple(count, modeHidden.first, modeHidden.second) }
+				.collect { (count, mode, hubSuggestionsHidden) ->
+					val needForHub = mode == FeedScreenMode.HUB && !hubSuggestionsHidden
+					if (mode != FeedScreenMode.FOR_YOU && !needForHub) {
 						if (discoveryRawFlow.value.isLoading && discoveryJob?.isActive != true) {
 							discoveryRawFlow.value = discoveryRawFlow.value.copy(isLoading = false)
 						}
@@ -414,14 +485,29 @@ class FeedViewModel @Inject constructor(
 		BaseFeedInputs(localData, prefs, query, secFilter)
 	}
 
+	private val vibeStateFlow = combine(
+		selectedVibeFlow,
+		vibeScoresFlow,
+		isScoringVibeFlow,
+	) { vibe, scores, scoring ->
+		VibeFilterSnapshot(vibe, scores, scoring)
+	}
+
 	private val remoteFeedFlow = combine(
 		enabledSourceOptionsFlow,
 		homeSourceRawFlow,
 		discoveryRawFlow,
-		selectedGenreFlow,
+		combine(selectedGenreFlow, vibeStateFlow) { genre, vibeSnap -> genre to vibeSnap },
 		trackScheduler.observeIsRunning(),
-	) { sources, homeRaw, discoveryRaw, activeGenre, isTrackerRunning ->
-		RemoteFeedInputs(sources, homeRaw, discoveryRaw, activeGenre, isTrackerRunning)
+	) { sources, homeRaw, discoveryRaw, genreAndVibe, isTrackerRunning ->
+		RemoteFeedInputs(
+			sources = sources,
+			homeRaw = homeRaw,
+			discoveryRaw = discoveryRaw,
+			selectedGenre = genreAndVibe.first,
+			vibeState = genreAndVibe.second,
+			isTrackerRunning = isTrackerRunning,
+		)
 	}
 
 	private data class MappedLogsResult(
@@ -511,9 +597,22 @@ class FeedViewModel @Inject constructor(
 		val filteredEntries = mappedLogs.entries
 		val hubUpdates = mappedLogs.hubUpdates
 
-		val continueItems = base.localData.continueItems.filter { item ->
-			trimmed.isEmpty() || item.manga.title.contains(trimmed, ignoreCase = true)
+		val unreadByMangaId = HashMap<Long, Int>()
+		for (entry in filteredEntries) {
+			if (entry.logItem.isNew) {
+				val id = entry.logItem.manga.id
+				unreadByMangaId[id] = (unreadByMangaId[id] ?: 0) + entry.newChaptersCount.coerceAtLeast(1)
+			}
 		}
+
+		val continueItems = base.localData.continueItems
+			.filter { item ->
+				trimmed.isEmpty() || item.manga.title.contains(trimmed, ignoreCase = true)
+			}
+			.map { item ->
+				val newCount = unreadByMangaId[item.manga.id] ?: 0
+				if (newCount > 0) item.copy(newChaptersBadgeCount = newCount) else item
+			}
 
 		val recentAddedItems = base.localData.recentFavs.filter { manga ->
 			trimmed.isEmpty() || manga.title.contains(trimmed, ignoreCase = true)
@@ -563,11 +662,32 @@ class FeedViewModel @Inject constructor(
 				reasonLabel.contains(genre, ignoreCase = true)
 		}
 
+		val activeVibe = remote.vibeState.vibe
+		val vibeScores = remote.vibeState.scores
+		fun applyVibeFilter(list: List<DiscoveryRecommendation>, fallbackMin: Int = 1): List<DiscoveryRecommendation> {
+			if (activeVibe == null || vibeScores.isEmpty()) return list
+			val ranked = list.map { rec -> rec to (vibeScores[rec.manga.id] ?: 0) }
+			val strong = ranked.filter { it.second >= 20 }.sortedByDescending { it.second }
+			val chosen = if (strong.size >= fallbackMin) {
+				strong
+			} else {
+				ranked.filter { it.second > 0 }.sortedByDescending { it.second }.take(12)
+			}
+			return chosen.map { (rec, score) ->
+				rec.copy(reasonLabel = "${activeVibe.label} • ${score}%")
+			}
+		}
+
 		val discoveryFilteredSections = remote.discoveryRaw.result.sections.mapNotNull { sec ->
 			val sectionMatchesGenre = validSelectedGenre != null && sec.title.contains(validSelectedGenre, ignoreCase = true)
-			val items = sec.items.filter { rec ->
+			val baseItems = sec.items.filter { rec ->
 				rec.matchesBaseFilters() &&
 					(validSelectedGenre == null || sectionMatchesGenre || rec.matchesGenreChip(validSelectedGenre))
+			}
+			val items = if (activeVibe != null && vibeScores.isNotEmpty()) {
+				applyVibeFilter(baseItems, fallbackMin = 1)
+			} else {
+				baseItems
 			}
 			if (items.isEmpty()) null else sec.copy(items = items)
 		}
@@ -575,12 +695,19 @@ class FeedViewModel @Inject constructor(
 		val rawFilteredGrid = remote.discoveryRaw.result.discoveryGridItems.filter { rec ->
 			rec.matchesBaseFilters() && (validSelectedGenre == null || rec.matchesGenreChip(validSelectedGenre))
 		}
-		val discoveryFilteredGrid = if (validSelectedGenre != null && rawFilteredGrid.size < 12) {
+		val gridWithGenreBackfill = if (validSelectedGenre != null && rawFilteredGrid.size < 12) {
 			(rawFilteredGrid + discoveryFilteredSections.flatMap { it.items })
 				.distinctBy { it.manga.id }
 				.take(48)
 		} else {
 			rawFilteredGrid
+		}
+		val discoveryFilteredGrid = if (activeVibe != null && vibeScores.isNotEmpty()) {
+			val pool = (gridWithGenreBackfill + remote.discoveryRaw.result.sections.flatMap { it.items })
+				.distinctBy { it.manga.id }
+			applyVibeFilter(pool, fallbackMin = 4).take(48)
+		} else {
+			gridWithGenreBackfill
 		}
 
 		val hubPreviewItems = remote.discoveryRaw.result.previewItems
@@ -593,6 +720,9 @@ class FeedViewModel @Inject constructor(
 
 		FeedUiState(
 			mode = base.prefs.mode,
+			isUpdatesGridView = base.prefs.isUpdatesGridView,
+			hiddenHubSections = base.prefs.hiddenHubSections,
+			offlineCount = base.localData.offlineCount,
 			secondaryFilter = base.secondaryFilter,
 			continueReading = continueItems,
 			recentlyAdded = recentAddedItems,
@@ -618,6 +748,8 @@ class FeedViewModel @Inject constructor(
 			libraryMangaUrls = libUrls,
 			isDiscoveryLoading = remote.discoveryRaw.isLoading,
 			selectedGenre = validSelectedGenre,
+			selectedVibe = activeVibe,
+			isScoringVibe = remote.vibeState.isScoring,
 			discoveryPreview = hubPreviewItems,
 			discoverySections = discoveryFilteredSections,
 			discoveryGridItems = discoveryFilteredGrid,
@@ -634,6 +766,8 @@ class FeedViewModel @Inject constructor(
 			started = SharingStarted.WhileSubscribed(5_000),
 			initialValue = FeedUiState(
 				mode = settings.feedMode,
+				isUpdatesGridView = settings.isFeedUpdatesGridView,
+				hiddenHubSections = settings.hiddenHubSections,
 				availableUpdate = appUpdateRepository.observeAvailableUpdate().value,
 				isDownloadingUpdate = appUpdateRepository.observeIsDownloading().value,
 				updateDownloadProgress = appUpdateRepository.observeDownloadProgress().value,
@@ -744,6 +878,14 @@ class FeedViewModel @Inject constructor(
 		}
 	}
 
+	fun setUpdatesGridView(isGrid: Boolean) {
+		settings.isFeedUpdatesGridView = isGrid
+	}
+
+	fun toggleUpdatesViewMode() {
+		settings.isFeedUpdatesGridView = !settings.isFeedUpdatesGridView
+	}
+
 	fun setSecondaryFilter(filter: FeedSecondaryFilter) {
 		secondaryFilterFlow.value = filter
 		if (filter == FeedSecondaryFilter.UNREAD || filter == FeedSecondaryFilter.ALL) {
@@ -756,6 +898,139 @@ class FeedViewModel @Inject constructor(
 			null
 		} else {
 			genre
+		}
+	}
+
+	fun setSelectedVibe(vibe: DiscoveryVibe?) {
+		val target = if (vibe != null && selectedVibeFlow.value == vibe) null else vibe
+		selectedVibeFlow.value = target
+		vibeScoreJob?.cancel()
+		vibeScoresFlow.value = emptyMap()
+		if (target == null) {
+			isScoringVibeFlow.value = false
+			return
+		}
+		rescoreActiveVibe(target, discoveryRawFlow.value.result)
+	}
+
+	private fun rescoreActiveVibe(target: DiscoveryVibe, raw: DiscoveryFeedResult) {
+		vibeScoreJob?.cancel()
+		vibeScoreJob = viewModelScope.launch(Dispatchers.IO) {
+			isScoringVibeFlow.value = true
+			val candidates = buildList {
+				raw.sections.forEach { sec -> sec.items.forEach { add(it.manga) } }
+				raw.discoveryGridItems.forEach { add(it.manga) }
+			}.distinctBy { it.id }
+			val scores = runCatchingCancellable {
+				storyResonanceUseCase.scoreCandidatesForVibe(target.query, candidates)
+			}.getOrDefault(emptyMap())
+			if (selectedVibeFlow.value == target) {
+				vibeScoresFlow.value = scores
+				isScoringVibeFlow.value = false
+			}
+		}
+	}
+
+	fun toggleHubSection(sectionKey: String) {
+		val current = settings.hiddenHubSections.toMutableSet()
+		if (!current.add(sectionKey)) {
+			current.remove(sectionKey)
+		}
+		settings.hiddenHubSections = current
+	}
+
+	fun pickNextToRead(
+		mode: HubPickNextMode? = null,
+		onSelected: (Manga, MangaHistory?) -> Unit,
+	) {
+		viewModelScope.launch(Dispatchers.IO) {
+			val historyEntries = runCatchingCancellable {
+				historyRepository.observeAllWithHistory(ListSortOrder.LAST_READ, emptySet(), 120).first()
+			}.getOrDefault(emptyList())
+			val favs = runCatchingCancellable {
+				favouritesRepository.getAllManga()
+			}.getOrDefault(emptyList())
+			val historyById = historyEntries.associateBy { it.manga.id }
+			val chaptersDao = db.getChaptersDao()
+			val mangaIds = (historyEntries.map { it.manga.id } + favs.map { it.id }).distinct()
+			val chapterIds = historyEntries.mapNotNull { it.history.chapterId.takeIf { id -> id != 0L } }.distinct()
+			val metaByKey = if (chapterIds.isNotEmpty()) {
+				runCatching { chaptersDao.findMetaByChapterIds(chapterIds) }
+					.getOrDefault(emptyList())
+					.associateBy { it.mangaId to it.chapterId }
+			} else {
+				emptyMap()
+			}
+			val countByMangaId = if (mangaIds.isNotEmpty()) {
+				runCatching { chaptersDao.countByMangaIds(mangaIds) }
+					.getOrDefault(emptyList())
+					.associate { it.mangaId to it.chaptersCount }
+			} else {
+				emptyMap()
+			}
+
+			fun remainingFor(mangaId: Long): Int? {
+				val total = countByMangaId[mangaId] ?: return null
+				val hist = historyById[mangaId]?.history ?: return total.takeIf { it > 0 }
+				val meta = metaByKey[mangaId to hist.chapterId] ?: return (total - 1).takeIf { hist.percent < 0.99f && it > 0 }
+				return (total - (meta.index + 1)).takeIf { it > 0 }
+			}
+
+			val quickPool = historyEntries.filter { entry ->
+				val rem = remainingFor(entry.manga.id)
+				rem != null && rem in 1..3
+			}.map { it.manga to it.history }
+
+			val bingePool = buildList {
+				for (entry in historyEntries) {
+					val rem = remainingFor(entry.manga.id)
+					if (rem != null && rem >= 20) add(entry.manga to entry.history)
+				}
+				for (m in favs) {
+					if (m.id !in historyById && (countByMangaId[m.id] ?: 0) >= 20) {
+						add(m to null)
+					}
+				}
+			}
+
+			val surprisePool = buildList {
+				for (m in favs) {
+					val hist = historyById[m.id]?.history
+					if (hist == null || hist.percent < 0.98f) add(m to hist)
+				}
+				if (isEmpty()) {
+					favs.forEach { add(it to historyById[it.id]?.history) }
+				}
+				if (isEmpty()) {
+					historyEntries.forEach { add(it.manga to it.history) }
+				}
+			}
+
+			val activeInProgress = historyEntries
+				.filter { it.history.percent < 0.98f }
+				.map { it.manga to it.history }
+
+			val chosen: Pair<Manga, MangaHistory?>? = when (mode) {
+				HubPickNextMode.QUICK_CATCH_UP -> quickPool.randomOrNull(Random)
+				HubPickNextMode.BINGE_READY -> bingePool.randomOrNull(Random)
+				HubPickNextMode.SURPRISE_ME -> surprisePool.randomOrNull(Random)
+				null -> quickPool.randomOrNull(Random)
+					?: activeInProgress.randomOrNull(Random)
+					?: surprisePool.randomOrNull(Random)
+			}
+
+			withContext(Dispatchers.Main) {
+				if (chosen != null) {
+					onSelected(chosen.first, chosen.second)
+				} else {
+					val msg = when (mode) {
+						HubPickNextMode.QUICK_CATCH_UP -> "No series with 1–3 chapters left right now"
+						HubPickNextMode.BINGE_READY -> "No titles with 20+ unread chapters yet"
+						else -> "Add a title to your library first"
+					}
+					toastManager.show(msg)
+				}
+			}
 		}
 	}
 
@@ -800,6 +1075,9 @@ class FeedViewModel @Inject constructor(
 				isLoading = false,
 				result = result,
 			)
+			selectedVibeFlow.value?.let { activeVibe ->
+				rescoreActiveVibe(activeVibe, result)
+			}
 		}
 	}
 
@@ -1008,12 +1286,19 @@ class FeedViewModel @Inject constructor(
 		}
 	}
 
+	private data class VibeFilterSnapshot(
+		val vibe: DiscoveryVibe?,
+		val scores: Map<Long, Int>,
+		val isScoring: Boolean,
+	)
+
 	private data class LocalHubSnapshot(
 		val continueItems: List<ContinueReadingItem>,
 		val recentFavs: List<Manga>,
 		val allFavIdUrls: List<org.koitharu.kotatsu.favourites.data.FavouritesDao.MangaIdUrlTuple>,
 		val unreadCount: Int,
 		val readFeedCount: Int,
+		val offlineCount: Int,
 	)
 
 	private data class BaseFeedInputs(
@@ -1028,6 +1313,7 @@ class FeedViewModel @Inject constructor(
 		val homeRaw: HomeSourceRawState,
 		val discoveryRaw: DiscoveryRawState,
 		val selectedGenre: String?,
+		val vibeState: VibeFilterSnapshot,
 		val isTrackerRunning: Boolean,
 	)
 }

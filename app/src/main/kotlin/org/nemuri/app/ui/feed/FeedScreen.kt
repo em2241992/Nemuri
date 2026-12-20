@@ -36,10 +36,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,6 +115,7 @@ import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaComfortableGridCard
 import org.nemuri.app.ui.components.MangaCompactGridCard
 import org.nemuri.app.ui.components.MangaCoverImage
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NemuriListNavigationOverlay
 import org.nemuri.app.ui.components.NemuriLoadingState
@@ -134,7 +139,6 @@ import org.nemuri.app.ui.theme.yorhaTacticalBrackets
 private val FEED_MODE_ORDER = listOf(
 	FeedScreenMode.HUB,
 	FeedScreenMode.UPDATES,
-	FeedScreenMode.GALLERY,
 	FeedScreenMode.FOR_YOU,
 )
 
@@ -149,6 +153,8 @@ fun FeedScreen(
 	},
 	onOpenSourceBrowse: (String) -> Unit = {},
 	onOpenExplore: () -> Unit = {},
+	onOpenLocalFiles: () -> Unit = {},
+	onOpenBrokenSources: () -> Unit = {},
 	viewModel: FeedViewModel = viewModel(),
 ) {
 	val context = LocalContext.current
@@ -166,6 +172,17 @@ fun FeedScreen(
 	var showClearDialog by remember { mutableStateOf(false) }
 	var showHomeSourcePicker by remember { mutableStateOf(false) }
 	var showFeedDisplaySheet by remember { mutableStateOf(false) }
+	var showPickNextDialog by remember { mutableStateOf(false) }
+	val handlePickNext: (HubPickNextMode?) -> Unit = { mode ->
+		viewModel.pickNextToRead(mode) { manga, history ->
+			MangaTransferCache.put(manga)
+			if (history != null) {
+				onResumeReading(manga, history)
+			} else {
+				onOpenDetails(manga, null)
+			}
+		}
+	}
 	val hubListState = rememberLazyListState()
 	val updatesListState = rememberLazyListState()
 	val galleryGridState = rememberLazyGridState()
@@ -180,7 +197,7 @@ fun FeedScreen(
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 
-	LaunchedEffect(tabReselectEvents, uiState.mode) {
+	LaunchedEffect(tabReselectEvents, uiState.mode, uiState.isUpdatesGridView) {
 		tabReselectEvents.filter { it == AppTab.FEED }.collect {
 			when (uiState.mode) {
 				FeedScreenMode.HUB -> {
@@ -192,19 +209,20 @@ fun FeedScreen(
 					}
 				}
 				FeedScreenMode.UPDATES -> {
-					if (updatesListState.firstVisibleItemIndex > 0 || updatesListState.firstVisibleItemScrollOffset > 0) {
-						if (updatesListState.firstVisibleItemIndex > 30) updatesListState.scrollToItem(0) else updatesListState.animateScrollToItem(0)
+					if (uiState.isUpdatesGridView) {
+						if (galleryGridState.firstVisibleItemIndex > 0 || galleryGridState.firstVisibleItemScrollOffset > 0) {
+							if (galleryGridState.firstVisibleItemIndex > 30) galleryGridState.scrollToItem(0) else galleryGridState.animateScrollToItem(0)
+						} else {
+							runCatching { searchFocusRequester.requestFocus() }
+							keyboardController?.show()
+						}
 					} else {
-						runCatching { searchFocusRequester.requestFocus() }
-						keyboardController?.show()
-					}
-				}
-				FeedScreenMode.GALLERY -> {
-					if (galleryGridState.firstVisibleItemIndex > 0 || galleryGridState.firstVisibleItemScrollOffset > 0) {
-						if (galleryGridState.firstVisibleItemIndex > 30) galleryGridState.scrollToItem(0) else galleryGridState.animateScrollToItem(0)
-					} else {
-						runCatching { searchFocusRequester.requestFocus() }
-						keyboardController?.show()
+						if (updatesListState.firstVisibleItemIndex > 0 || updatesListState.firstVisibleItemScrollOffset > 0) {
+							if (updatesListState.firstVisibleItemIndex > 30) updatesListState.scrollToItem(0) else updatesListState.animateScrollToItem(0)
+						} else {
+							runCatching { searchFocusRequester.requestFocus() }
+							keyboardController?.show()
+						}
 					}
 				}
 				FeedScreenMode.FOR_YOU -> {
@@ -228,8 +246,7 @@ fun FeedScreen(
 
 	val searchPlaceholder = when (uiState.mode) {
 		FeedScreenMode.HUB -> "Search hub, library & updates…"
-		FeedScreenMode.UPDATES -> "Search chapter updates…"
-		FeedScreenMode.GALLERY -> "Filter visual drop stream…"
+		FeedScreenMode.UPDATES -> if (uiState.isUpdatesGridView) "Filter update covers…" else "Search chapter updates…"
 		FeedScreenMode.FOR_YOU -> "Filter recommendations…"
 	}
 
@@ -258,7 +275,7 @@ fun FeedScreen(
 			)
 		}
 
-		// Row 1: 4 Equal-Width Persisted Mode Tabs (Hub | Updates | Gallery | For You)
+		// Row 1: 3 Equal-Width Persisted Mode Tabs (Hub | Updates | For You)
 		val feedTabs = remember(uiState.unreadCount) {
 			listOf(
 				org.nemuri.app.ui.components.NemuriSegmentedTabItem(
@@ -269,10 +286,6 @@ fun FeedScreen(
 					label = "Updates",
 					icon = Icons.Default.Bolt,
 					badgeCount = uiState.unreadCount,
-				),
-				org.nemuri.app.ui.components.NemuriSegmentedTabItem(
-					label = "Gallery",
-					icon = Icons.Default.GridView,
 				),
 				org.nemuri.app.ui.components.NemuriSegmentedTabItem(
 					label = "For You",
@@ -290,32 +303,76 @@ fun FeedScreen(
 			modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
 		)
 
-		// Row 2: Secondary Filter Chips shown only on Updates & Gallery so Hub and For You maximize above-the-fold space
-		if (uiState.mode == FeedScreenMode.UPDATES || uiState.mode == FeedScreenMode.GALLERY) {
-			LazyRow(
+		// Row 2: Secondary Filter Chips + persisted List/Grid view toggle on Updates
+		if (uiState.mode == FeedScreenMode.UPDATES) {
+			Row(
 				modifier = Modifier
 					.fillMaxWidth()
-					.clipToBounds()
-					.padding(vertical = 2.dp),
-				horizontalArrangement = Arrangement.spacedBy(6.dp),
+					.padding(end = 16.dp, top = 2.dp, bottom = 2.dp),
 				verticalAlignment = Alignment.CenterVertically,
-				contentPadding = PaddingValues(horizontal = 16.dp),
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
 			) {
-				items(FeedSecondaryFilter.entries, key = { it.name }) { filter ->
-					val selected = uiState.secondaryFilter == filter
-					val chipLabel = if (filter == FeedSecondaryFilter.UNREAD && uiState.unreadCount > 0) {
-						"Unread (${uiState.unreadCount})"
-					} else {
-						filter.label
+				LazyRow(
+					modifier = Modifier
+						.weight(1f)
+						.clipToBounds(),
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					contentPadding = PaddingValues(start = 16.dp, end = 4.dp),
+				) {
+					items(FeedSecondaryFilter.entries, key = { it.name }) { filter ->
+						val selected = uiState.secondaryFilter == filter
+						val chipLabel = if (filter == FeedSecondaryFilter.UNREAD && uiState.unreadCount > 0) {
+							"Unread (${uiState.unreadCount})"
+						} else {
+							filter.label
+						}
+						FeedFilterChip(
+							label = chipLabel,
+							selected = selected,
+							onClick = {
+								NemuriHaptics.tick(context)
+								viewModel.setSecondaryFilter(filter)
+							},
+						)
 					}
-					FeedFilterChip(
-						label = chipLabel,
-						selected = selected,
-						onClick = {
+				}
+				val toggleShape = NemuriTheme.pillShape()
+				Surface(
+					color = if (uiState.isUpdatesGridView) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+					shape = toggleShape,
+					border = BorderStroke(
+						1.dp,
+						if (uiState.isUpdatesGridView) NemuriTheme.colors.cyan.copy(alpha = 0.6f) else NemuriTheme.colors.border.copy(alpha = 0.55f),
+					),
+					modifier = Modifier
+						.height(34.dp)
+						.clip(toggleShape)
+						.clickable {
 							NemuriHaptics.tick(context)
-							viewModel.setSecondaryFilter(filter)
+							viewModel.toggleUpdatesViewMode()
 						},
-					)
+				) {
+					Row(
+						modifier = Modifier.padding(horizontal = 10.dp),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(4.dp),
+					) {
+						Icon(
+							imageVector = if (uiState.isUpdatesGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+							contentDescription = if (uiState.isUpdatesGridView) "Switch to list view" else "Switch to grid view",
+							tint = if (uiState.isUpdatesGridView) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+							modifier = Modifier.size(16.dp),
+						)
+						Text(
+							text = if (uiState.isUpdatesGridView) "List" else "Grid",
+							style = MaterialTheme.typography.labelSmall,
+							fontWeight = FontWeight.SemiBold,
+							color = if (uiState.isUpdatesGridView) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+							maxLines = 1,
+							softWrap = false,
+						)
+					}
 				}
 			}
 		}
@@ -361,6 +418,15 @@ fun FeedScreen(
 						},
 						onSeeAllUpdates = { viewModel.setMode(FeedScreenMode.UPDATES) },
 						onSeeAllForYou = { viewModel.setMode(FeedScreenMode.FOR_YOU) },
+						onOpenUnreadUpdates = {
+							viewModel.setSecondaryFilter(FeedSecondaryFilter.UNREAD)
+							viewModel.setMode(FeedScreenMode.UPDATES)
+						},
+						onOpenLocalFiles = onOpenLocalFiles,
+						onOpenBrokenSources = onOpenBrokenSources,
+						onPickNext = { handlePickNext(null) },
+						onOpenPickNextModes = { showPickNextDialog = true },
+						onCustomizeHub = { showFeedDisplaySheet = true },
 						onCheckUpdatesNow = viewModel::checkForUpdatesNow,
 						onEnableSuggestions = viewModel::enablePersonalizedSuggestions,
 						onDismissSuggestions = viewModel::dismissSuggestionsPrompt,
@@ -374,54 +440,48 @@ fun FeedScreen(
 					onRefresh = viewModel::checkForUpdatesNow,
 					modifier = Modifier.fillMaxSize(),
 				) {
-					FeedUpdatesListView(
-						uiState = uiState,
-						listState = updatesListState,
-						swipeEnabled = layoutPrefs.isSwipeActionsEnabled,
-						bottomPadding = actionPillBottomPadding,
-						onOpenDetails = onOpenDetails,
-						onOpenChapter = onOpenChapter,
-						onCheckNow = viewModel::checkForUpdatesNow,
-						onMarkAllRead = viewModel::markAllRead,
-						onClearReadEntries = viewModel::clearReadFeedEntries,
-						onOpenClearAllDialog = { showClearDialog = true },
-						onDownload = viewModel::downloadUpdates,
-						onResetFilters = {
-							viewModel.setQuery("")
-							viewModel.setSecondaryFilter(FeedSecondaryFilter.ALL)
-						},
-						onMarkOrDismiss = { entry ->
-							if (entry.logItem.isNew) {
-								viewModel.markMangaRead(entry.logItem.manga.id)
-							} else {
-								viewModel.removeLogEntry(entry.logId)
-							}
-						},
-					)
-				}
-			}
-
-			uiState.mode == FeedScreenMode.GALLERY -> {
-				PullToRefreshBox(
-					isRefreshing = uiState.isTrackerRunning,
-					onRefresh = viewModel::checkForUpdatesNow,
-					modifier = Modifier.fillMaxSize(),
-				) {
-					FeedGalleryStreamView(
-						uiState = uiState,
-						gridState = galleryGridState,
-						layoutPrefs = layoutPrefs,
-						gridColumns = feedGridColumns,
-						bottomPadding = baseBottomPadding,
-						onStepColumns = { nextCols -> appSettings.feedGridColumnsOverride = nextCols },
-						onOpenDetails = onOpenDetails,
-						onOpenChapter = onOpenChapter,
-						onCheckNow = viewModel::checkForUpdatesNow,
-						onResetFilters = {
-							viewModel.setQuery("")
-							viewModel.setSecondaryFilter(FeedSecondaryFilter.ALL)
-						},
-					)
+					if (uiState.isUpdatesGridView) {
+						FeedGalleryStreamView(
+							uiState = uiState,
+							gridState = galleryGridState,
+							layoutPrefs = layoutPrefs,
+							gridColumns = feedGridColumns,
+							bottomPadding = baseBottomPadding,
+							onStepColumns = { nextCols -> appSettings.feedGridColumnsOverride = nextCols },
+							onOpenDetails = onOpenDetails,
+							onOpenChapter = onOpenChapter,
+							onCheckNow = viewModel::checkForUpdatesNow,
+							onResetFilters = {
+								viewModel.setQuery("")
+								viewModel.setSecondaryFilter(FeedSecondaryFilter.ALL)
+							},
+						)
+					} else {
+						FeedUpdatesListView(
+							uiState = uiState,
+							listState = updatesListState,
+							swipeEnabled = layoutPrefs.isSwipeActionsEnabled,
+							bottomPadding = actionPillBottomPadding,
+							onOpenDetails = onOpenDetails,
+							onOpenChapter = onOpenChapter,
+							onCheckNow = viewModel::checkForUpdatesNow,
+							onMarkAllRead = viewModel::markAllRead,
+							onClearReadEntries = viewModel::clearReadFeedEntries,
+							onOpenClearAllDialog = { showClearDialog = true },
+							onDownload = viewModel::downloadUpdates,
+							onResetFilters = {
+								viewModel.setQuery("")
+								viewModel.setSecondaryFilter(FeedSecondaryFilter.ALL)
+							},
+							onMarkOrDismiss = { entry ->
+								if (entry.logItem.isNew) {
+									viewModel.markMangaRead(entry.logItem.manga.id)
+								} else {
+									viewModel.removeLogEntry(entry.logId)
+								}
+							},
+						)
+					}
 				}
 			}
 
@@ -439,6 +499,7 @@ fun FeedScreen(
 						bottomPadding = baseBottomPadding,
 						onStepColumns = { nextCols -> appSettings.feedGridColumnsOverride = nextCols },
 						onSelectGenre = viewModel::setSelectedGenre,
+						onSelectVibe = viewModel::setSelectedVibe,
 						onOpenDetails = onOpenDetails,
 						onOpenExplore = onOpenExplore,
 						onRefresh = { viewModel.refreshDiscovery(force = true) },
@@ -687,6 +748,48 @@ fun FeedScreen(
 					)
 				}
 
+				HorizontalDivider(color = NemuriTheme.colors.border)
+				Text(
+					text = "HUB DASHBOARD SECTIONS",
+					style = MaterialTheme.typography.labelSmall,
+					fontWeight = FontWeight.Bold,
+					color = NemuriTheme.colors.textMuted,
+				)
+				HubSection.entries.forEach { section ->
+					val isVisible = section.key !in uiState.hiddenHubSections
+					Row(
+						modifier = Modifier
+							.fillMaxWidth()
+							.clip(NemuriTheme.shape(10.dp))
+							.clickable {
+								NemuriHaptics.tick(context)
+								viewModel.toggleHubSection(section.key)
+							}
+							.padding(vertical = 2.dp),
+						horizontalArrangement = Arrangement.SpaceBetween,
+						verticalAlignment = Alignment.CenterVertically,
+					) {
+						Text(
+							text = section.label,
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = NemuriTheme.colors.textPrimary,
+							modifier = Modifier.weight(1f),
+						)
+						Switch(
+							checked = isVisible,
+							onCheckedChange = {
+								NemuriHaptics.tick(context)
+								viewModel.toggleHubSection(section.key)
+							},
+							colors = SwitchDefaults.colors(
+								checkedThumbColor = NemuriTheme.colors.onCyan,
+								checkedTrackColor = NemuriTheme.colors.cyan,
+							),
+						)
+					}
+				}
+
 				if (uiState.enabledSources.isNotEmpty() || uiState.totalCount > 0) {
 					HorizontalDivider(color = NemuriTheme.colors.border)
 				}
@@ -888,6 +991,63 @@ fun FeedScreen(
 		}
 	}
 
+	if (showPickNextDialog) {
+		NemuriCenteredDialog(
+			title = "Pick Next to Read",
+			subtitle = "Choose a mood for an instant recommendation",
+			onDismiss = { showPickNextDialog = false },
+		) {
+			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+				HubPickNextMode.entries.forEach { mode ->
+					val tileShape = NemuriTheme.shape(14.dp)
+					Surface(
+						color = NemuriTheme.colors.surfaceElevated,
+						shape = tileShape,
+						border = BorderStroke(1.dp, NemuriTheme.colors.border.copy(alpha = 0.55f)),
+						modifier = Modifier
+							.fillMaxWidth()
+							.clip(tileShape)
+							.clickable {
+								NemuriHaptics.click(context)
+								showPickNextDialog = false
+								handlePickNext(mode)
+							},
+					) {
+						Row(
+							modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(12.dp),
+						) {
+							Icon(
+								imageVector = when (mode) {
+									HubPickNextMode.QUICK_CATCH_UP -> Icons.Default.Bolt
+									HubPickNextMode.BINGE_READY -> Icons.Default.AutoAwesome
+									HubPickNextMode.SURPRISE_ME -> Icons.Default.Casino
+								},
+								contentDescription = null,
+								tint = NemuriTheme.colors.cyan,
+								modifier = Modifier.size(20.dp),
+							)
+							Column(modifier = Modifier.weight(1f)) {
+								Text(
+									text = mode.label,
+									style = MaterialTheme.typography.titleSmall,
+									fontWeight = FontWeight.SemiBold,
+									color = NemuriTheme.colors.textPrimary,
+								)
+								Text(
+									text = mode.subtitle,
+									style = MaterialTheme.typography.bodySmall,
+									color = NemuriTheme.colors.textMuted,
+								)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	if (showClearDialog) {
 		AlertDialog(
 			onDismissRequest = { showClearDialog = false },
@@ -1066,6 +1226,7 @@ private fun FeedThumbActionPill(
 	}
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FeedHubView(
 	uiState: FeedUiState,
@@ -1082,22 +1243,56 @@ private fun FeedHubView(
 	onSolveChallenge: () -> Unit,
 	onSeeAllUpdates: () -> Unit,
 	onSeeAllForYou: () -> Unit,
+	onOpenUnreadUpdates: () -> Unit,
+	onOpenLocalFiles: () -> Unit,
+	onOpenBrokenSources: () -> Unit,
+	onPickNext: () -> Unit,
+	onOpenPickNextModes: () -> Unit,
+	onCustomizeHub: () -> Unit,
 	onCheckUpdatesNow: () -> Unit,
 	onEnableSuggestions: () -> Unit,
 	onDismissSuggestions: () -> Unit,
 	listState: LazyListState = rememberLazyListState(),
 ) {
-	val hasAnyContent = uiState.showSuggestionsOptIn ||
-		uiState.continueReading.isNotEmpty() ||
-		uiState.hubUpdates.isNotEmpty() ||
-		uiState.homeSource != null ||
-		uiState.discoveryPreview.isNotEmpty() ||
-		uiState.recentlyAdded.isNotEmpty()
+	val context = LocalContext.current
+	val showContinue = HubSection.CONTINUE_READING.key !in uiState.hiddenHubSections
+	val showUpdates = HubSection.UPDATES.key !in uiState.hiddenHubSections
+	val showRecent = HubSection.RECENTLY_ADDED.key !in uiState.hiddenHubSections
+	val showHome = HubSection.HOME_SOURCE.key !in uiState.hiddenHubSections
+	val showSuggested = HubSection.SUGGESTED_FOR_YOU.key !in uiState.hiddenHubSections
+	val allSectionsHidden = !showContinue && !showUpdates && !showRecent && !showHome && !showSuggested
+	val hasSourceIssue = !uiState.homeSourceError.isNullOrBlank() ||
+		uiState.homeSourceCloudFlare != null ||
+		uiState.homeSourceInteractive != null
+
+	val hasAnyContent = !allSectionsHidden && (
+		uiState.showSuggestionsOptIn ||
+			(showContinue && uiState.continueReading.isNotEmpty()) ||
+			(showUpdates && uiState.hubUpdates.isNotEmpty()) ||
+			(showHome && uiState.homeSource != null) ||
+			(showSuggested && uiState.discoveryPreview.isNotEmpty()) ||
+			(showRecent && uiState.recentlyAdded.isNotEmpty())
+		)
 
 	val scrollAdapter = rememberNemuriScrollAdapter(listState)
 
 	Box(modifier = Modifier.fillMaxSize()) {
-		if (!hasAnyContent) {
+		if (allSectionsHidden) {
+			Box(
+				modifier = Modifier
+					.fillMaxSize()
+					.padding(bottom = bottomPadding),
+				contentAlignment = Alignment.Center,
+			) {
+				NemuriEmptyState(
+					icon = Icons.Default.Dashboard,
+					title = "All Hub sections are hidden",
+					subtitle = "Re-enable any dashboard section inside Feed display settings.",
+					actionLabel = "Customize Hub",
+					onAction = onCustomizeHub,
+				)
+			}
+		} else if (!hasAnyContent) {
 			Box(
 				modifier = Modifier
 					.fillMaxSize()
@@ -1121,11 +1316,179 @@ private fun FeedHubView(
 			LazyColumn(
 				state = listState,
 				modifier = Modifier.fillMaxSize(),
-				contentPadding = PaddingValues(top = 8.dp, bottom = bottomPadding),
+				contentPadding = PaddingValues(top = 6.dp, bottom = bottomPadding),
 				verticalArrangement = Arrangement.spacedBy(18.dp),
 			) {
+				// 0. Quick-Glance Action Strip (actionable 1-tap pills; source health auto-hides when healthy)
+				item(key = "hub_quick_glance_strip", contentType = "quick_glance_strip") {
+					val pillShape = NemuriTheme.pillShape()
+					LazyRow(
+						contentPadding = PaddingValues(horizontal = 16.dp),
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
+						verticalAlignment = Alignment.CenterVertically,
+					) {
+						item(key = "qg_updates") {
+							val hasNew = uiState.unreadCount > 0
+							Surface(
+								color = if (hasNew) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+								shape = pillShape,
+								border = BorderStroke(
+									1.dp,
+									if (hasNew) NemuriTheme.colors.cyan.copy(alpha = 0.55f) else NemuriTheme.colors.border.copy(alpha = 0.5f),
+								),
+								modifier = Modifier
+									.height(34.dp)
+									.clip(pillShape)
+									.clickable {
+										NemuriHaptics.tick(context)
+										if (hasNew) onOpenUnreadUpdates() else onCheckUpdatesNow()
+									},
+							) {
+								Row(
+									modifier = Modifier.padding(horizontal = 11.dp),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(5.dp),
+								) {
+									Icon(
+										imageVector = if (hasNew) Icons.Default.Bolt else Icons.Default.Refresh,
+										contentDescription = null,
+										tint = if (hasNew) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+										modifier = Modifier.size(14.dp),
+									)
+									Text(
+										text = if (hasNew) "${uiState.unreadCount} New" else "Check Updates",
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = if (hasNew) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+										maxLines = 1,
+										softWrap = false,
+									)
+								}
+							}
+						}
+						if (uiState.offlineCount > 0) {
+							item(key = "qg_offline") {
+								Surface(
+									color = NemuriTheme.colors.surfaceElevated,
+									shape = pillShape,
+									border = BorderStroke(1.dp, NemuriTheme.colors.healthy.copy(alpha = 0.45f)),
+									modifier = Modifier
+										.height(34.dp)
+										.clip(pillShape)
+										.clickable {
+											NemuriHaptics.tick(context)
+											onOpenLocalFiles()
+										},
+								) {
+									Row(
+										modifier = Modifier.padding(horizontal = 11.dp),
+										verticalAlignment = Alignment.CenterVertically,
+										horizontalArrangement = Arrangement.spacedBy(5.dp),
+									) {
+										Icon(
+											imageVector = Icons.Default.CloudDone,
+											contentDescription = null,
+											tint = NemuriTheme.colors.healthy,
+											modifier = Modifier.size(14.dp),
+										)
+										Text(
+											text = "Offline (${uiState.offlineCount})",
+											style = MaterialTheme.typography.labelSmall,
+											fontWeight = FontWeight.SemiBold,
+											color = NemuriTheme.colors.healthy,
+											maxLines = 1,
+											softWrap = false,
+										)
+									}
+								}
+							}
+						}
+						item(key = "qg_pick_next") {
+							Surface(
+								color = NemuriTheme.colors.surfaceElevated,
+								shape = pillShape,
+								border = BorderStroke(1.dp, NemuriTheme.colors.border.copy(alpha = 0.55f)),
+								modifier = Modifier
+									.height(34.dp)
+									.clip(pillShape)
+									.combinedClickable(
+										onClick = {
+											NemuriHaptics.tick(context)
+											onPickNext()
+										},
+										onLongClick = {
+											NemuriHaptics.heavyClick(context)
+											onOpenPickNextModes()
+										},
+									),
+							) {
+								Row(
+									modifier = Modifier.padding(horizontal = 11.dp),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(5.dp),
+								) {
+									Icon(
+										imageVector = Icons.Default.Casino,
+										contentDescription = "Pick next series (hold for modes)",
+										tint = NemuriTheme.colors.textPrimary,
+										modifier = Modifier.size(14.dp),
+									)
+									Text(
+										text = "Pick Next",
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.textPrimary,
+										maxLines = 1,
+										softWrap = false,
+									)
+								}
+							}
+						}
+						if (hasSourceIssue) {
+							item(key = "qg_source_health") {
+								val canSolve = uiState.homeSourceCloudFlare != null ||
+									uiState.homeSourceInteractive != null ||
+									!uiState.homeSourceBrowserUrl.isNullOrBlank()
+								Surface(
+									color = NemuriTheme.colors.amber.copy(alpha = 0.14f),
+									shape = pillShape,
+									border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.55f)),
+									modifier = Modifier
+										.height(34.dp)
+										.clip(pillShape)
+										.clickable {
+											NemuriHaptics.tick(context)
+											if (canSolve) onSolveChallenge() else onOpenBrokenSources()
+										},
+								) {
+									Row(
+										modifier = Modifier.padding(horizontal = 11.dp),
+										verticalAlignment = Alignment.CenterVertically,
+										horizontalArrangement = Arrangement.spacedBy(5.dp),
+									) {
+										Icon(
+											imageVector = Icons.Default.WarningAmber,
+											contentDescription = "Source needs attention",
+											tint = NemuriTheme.colors.amber,
+											modifier = Modifier.size(14.dp),
+										)
+										Text(
+											text = if (canSolve) "Fix Source" else "Source Alert",
+											style = MaterialTheme.typography.labelSmall,
+											fontWeight = FontWeight.SemiBold,
+											color = NemuriTheme.colors.amber,
+											maxLines = 1,
+											softWrap = false,
+										)
+									}
+								}
+							}
+						}
+					}
+				}
+
 				// 1. Continue Reading Hero Resume Row (Personal)
-				if (uiState.continueReading.isNotEmpty()) {
+				if (showContinue && uiState.continueReading.isNotEmpty()) {
 					item(key = "hub_continue_header", contentType = "section_header") {
 						HubSectionHeader(
 							title = "CONTINUE READING",
@@ -1159,7 +1522,7 @@ private fun FeedHubView(
 				}
 
 				// 2. Compact Updates Horizontal Cover Carousel (Personal — inline refresh + "See all →")
-				if (uiState.hubUpdates.isNotEmpty()) {
+				if (showUpdates && uiState.hubUpdates.isNotEmpty()) {
 					item(key = "hub_updates_header", contentType = "section_header") {
 						HubSectionHeader(
 							title = if (uiState.unreadCount > 0) "UPDATES (${uiState.unreadCount} NEW)" else "RECENT UPDATES",
@@ -1198,7 +1561,7 @@ private fun FeedHubView(
 				}
 
 				// 3. Recently Added Library Row (Personal — grouped above discovery)
-				if (uiState.recentlyAdded.isNotEmpty()) {
+				if (showRecent && uiState.recentlyAdded.isNotEmpty()) {
 					item(key = "hub_recent_header", contentType = "section_header") {
 						HubSectionHeader(
 							title = "RECENTLY ADDED",
@@ -1231,7 +1594,7 @@ private fun FeedHubView(
 				}
 
 				// 4. Pinned Home Source (Popular & Latest Updates) Carousels with inline Source Dropdown + Refresh
-				if (uiState.homeSource != null) {
+				if (showHome && uiState.homeSource != null) {
 					val home = uiState.homeSource
 					val canSwitchHome = uiState.enabledSources.size > 1
 					if (uiState.isHomeSourceLoading && uiState.homeCarousels.isEmpty()) {
@@ -1387,7 +1750,7 @@ private fun FeedHubView(
 				}
 
 				// 5. Cold Discovery: Suggestions Opt-In Card + "SUGGESTED FOR YOU" Carousel
-				if (uiState.showSuggestionsOptIn) {
+				if (showSuggested && uiState.showSuggestionsOptIn) {
 					item(key = "hub_suggestions_optin", contentType = "hub_suggestions_opt_in") {
 						NemuriSuggestionsOptInCard(
 							onEnable = onEnableSuggestions,
@@ -1396,7 +1759,7 @@ private fun FeedHubView(
 						)
 					}
 				}
-				if (uiState.discoveryPreview.isNotEmpty() || (uiState.isDiscoveryLoading && uiState.enabledSources.isNotEmpty())) {
+				if (showSuggested && (uiState.discoveryPreview.isNotEmpty() || (uiState.isDiscoveryLoading && uiState.enabledSources.isNotEmpty()))) {
 					item(key = "hub_foryou_header", contentType = "hub_section_header") {
 						HubSectionHeader(
 							title = "SUGGESTED FOR YOU",
@@ -1818,6 +2181,7 @@ private fun FeedForYouView(
 	bottomPadding: Dp,
 	onStepColumns: (Int) -> Unit,
 	onSelectGenre: (String?) -> Unit,
+	onSelectVibe: (DiscoveryVibe?) -> Unit,
 	onOpenDetails: (Manga, String?) -> Unit,
 	onOpenExplore: () -> Unit,
 	onRefresh: () -> Unit,
@@ -1912,6 +2276,43 @@ private fun FeedForYouView(
 						onDismiss = onDismissSuggestions,
 						modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
 					)
+				}
+			}
+			// Interactive RESONANCE VIBE Mood Chips (semantic tone/trope reranking)
+			item(key = "fy_vibe_chips", contentType = "vibe_chips") {
+				Row(
+					modifier = Modifier
+						.fillMaxWidth()
+						.horizontalScroll(rememberScrollState())
+						.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					Text(
+						text = "VIBE:",
+						style = MaterialTheme.typography.labelSmall,
+						fontWeight = FontWeight.Bold,
+						color = NemuriTheme.colors.textMuted,
+					)
+					if (uiState.isScoringVibe) {
+						CircularProgressIndicator(
+							color = NemuriTheme.colors.cyan,
+							strokeWidth = 1.8.dp,
+							modifier = Modifier.size(12.dp),
+						)
+					}
+					TasteGenreFilterChip(
+						label = "Any",
+						selected = uiState.selectedVibe == null,
+						onClick = { onSelectVibe(null) },
+					)
+					DiscoveryVibe.entries.forEach { vibe ->
+						TasteGenreFilterChip(
+							label = vibe.label,
+							selected = uiState.selectedVibe == vibe,
+							onClick = { onSelectVibe(vibe) },
+						)
+					}
 				}
 			}
 			// Interactive TASTE PROFILE Genre Filter Row
@@ -2416,13 +2817,42 @@ private fun ContinueReadingCard(
 						maxLines = 2,
 						overflow = TextOverflow.Ellipsis,
 					)
-					Text(
-						text = item.sourceTitle,
-						style = MaterialTheme.typography.labelSmall,
-						color = NemuriTheme.colors.textMuted,
-						maxLines = 1,
-						overflow = TextOverflow.Ellipsis,
-					)
+					val smartCue: Pair<String, Color>? = when {
+						item.newChaptersBadgeCount > 0 -> "+${item.newChaptersBadgeCount} new" to NemuriTheme.colors.cyan
+						item.remainingChapters in 1..3 -> "${item.remainingChapters} ch left" to NemuriTheme.colors.healthy
+						item.daysSinceLastRead >= 14 -> "Paused ${item.daysSinceLastRead / 7}w ago" to NemuriTheme.colors.amber
+						else -> null
+					}
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(6.dp),
+					) {
+						Text(
+							text = item.sourceTitle,
+							style = MaterialTheme.typography.labelSmall,
+							color = NemuriTheme.colors.textMuted,
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
+							modifier = Modifier.weight(1f, fill = false),
+						)
+						if (smartCue != null) {
+							Surface(
+								color = smartCue.second.copy(alpha = 0.14f),
+								shape = NemuriTheme.pillShape(),
+							) {
+								Text(
+									text = smartCue.first,
+									style = MaterialTheme.typography.labelSmall,
+									fontWeight = FontWeight.SemiBold,
+									color = smartCue.second,
+									maxLines = 1,
+									softWrap = false,
+									modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+								)
+							}
+						}
+					}
 				}
 				Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
 					LinearProgressIndicator(

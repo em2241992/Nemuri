@@ -43,6 +43,12 @@ data class LibraryResonanceHit(
 	val matchedReasons: List<String>,
 )
 
+data class ResonanceScoreSummary(
+	val matchPercent: Int,
+	val topParallelTitle: String?,
+	val sharedTraits: List<String>,
+)
+
 data class ResonanceCandidate(
 	val manga: Manga,
 	val normalizedTags: Set<String>,
@@ -206,6 +212,178 @@ class StoryResonanceUseCase @Inject constructor(
 			)
 		}
 		if (blended.isEmpty()) lexicalHits.take(24) else blended.sortedByDescending { it.matchPercent }.take(24)
+	}
+
+	/**
+	 * Lightweight batch scorer for For You / Hub discovery candidates.
+	 * Uses local library/history taste graph + optional on-device embedding centroid (zero LLM calls).
+	 */
+	suspend fun scoreDiscoveryCandidates(candidates: List<Manga>): Map<Long, ResonanceScoreSummary> = withContext(Dispatchers.IO) {
+		if (candidates.isEmpty()) return@withContext emptyMap()
+		val libraryCandidates = loadLibraryCandidates()
+		if (libraryCandidates.isEmpty()) return@withContext emptyMap()
+
+		val tasteCentroid: FloatArray? = if (localEmbeddingClient.isReady()) {
+			val anchors = libraryCandidates.sortedByDescending { it.tasteWeight }.take(8)
+			var accum: FloatArray? = null
+			var weightSum = 0f
+			for (anchor in anchors) {
+				val doc = buildString {
+					append(anchor.manga.title)
+					if (anchor.normalizedTags.isNotEmpty()) {
+						append(" | ")
+						append(anchor.normalizedTags.joinToString(", "))
+					}
+					val plain = stripHtml(anchor.manga.description.orEmpty()).take(220)
+					if (plain.isNotBlank()) {
+						append(" | ")
+						append(plain)
+					}
+				}
+				val vec = localEmbeddingClient.embedDocument(doc) ?: continue
+				val buf = accum ?: FloatArray(vec.size).also { accum = it }
+				if (buf.size == vec.size) {
+					val w = anchor.tasteWeight
+					for (i in vec.indices) {
+						buf[i] += vec[i] * w
+					}
+					weightSum += w
+				}
+			}
+			val finalBuf = accum
+			if (finalBuf != null && weightSum > 0f) {
+				var normSq = 0.0
+				for (i in finalBuf.indices) {
+					val v = finalBuf[i] / weightSum
+					finalBuf[i] = v
+					normSq += (v * v).toDouble()
+				}
+				val norm = sqrt(normSq).toFloat()
+				if (norm > 1e-6f) {
+					for (i in finalBuf.indices) finalBuf[i] /= norm
+					finalBuf
+				} else {
+					null
+				}
+			} else {
+				null
+			}
+		} else {
+			null
+		}
+
+		val uniqueCandidates = candidates.distinctBy { it.id }.take(80)
+		val out = HashMap<Long, ResonanceScoreSummary>(uniqueCandidates.size)
+		for (manga in uniqueCandidates) {
+			val plainDesc = stripHtml(manga.description.orEmpty()).take(240)
+			val tagTitles = manga.tags.map { it.title }
+			val (lexPct, parallels) = scoreResonanceAgainstLibrary(
+				targetMangaId = manga.id,
+				targetTitle = manga.title,
+				targetSynopsis = plainDesc,
+				targetTags = tagTitles,
+				libraryCandidates = libraryCandidates,
+				maxParallels = 2,
+			)
+			val finalPct = if (tasteCentroid != null) {
+				val candDoc = buildString {
+					append(manga.title)
+					if (tagTitles.isNotEmpty()) {
+						append(" | ")
+						append(tagTitles.joinToString(", "))
+					}
+					if (plainDesc.isNotBlank()) {
+						append(" | ")
+						append(plainDesc.take(220))
+					}
+				}
+				val candVec = localEmbeddingClient.embedDocument(candDoc)
+				if (candVec != null && candVec.size == tasteCentroid.size) {
+					val cosSim = LocalEmbeddingClient.cosineSimilarity(tasteCentroid, candVec).coerceIn(0f, 1f)
+					((0.55f * cosSim + 0.45f * (lexPct / 100f)) * 100f).roundToInt().coerceIn(12, 99)
+				} else {
+					lexPct
+				}
+			} else {
+				lexPct
+			}
+			val topParallel = parallels.firstOrNull()
+			out[manga.id] = ResonanceScoreSummary(
+				matchPercent = finalPct,
+				topParallelTitle = topParallel?.manga?.title,
+				sharedTraits = topParallel?.sharedTraits.orEmpty(),
+			)
+		}
+		out
+	}
+
+	/**
+	 * Fast Resonance vibe scorer for For You discovery mood chips.
+	 * Uses trope synonym expansion + optional on-device embedding similarity (zero LLM calls).
+	 */
+	suspend fun scoreCandidatesForVibe(
+		vibeQuery: String,
+		candidates: List<Manga>,
+	): Map<Long, Int> = withContext(Dispatchers.IO) {
+		val query = vibeQuery.trim()
+		if (query.length < 2 || candidates.isEmpty()) return@withContext emptyMap()
+		val qTokens = extractFeatureTokens(query)
+		if (qTokens.isEmpty()) return@withContext emptyMap()
+		val rawQueryWords = query.lowercase(Locale.ROOT)
+			.split(FEATURE_TOKEN_SPLIT_REGEX)
+			.filter { it.length >= 3 && it !in STOP_WORDS }
+			.toSet()
+
+		val uniqueCandidates = candidates.distinctBy { it.id }.take(64)
+		val queryVec = if (localEmbeddingClient.isReady()) {
+			localEmbeddingClient.embedQuery(query)
+		} else {
+			null
+		}
+		val out = HashMap<Long, Int>(uniqueCandidates.size)
+		for (manga in uniqueCandidates) {
+			val tagTitles = manga.tags.map { it.title }
+			val tagSet = tagTitles.mapTo(LinkedHashSet()) { it.trim().lowercase(Locale.ROOT) }
+			val plainDesc = stripHtml(manga.description.orEmpty()).take(240)
+			val candTokens = extractFeatureTokens("${manga.title} $plainDesc ${tagTitles.joinToString(" ")}")
+
+			val directTagHits = tagSet.count { tag ->
+				rawQueryWords.any { w -> tag.contains(w) } || qTokens.any { tok -> tag == tok }
+			}
+			val directWordHits = candTokens.intersect(rawQueryWords).size
+			val tokenOverlap = candTokens.intersect(qTokens).size
+			val rawPoints = directTagHits * 3.0f + directWordHits * 2.0f + (tokenOverlap - directWordHits) * 0.9f
+			val denom = maxOf(rawQueryWords.size, 3).toFloat() * 1.9f
+			val lexNorm = (rawPoints / denom).coerceIn(0f, 1f)
+
+			val blended = if (queryVec != null) {
+				val docSummary = buildString {
+					append(manga.title)
+					if (tagTitles.isNotEmpty()) {
+						append(" | ")
+						append(tagTitles.joinToString(", "))
+					}
+					if (plainDesc.isNotBlank()) {
+						append(" | ")
+						append(plainDesc.take(200))
+					}
+				}
+				val docVec = localEmbeddingClient.embedDocument(docSummary)
+				if (docVec != null && docVec.size == queryVec.size) {
+					val cosSim = LocalEmbeddingClient.cosineSimilarity(queryVec, docVec).coerceIn(0f, 1f)
+					0.55f * cosSim + 0.45f * lexNorm
+				} else {
+					lexNorm
+				}
+			} else {
+				lexNorm
+			}
+			val pct = (blended * 100f).roundToInt().coerceIn(0, 99)
+			if (pct > 0) {
+				out[manga.id] = pct
+			}
+		}
+		out
 	}
 
 	private suspend fun loadLibraryCandidates(): List<ResonanceCandidate> {

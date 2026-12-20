@@ -112,12 +112,13 @@ enum class DuplicateWinnerStrategy(
 enum class FeedScreenMode(val key: String, val label: String) {
 	HUB("HUB", "Hub"),
 	UPDATES("UPDATES", "Updates"),
-	GALLERY("GALLERY", "Gallery"),
 	FOR_YOU("FOR_YOU", "For You"),
 	;
 
 	companion object {
-		fun fromKey(key: String?): FeedScreenMode =
-			entries.firstOrNull { it.key == key } ?: HUB
+		fun fromKey(key: String?): FeedScreenMode = when (key) {
+			"GALLERY" -> UPDATES
+			else -> entries.firstOrNull { it.key == key } ?: HUB
+		}
 	}
 }

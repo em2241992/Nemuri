@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import org.koitharu.kotatsu.ai.domain.ResonanceScoreSummary
+import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelSource
@@ -77,6 +79,7 @@ class FeedDiscoveryUseCase @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 	private val historyRepository: HistoryRepository,
 	private val suggestionRepository: SuggestionRepository,
+	private val storyResonanceUseCase: StoryResonanceUseCase,
 	private val settings: AppSettings,
 ) {
 
@@ -501,11 +504,52 @@ class FeedDiscoveryUseCase @Inject constructor(
 			}
 		}
 
+		// Wire 360° Story Resonance taste-graph + on-device embedding reranking (zero LLM calls)
+		val resonanceScores = if (settings.isResonanceEnabled) {
+			val candidateManga = buildList {
+				sectionsOut.forEach { sec -> sec.items.forEach { add(it.manga) } }
+				gridItems.forEach { add(it.manga) }
+			}.distinctBy { it.id }
+			runCatchingCancellable {
+				storyResonanceUseCase.scoreDiscoveryCandidates(candidateManga)
+			}.getOrDefault(emptyMap())
+		} else {
+			emptyMap()
+		}
+
+		fun applyResonanceRanking(
+			items: List<DiscoveryRecommendation>,
+			scores: Map<Long, ResonanceScoreSummary>,
+		): List<DiscoveryRecommendation> {
+			if (scores.isEmpty() || items.isEmpty()) return items
+			return items.mapIndexed { idx, rec ->
+				val summary = scores[rec.manga.id]
+				val enriched = if (summary != null && summary.matchPercent >= 62) {
+					val label = summary.topParallelTitle
+						?.takeIf { it.isNotBlank() }
+						?.let { "Resonance ${summary.matchPercent}% • Like ${shortenSeriesTitle(it)}" }
+						?: "Resonance ${summary.matchPercent}%"
+					rec.copy(reasonLabel = label)
+				} else {
+					rec
+				}
+				val rankScore = (summary?.matchPercent ?: 50) - (idx * 1.5f)
+				rankScore to enriched
+			}
+				.sortedByDescending { it.first }
+				.map { it.second }
+		}
+
+		val rankedSections = sectionsOut.map { section ->
+			section.copy(items = applyResonanceRanking(section.items, resonanceScores))
+		}
+		val rankedGridItems = applyResonanceRanking(gridItems, resonanceScores)
+
 		// Derive effective genres so interactive TASTE PROFILE chips work even for brand-new users
 		val effectiveGenres = if (profileGenres.isNotEmpty()) {
 			profileGenres
 		} else {
-			(sectionsOut.asSequence().flatMap { it.items.asSequence() } + gridItems.asSequence())
+			(rankedSections.asSequence().flatMap { it.items.asSequence() } + rankedGridItems.asSequence())
 				.flatMap { it.matchedGenres.asSequence() }
 				.filter { it.isNotEmpty() }
 				.groupingBy { it }
@@ -516,15 +560,15 @@ class FeedDiscoveryUseCase @Inject constructor(
 				.take(6)
 		}
 
-		val previewList = (sectionsOut.asSequence().flatMap { it.items.asSequence() } + gridItems.asSequence())
+		val previewList = (rankedSections.asSequence().flatMap { it.items.asSequence() } + rankedGridItems.asSequence())
 			.distinctBy { it.manga.id }
-			.take(16)
+			.take(8)
 			.toList()
 
 		DiscoveryFeedResult(
 			previewItems = previewList,
-			sections = sectionsOut,
-			discoveryGridItems = gridItems,
+			sections = rankedSections,
+			discoveryGridItems = rankedGridItems,
 			matchedGenres = effectiveGenres,
 			activeSourceCount = rawEnabled.size,
 		)

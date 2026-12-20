@@ -1683,6 +1683,27 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 			putBoolean(KEY_FEED_HUB_MODE, value == FeedScreenMode.HUB)
 		}
 
+	var isFeedUpdatesGridView: Boolean
+		get() {
+			if (prefs.contains(KEY_FEED_UPDATES_GRID_VIEW)) {
+				return prefs.getBoolean(KEY_FEED_UPDATES_GRID_VIEW, false)
+			}
+			return prefs.getString(KEY_FEED_MODE, null) == "GALLERY"
+		}
+		set(value) = prefs.edit { putBoolean(KEY_FEED_UPDATES_GRID_VIEW, value) }
+
+	var hiddenHubSections: Set<String>
+		get() {
+			val raw = prefs.getString(KEY_HIDDEN_HUB_SECTIONS, null).orEmpty()
+			if (raw.isBlank()) return emptySet()
+			return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+		}
+		set(value) = prefs.edit {
+			val cleaned = value.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+			if (cleaned.isEmpty()) remove(KEY_HIDDEN_HUB_SECTIONS)
+			else putString(KEY_HIDDEN_HUB_SECTIONS, cleaned.joinToString(","))
+		}
+
 	var exploreHomeSource: String?
 		get() = prefs.getString(KEY_EXPLORE_HOME_SOURCE, null)?.takeIf { it.isNotBlank() }
 		set(value) = prefs.edit {
@@ -2116,6 +2137,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_DUPLICATE_WINNER_STRATEGY = "duplicate_winner_strategy"
 		const val KEY_IGNORED_DUPLICATE_PAIRS = "duplicate_ignored_pairs"
 		const val KEY_FEED_MODE = "feed_screen_mode"
+		const val KEY_FEED_UPDATES_GRID_VIEW = "feed_updates_grid_view"
+		const val KEY_HIDDEN_HUB_SECTIONS = "feed_hidden_hub_sections"
 		const val KEY_SOURCE_BROWSE_GRID = "source_browse_grid"
 		const val KEY_PROTECT_APP = "protect_app"
 		const val KEY_PROTECT_APP_TIMEOUT = "protect_app_timeout"
