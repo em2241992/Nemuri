@@ -561,6 +561,7 @@ class MihonMangaRepository(
 	}
 
 	private fun MangaListFilter.toMihonFilterList(): FilterList {
+		if (tags.isEmpty() && tagsExclude.isEmpty()) return FilterList()
 		val mihonFilters = try {
 			mihonSource.getFilterList()
 		} catch (e: Exception) {

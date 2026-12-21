@@ -9,6 +9,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.ContextCompat
 import eu.kanade.tachiyomi.network.AndroidCookieJar
+import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -17,6 +18,9 @@ import okhttp3.Response
 import org.jsoup.Jsoup
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class CloudflareInterceptor(
 	private val context: Context,
@@ -53,7 +57,7 @@ class CloudflareInterceptor(
 			cookieManager.remove(request.url, COOKIE_NAMES, 0)
 			val oldCookie = cookieManager.get(request.url)
 				.firstOrNull { it.name == "cf_clearance" }
-			resolveWithWebView(request, oldCookie)
+			resolveWithWebView(request, oldCookie, chain.call())
 			chain.proceed(request)
 		} catch (e: CloudflareBypassException) {
 			throw IOException("Cloudflare bypass failed", e)
@@ -63,17 +67,17 @@ class CloudflareInterceptor(
 	}
 
 	@SuppressLint("SetJavaScriptEnabled")
-	private fun resolveWithWebView(originalRequest: Request, oldCookie: Cookie?) {
+	private fun resolveWithWebView(originalRequest: Request, oldCookie: Cookie?, call: Call) {
 		val latch = CountDownLatch(1)
-		var webView: WebView? = null
+		val webViewRef = AtomicReference<WebView?>(null)
 		var challengeFound = false
-		var cloudflareBypassed = false
+		val cloudflareBypassed = AtomicBoolean(false)
 		val requestUrl = originalRequest.url.toString()
 		val headers = parseHeaders(originalRequest.headers)
 
 		executor.execute {
 			val view = createWebView(originalRequest)
-			webView = view
+			webViewRef.set(view)
 			// As in current Mihon: a challenge that needs a tap can't be solved here, so stop waiting
 			// instead of sitting out the full 30 seconds before the user is offered the WebView.
 			view.addJavascriptInterface(
@@ -91,7 +95,7 @@ class CloudflareInterceptor(
 					val newCookie = cookieManager.get(requestUrl.toHttpUrl())
 						.firstOrNull { it.name == "cf_clearance" }
 					if (newCookie != null && newCookie != oldCookie) {
-						cloudflareBypassed = true
+						cloudflareBypassed.set(true)
 						latch.countDown()
 					}
 					if (url == requestUrl) {
@@ -129,16 +133,29 @@ class CloudflareInterceptor(
 			view.loadUrl(requestUrl, headers)
 		}
 
-		latch.awaitFor30Seconds()
-
-		executor.execute {
-			webView?.run {
-				stopLoading()
-				destroy()
+		// Poll in short slices so a canceled OkHttp call (e.g. search timeout) tears down the
+		// hidden WebView right away instead of blocking this thread for the full 30 seconds.
+		try {
+			val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+			while (System.nanoTime() < deadlineNanos) {
+				if (call.isCanceled() || Thread.currentThread().isInterrupted) break
+				if (latch.await(250, TimeUnit.MILLISECONDS)) break
+			}
+		} catch (_: InterruptedException) {
+			Thread.currentThread().interrupt()
+		} finally {
+			executor.execute {
+				webViewRef.getAndSet(null)?.run {
+					stopLoading()
+					destroy()
+				}
 			}
 		}
 
-		if (!cloudflareBypassed) {
+		if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+			throw IOException("Canceled")
+		}
+		if (!cloudflareBypassed.get()) {
 			throw CloudflareBypassException()
 		}
 	}

@@ -155,13 +155,19 @@ class SearchV2Helper @AssistedInject constructor(
 	}
 
 	private fun MutableList<Manga>.sortByRelevance(query: String, kind: SearchKind) {
+		if (size <= 1) return
 		when (kind) {
 			SearchKind.SIMPLE,
-			SearchKind.TITLE -> sortBy { m ->
-				minOf(
-					m.title.levenshteinDistance(query),
-					m.altTitles.firstOrNull()?.levenshteinDistance(query) ?: Int.MAX_VALUE,
-				)
+			SearchKind.TITLE -> {
+				val scored = map { m ->
+					val score = minOf(
+						m.title.levenshteinDistance(query),
+						m.altTitles.firstOrNull()?.levenshteinDistance(query) ?: Int.MAX_VALUE,
+					)
+					m to score
+				}.sortedBy { it.second }
+				clear()
+				scored.mapTo(this) { it.first }
 			}
 
 			SearchKind.AUTHOR -> sortByDescending { m ->
@@ -170,9 +176,12 @@ class SearchV2Helper @AssistedInject constructor(
 
 			SearchKind.TAG -> {
 				val genres = splitTagQuery(query)
-				sortByDescending { m ->
-					m.tags.count { tag -> genres.any { it.equals(tag.title, ignoreCase = true) } }
-				}
+				val scored = map { m ->
+					val count = m.tags.count { tag -> genres.any { it.equals(tag.title, ignoreCase = true) } }
+					m to count
+				}.sortedByDescending { it.second }
+				clear()
+				scored.mapTo(this) { it.first }
 			}
 		}
 	}

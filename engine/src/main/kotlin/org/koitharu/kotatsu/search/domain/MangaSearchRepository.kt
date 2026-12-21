@@ -54,6 +54,9 @@ class MangaSearchRepository @Inject constructor(
 		query: String,
 		limit: Int,
 	): List<String> = withContext(Dispatchers.IO) {
+		if (limit <= 0) {
+			return@withContext emptyList()
+		}
 		context.contentResolver.query(
 			MangaSuggestionsProvider.queryUri(context),
 			arrayOf(SearchManager.SUGGEST_COLUMN_QUERY),
@@ -70,7 +73,7 @@ class MangaSearchRepository @Inject constructor(
 				val index = cursor.getColumnIndexOrThrow(SearchManager.SUGGEST_COLUMN_QUERY)
 				do {
 					result += cursor.getString(index)
-				} while (currentCoroutineContext().isActive && cursor.moveToNext())
+				} while (result.size < limit && currentCoroutineContext().isActive && cursor.moveToNext())
 			}
 			result
 		}.orEmpty()

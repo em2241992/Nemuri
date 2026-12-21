@@ -679,19 +679,39 @@ fun GlobalSearchScreen(
 								.border(1.dp, NemuriTheme.colors.border, NemuriTheme.shape(14.dp)),
 						) {
 							Column(modifier = Modifier.fillMaxWidth()) {
+								val retryableErrorCount = remember(uiState.sourceErrors) {
+									uiState.sourceErrors.count {
+										it.cloudFlareException == null && it.interactiveException == null
+									}
+								}
 								Row(
 									modifier = Modifier
 										.fillMaxWidth()
 										.clickable { showErrors = !showErrors }
-										.padding(14.dp),
+										.padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
 									verticalAlignment = Alignment.CenterVertically,
-									horizontalArrangement = Arrangement.SpaceBetween,
+									horizontalArrangement = Arrangement.spacedBy(8.dp),
 								) {
 									Text(
 										text = "${uiState.sourceErrors.size} source(s) reported errors or challenges",
 										style = MaterialTheme.typography.titleSmall,
 										color = NemuriTheme.colors.amber,
+										maxLines = 2,
+										overflow = TextOverflow.Ellipsis,
+										modifier = Modifier.weight(1f),
 									)
+									if (retryableErrorCount > 0) {
+										TextButton(
+											onClick = viewModel::retryAllFailedSources,
+											contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+										) {
+											Text(
+												text = "Retry ($retryableErrorCount)",
+												style = MaterialTheme.typography.labelMedium,
+												color = NemuriTheme.colors.cyan,
+											)
+										}
+									}
 									Icon(
 										imageVector = if (showErrors) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
 										contentDescription = null,
