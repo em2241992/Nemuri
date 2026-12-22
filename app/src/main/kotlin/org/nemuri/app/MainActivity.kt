@@ -66,6 +66,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dagger.hilt.android.AndroidEntryPoint
@@ -158,6 +160,23 @@ class MainActivity : FragmentActivity() {
 			LaunchedEffect(Unit) {
 				withFrameNanos { }
 				(applicationContext as? NemuriApp)?.ensureExtensionsInitialized()
+			}
+
+			DisposableEffect(shellViewModel) {
+				var skippedInitialStart = false
+				val observer = LifecycleEventObserver { _, event ->
+					if (event == Lifecycle.Event.ON_START) {
+						if (skippedInitialStart) {
+							shellViewModel.checkAppUpdateIfDue()
+						} else {
+							skippedInitialStart = true
+						}
+					}
+				}
+				lifecycle.addObserver(observer)
+				onDispose {
+					lifecycle.removeObserver(observer)
+				}
 			}
 
 			LaunchedEffect(latestIntent) {

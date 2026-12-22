@@ -217,6 +217,12 @@ class NemuriShellViewModel @Inject constructor(
 		toastManager.show(message)
 	}
 
+	fun checkAppUpdateIfDue() {
+		viewModelScope.launch(Dispatchers.IO) {
+			appUpdateRepository.fetchUpdateResult(force = false)
+		}
+	}
+
 	fun isUpdateApkCached(version: AppVersion): Boolean = appUpdateRepository.isApkCachedAndValid(version)
 
 	fun startAppUpdateInstall(version: AppVersion) {
