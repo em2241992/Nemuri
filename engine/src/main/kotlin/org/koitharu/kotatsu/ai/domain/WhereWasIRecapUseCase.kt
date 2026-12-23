@@ -263,6 +263,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 						mangaId = manga.id,
 						title = manga.title,
 						altTitles = manga.altTitles.toList(),
+						isNsfw = manga.isNsfw,
 					)
 				}
 			}.getOrNull().orEmpty()

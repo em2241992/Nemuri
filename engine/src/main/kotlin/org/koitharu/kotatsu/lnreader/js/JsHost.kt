@@ -241,8 +241,11 @@ class JsHost @Inject constructor(
 		}
 	}
 
-	private fun prefs(pluginId: String, ns: String) =
-		context.getSharedPreferences("ln_${pluginId}_$ns", Context.MODE_PRIVATE)
+	private fun prefs(pluginId: String, ns: String): android.content.SharedPreferences {
+		val safePlugin = pluginId.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "default" }
+		val safeNs = ns.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "default" }
+		return context.getSharedPreferences("ln_${safePlugin}_$safeNs", Context.MODE_PRIVATE)
+	}
 
 	private fun performRequest(spec: JSONObject): JSONObject {
 		val method = spec.optString("method", "GET").ifEmpty { "GET" }

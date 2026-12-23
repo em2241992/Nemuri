@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+	<exclude domain="sharedpref" path="." />
+	<exclude domain="file" path="lnplugins" />
+	<exclude domain="file" path="last_crash.txt" />
+	<exclude domain="file" path="crash_guard.txt" />
+</full-backup-content>

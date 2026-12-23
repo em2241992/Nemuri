@@ -3,9 +3,10 @@
 	<cache-path
 		name="updates"
 		path="updates/" />
-	<!-- https://issuetracker.google.com/issues/37125252 -->
-	<!--suppress AndroidElementNotAllowed -->
-	<root-path
-		name="root"
+	<cache-path
+		name="cache"
+		path="." />
+	<files-path
+		name="files"
 		path="." />
 </paths>

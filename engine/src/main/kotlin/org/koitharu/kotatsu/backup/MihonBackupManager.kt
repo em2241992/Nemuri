@@ -522,6 +522,7 @@ class MihonBackupManager @Inject constructor(
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         prefs.edit {
             preferences.forEach { pref ->
+                if (!isSafeBackupPreferenceKey(pref.key)) return@forEach
                 when (val value = pref.value) {
                     is MihonBooleanPreferenceValue -> putBoolean(pref.key, value.value)
                     is MihonFloatPreferenceValue -> putFloat(pref.key, value.value)
@@ -532,6 +533,37 @@ class MihonBackupManager @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun isSafeBackupPreferenceKey(key: String): Boolean {
+        if (key.isBlank() || key.length > 128) return false
+        val lower = key.lowercase()
+        val blockedPrefixes = listOf(
+            "app_lock",
+            "biometric",
+            "pin_",
+            "security",
+            "ssl_",
+            "proxy_",
+            "doh",
+            "ai_",
+            "extension_store",
+            "extension_update",
+            "github_",
+            "update_",
+            "dismissed_update",
+            "last_update",
+            "onboarding_",
+            "crash_",
+            "incognito",
+            "tracker_",
+            "track_",
+        )
+        return blockedPrefixes.none { lower.startsWith(it) } &&
+            "token" !in lower &&
+            "secret" !in lower &&
+            "password" !in lower &&
+            "api_key" !in lower
     }
 
     private fun restoreSourcePreferences(preferences: List<MihonBackupSourcePreferences>, @Suppress("UNUSED_PARAMETER") diagnostics: RestoreAccumulator) {

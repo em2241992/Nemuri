@@ -170,7 +170,7 @@ class KotoInjektBridge @Inject constructor(
 			xmlVersion = XmlVersion.XML10
 			setIndent(2)
 		}
-		val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
+		val sharedPreferences = context.getSharedPreferences("mihon_extension_shared", Context.MODE_PRIVATE)
 		val preferenceStore = AndroidPreferenceStore(context, sharedPreferences)
 		Injekt.importModule(object : InjektModule {
 			override fun InjektRegistrar.registerInjectables() {

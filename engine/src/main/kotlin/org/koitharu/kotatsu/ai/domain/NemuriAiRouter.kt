@@ -347,6 +347,13 @@ class NemuriAiRouter @Inject constructor(
 		AiMode.LOCAL_MODEL -> runLocalVision(systemPrompt, userPrompt, jpegBase64, maxTokens)
 		AiMode.AUTO -> {
 			var lastErr: Throwable? = null
+			if (localLlmClient.hasReadyVisionModel()) {
+				val res = runLocalVision(systemPrompt, userPrompt, jpegBase64, maxTokens)
+				if (res.isSuccess) {
+					return res
+				}
+				lastErr = res.exceptionOrNull()
+			}
 			if (secretStore.hasGeminiApiKey()) {
 				val res = remoteAiClient.generateGeminiVisionRest(systemPrompt, userPrompt, jpegBase64, maxTokens)
 				if (res.isSuccess) {
@@ -362,13 +369,6 @@ class NemuriAiRouter @Inject constructor(
 					return Result.success(
 						AiGenerationResult(res.getOrThrow(), "${remoteEngineLabel()} Vision", true),
 					)
-				}
-				lastErr = res.exceptionOrNull()
-			}
-			if (localLlmClient.hasReadyVisionModel()) {
-				val res = runLocalVision(systemPrompt, userPrompt, jpegBase64, maxTokens)
-				if (res.isSuccess) {
-					return res
 				}
 				lastErr = res.exceptionOrNull()
 			}

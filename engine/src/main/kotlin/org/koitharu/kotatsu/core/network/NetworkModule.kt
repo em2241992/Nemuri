@@ -89,11 +89,7 @@ interface NetworkModule {
 			proxySelector(proxyProvider.selector)
 			proxyAuthenticator(proxyProvider.authenticator)
 			dns(DoHManager(cache, settings))
-			if (settings.isSSLBypassEnabled) {
-				disableCertificateVerification()
-			} else {
-				installExtraCertificates(contextProvider.get())
-			}
+			installExtraCertificates(contextProvider.get())
 			cache(cache)
 			addInterceptor(RecordingHttpLogInterceptor()) // outermost: sees each call's final outcome
 			addInterceptor(GZipInterceptor())
@@ -110,7 +106,11 @@ interface NetworkModule {
 		fun provideMangaHttpClient(
 			@BaseHttpClient baseClient: OkHttpClient,
 			commonHeadersInterceptor: CommonHeadersInterceptor,
+			settings: AppSettings,
 		): OkHttpClient = baseClient.newBuilder().apply {
+			if (settings.isSSLBypassEnabled) {
+				disableCertificateVerification()
+			}
 			addNetworkInterceptor(CacheLimitInterceptor())
 			addInterceptor(commonHeadersInterceptor)
 		}.build()

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+	<cloud-backup>
+		<exclude domain="sharedpref" path="." />
+		<exclude domain="file" path="lnplugins" />
+		<exclude domain="file" path="last_crash.txt" />
+		<exclude domain="file" path="crash_guard.txt" />
+	</cloud-backup>
+	<device-transfer>
+		<exclude domain="file" path="lnplugins" />
+		<exclude domain="file" path="last_crash.txt" />
+		<exclude domain="file" path="crash_guard.txt" />
+	</device-transfer>
+</data-extraction-rules>

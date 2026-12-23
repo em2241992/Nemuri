@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.koitharu.kotatsu.bookmarks.domain.BookmarksRepository
 import org.koitharu.kotatsu.core.network.BaseHttpClient
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
@@ -48,6 +49,7 @@ data class CharacterCodexAnswer(
 class CharacterCodexUseCase @Inject constructor(
 	private val bookmarksRepository: BookmarksRepository,
 	private val aiRouter: NemuriAiRouter,
+	private val settings: AppSettings,
 	@BaseHttpClient private val okHttpClientProvider: Provider<OkHttpClient>,
 ) {
 
@@ -132,11 +134,16 @@ class CharacterCodexUseCase @Inject constructor(
 		val plainSynopsis = stripHtml(descriptionText?.toString().orEmpty())
 
 		val generated = if (aiRouter.isAiEnabled()) {
-			val knownRoster = getOrFetchCanonicalCharacterRoster(
-				mangaId = manga.id,
-				title = manga.title,
-				altTitles = manga.altTitles.toList(),
-			)
+			val knownRoster = if (settings.isIncognitoModeEnabled(manga.isNsfw)) {
+				emptyList()
+			} else {
+				getOrFetchCanonicalCharacterRoster(
+					mangaId = manga.id,
+					title = manga.title,
+					altTitles = manga.altTitles.toList(),
+					isNsfw = manga.isNsfw,
+				)
+			}
 			val (systemPrompt, userPrompt) = AiPromptVault.buildCharacterCodexPrompt(
 				mangaTitle = manga.title,
 				entityQuery = trimmed,
@@ -172,13 +179,17 @@ class CharacterCodexUseCase @Inject constructor(
 		mangaId: Long,
 		title: String,
 		altTitles: List<String> = emptyList(),
+		isNsfw: Boolean = false,
 	): List<String> {
+		if (settings.isIncognitoModeEnabled(isNsfw)) {
+			return emptyList()
+		}
 		synchronized(characterRosterCache) {
 			if (characterRosterCache.containsKey(mangaId)) {
 				return characterRosterCache[mangaId].orEmpty()
 			}
 		}
-		val fetched = fetchCanonicalCharacterRoster(title, altTitles)
+		val fetched = fetchCanonicalCharacterRoster(title, altTitles, isNsfw = isNsfw)
 		characterRosterCache[mangaId] = fetched
 		return fetched
 	}
@@ -186,7 +197,11 @@ class CharacterCodexUseCase @Inject constructor(
 	suspend fun fetchCanonicalCharacterRoster(
 		title: String,
 		altTitles: List<String> = emptyList(),
+		isNsfw: Boolean = false,
 	): List<String> = withContext(Dispatchers.IO) {
+		if (settings.isIncognitoModeEnabled(isNsfw)) {
+			return@withContext emptyList()
+		}
 		val candidates = (listOf(title) + altTitles)
 			.map { raw -> runCatching { TitleNormalizer.toCleanQuery(raw) }.getOrDefault(raw.trim()) }
 			.filter { it.length >= 2 }

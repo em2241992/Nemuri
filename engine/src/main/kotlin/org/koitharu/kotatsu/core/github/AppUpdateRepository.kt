@@ -336,11 +336,13 @@ class AppUpdateRepository @Inject constructor(
 			apkNames.add(name)
 		}
 		if (apkObjects.isEmpty()) return null
-		val isDebugInstall = context.packageName.endsWith(".debug") || BuildConfig.DEBUG
+		val isPreviewInstall = context.packageName.endsWith(".preview") || BuildConfig.BUILD_TYPE == "preview"
+		val isDebugInstall = !isPreviewInstall && (context.packageName.endsWith(".debug") || BuildConfig.DEBUG)
 		val chosenName = pickBestApkAssetName(
 			assetNames = apkNames,
 			supportedAbis = Build.SUPPORTED_ABIS.toList(),
 			isDebugInstall = isDebugInstall,
+			isPreviewInstall = isPreviewInstall,
 		) ?: return null
 		return apkObjects.firstOrNull { it.optString("name") == chosenName }
 	}
@@ -373,6 +375,7 @@ class AppUpdateRepository @Inject constructor(
 			assetNames: List<String>,
 			supportedAbis: List<String>,
 			isDebugInstall: Boolean,
+			isPreviewInstall: Boolean = false,
 		): String? {
 			val candidates = assetNames.filter { raw ->
 				val lower = raw.lowercase()
@@ -380,14 +383,24 @@ class AppUpdateRepository @Inject constructor(
 			}
 			if (candidates.isEmpty()) return null
 
-			val buildMatched = if (isDebugInstall) {
-				candidates.filter { "-debug" in it.lowercase() || "debug.apk" in it.lowercase() }
-					.ifEmpty { candidates }
-			} else {
-				// Never feed a debug APK to a release installation (different applicationId/signing).
-				val nonDebug = candidates.filterNot { "-debug" in it.lowercase() || "debug.apk" in it.lowercase() }
-				if (nonDebug.isEmpty()) return null
-				nonDebug.filter { "-release" in it.lowercase() }.ifEmpty { nonDebug }
+			val buildMatched = when {
+				isPreviewInstall -> {
+					candidates.filter { "-preview" in it.lowercase() || "preview.apk" in it.lowercase() }
+						.ifEmpty { return null }
+				}
+				isDebugInstall -> {
+					candidates.filter { "-debug" in it.lowercase() || "debug.apk" in it.lowercase() }
+						.ifEmpty { return null }
+				}
+				else -> {
+					// Never feed a debug or preview APK to a release installation (different applicationId/signing).
+					val nonDebugOrPreview = candidates.filterNot { name ->
+						val lower = name.lowercase()
+						"-debug" in lower || "debug.apk" in lower || "-preview" in lower || "preview.apk" in lower
+					}
+					if (nonDebugOrPreview.isEmpty()) return null
+					nonDebugOrPreview.filter { "-release" in it.lowercase() }.ifEmpty { nonDebugOrPreview }
+				}
 			}.sortedWith(
 				compareByDescending<String> { name ->
 					extractReleaseVersionName(name, null, null)?.let(::VersionId) ?: VersionId(0, 0, 0, "z", 0)
@@ -407,8 +420,10 @@ class AppUpdateRepository @Inject constructor(
 			return buildMatched.firstOrNull { name ->
 				val lower = name.lowercase()
 				"github" in lower && ("universal" in lower || !hasSpecificAbiToken(lower))
-			} ?: buildMatched.firstOrNull { "github" in it.lowercase() }
-				?: buildMatched.first()
+			} ?: buildMatched.firstOrNull { name ->
+				val lower = name.lowercase()
+				"universal" in lower || !hasSpecificAbiToken(lower)
+			}
 		}
 
 		private fun hasSpecificAbiToken(name: String): Boolean =
