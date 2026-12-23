@@ -16,12 +16,18 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
 import org.koitharu.kotatsu.core.db.TABLE_HISTORY
+import org.koitharu.kotatsu.core.db.entity.ChapterEntity
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.ReadingProgress.Companion.PROGRESS_COMPLETED
 import org.koitharu.kotatsu.list.domain.toOrderBy
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
+import org.koitharu.kotatsu.tracker.data.TrackEntity
 
 @Dao
 abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
@@ -250,7 +256,17 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	protected abstract suspend fun setDeletedAtNotFavorite(deletedAt: Long)
 
 	@Transaction
-	@RawQuery(observedEntities = [HistoryEntity::class])
+	@RawQuery(
+		observedEntities = [
+			HistoryEntity::class,
+			MangaEntity::class,
+			FavouriteEntity::class,
+			ChapterEntity::class,
+			TrackEntity::class,
+			LocalMangaIndexEntity::class,
+			MangaTagsEntity::class,
+		],
+	)
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<HistoryWithManga>>
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {

@@ -12,6 +12,7 @@ import org.koitharu.kotatsu.core.db.TABLE_CHAPTERS
 	indices = [
 		Index(value = ["manga_id", "index"]),
 		Index(value = ["manga_id", "upload_date"]),
+		Index(value = ["chapter_id"]),
 	],
 	foreignKeys = [
 		ForeignKey(

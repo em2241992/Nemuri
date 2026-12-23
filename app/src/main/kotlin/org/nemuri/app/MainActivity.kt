@@ -584,6 +584,29 @@ private fun NemuriAppRoot(
 								}
 							},
 					) {
+						val backStackSnapshot = navController.backStack.toList()
+						val seenNonRootStateKeys = remember { mutableSetOf<String>() }
+						LaunchedEffect(backStackSnapshot) {
+							kotlinx.coroutines.delay(250L)
+							val activeStateKeys = HashSet<String>()
+							val activeStoreKeys = HashSet<String>()
+							for (dest in backStackSnapshot) {
+								if (dest is AppDestination.TabRoot) continue
+								val sKey = "dest-${dest.hashCode()}"
+								activeStateKeys += sKey
+								activeStoreKeys += when (dest) {
+									is AppDestination.Settings -> "dest-settings-flow"
+									else -> sKey
+								}
+							}
+							shellViewModel.pruneDestinationStores(activeStoreKeys)
+							val staleStateKeys = seenNonRootStateKeys - activeStateKeys
+							staleStateKeys.forEach { staleKey ->
+								saveableStateHolder.removeState(staleKey)
+							}
+							seenNonRootStateKeys.removeAll(staleStateKeys)
+							seenNonRootStateKeys.addAll(activeStateKeys)
+						}
 						AnimatedContent(
 							targetState = effectiveDestination,
 							transitionSpec = {
@@ -643,6 +666,7 @@ private fun NemuriAppRoot(
 									onDispose {
 										if (targetDest !in navController.backStack) {
 											saveableStateHolder.removeState(stateKey)
+											seenNonRootStateKeys.remove(stateKey)
 											if (storeKey == "dest-settings-flow") {
 												if (navController.backStack.none { it is AppDestination.Settings }) {
 													shellViewModel.clearDestinationStore(storeKey)

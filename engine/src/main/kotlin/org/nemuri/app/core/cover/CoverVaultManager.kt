@@ -111,7 +111,7 @@ class CoverVaultManager @Inject constructor(
 	private val passiveInFlight = ConcurrentHashMap.newKeySet<String>()
 	private val paletteCache = ConcurrentHashMap<String, Pair<Int, Int>>()
 	private val thumbIndex = ConcurrentHashMap<String, File>()
-	private val sha256Cache = object : LruCache<String, String>(512) {}
+	private val sha256Cache = object : LruCache<String, String>(4096) {}
 	private val debounceLock = Any()
 	@Volatile
 	private var passiveFlushJob: Job? = null
@@ -146,6 +146,13 @@ class CoverVaultManager @Inject constructor(
 	fun getCoverGradient(coverUrl: String?): Pair<Int, Int>? {
 		val url = coverUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
 		return paletteCache[sha256Hex(url)]
+	}
+
+	fun getShelfThumbAndGradient(coverUrl: String?, useShelfThumb: Boolean): Pair<File?, Pair<Int, Int>?> {
+		val url = coverUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null to null
+		val hash = sha256Hex(url)
+		val thumb = if (useShelfThumb) thumbIndex[hash] else null
+		return thumb to paletteCache[hash]
 	}
 
 	fun schedulePassiveThumbTranscode(manga: Manga, coverUrl: String?) {

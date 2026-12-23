@@ -66,6 +66,7 @@ import org.koitharu.kotatsu.core.db.migrations.Migration39To40
 import org.koitharu.kotatsu.core.db.migrations.Migration40To41
 import org.koitharu.kotatsu.core.db.migrations.Migration41To42
 import org.koitharu.kotatsu.core.db.migrations.Migration42To43
+import org.koitharu.kotatsu.core.db.migrations.Migration43To44
 import org.koitharu.kotatsu.core.db.migrations.Migration2To3
 import org.koitharu.kotatsu.core.db.migrations.Migration3To4
 import org.koitharu.kotatsu.core.db.migrations.Migration4To5
@@ -102,7 +103,7 @@ import org.nemuri.app.core.crosswalk.CrosswalkDao
 import org.nemuri.app.core.crosswalk.MasterCrosswalkEntity
 import org.nemuri.app.core.crosswalk.MasterCrosswalkFtsEntity
 
-const val DATABASE_VERSION = 43
+const val DATABASE_VERSION = 44
 
 @Database(
 	entities = [
@@ -200,6 +201,7 @@ fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
 	Migration40To41(),
 	Migration41To42(),
 	Migration42To43(),
+	Migration43To44(),
 )
 
 fun MangaDatabase(context: Context): MangaDatabase = Room

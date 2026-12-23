@@ -168,11 +168,8 @@ fun MangaCoverImage(
 			}.getOrNull()
 		}
 	}
-	val shelfThumbFile = remember(coverVault, coverUrl, useShelfThumb) {
-		if (useShelfThumb) coverVault?.getShelfThumbFile(coverUrl) else null
-	}
-	val gradientPair = remember(coverVault, coverUrl) {
-		coverVault?.getCoverGradient(coverUrl)
+	val (shelfThumbFile, gradientPair) = remember(coverVault, coverUrl, useShelfThumb) {
+		coverVault?.getShelfThumbAndGradient(coverUrl, useShelfThumb) ?: (null to null)
 	}
 	val gradientColors = remember(gradientPair) {
 		if (gradientPair != null) {

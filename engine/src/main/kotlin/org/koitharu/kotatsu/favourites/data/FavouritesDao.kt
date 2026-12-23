@@ -18,12 +18,18 @@ import kotlinx.coroutines.isActive
 import org.intellij.lang.annotations.Language
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
 import org.koitharu.kotatsu.core.db.TABLE_FAVOURITES
+import org.koitharu.kotatsu.core.db.entity.ChapterEntity
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.favourites.domain.model.Cover
+import org.koitharu.kotatsu.history.data.HistoryEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.ReadingProgress.Companion.PROGRESS_COMPLETED
 import org.koitharu.kotatsu.list.domain.toOrderBy
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
+import org.koitharu.kotatsu.tracker.data.TrackEntity
 
 @Dao
 abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
@@ -205,7 +211,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 				if (categoryId != 0L) {
 					"favourites.category_id = $categoryId"
 				} else {
-					"(SELECT show_in_lib FROM favourite_categories WHERE favourite_categories.category_id = favourites.category_id) = 1"
+					"(SELECT show_in_lib FROM favourite_categories WHERE favourite_categories.category_id = favourites.category_id AND favourite_categories.deleted_at = 0) = 1"
 				},
 			)
 			.filters(filterOptions)
@@ -238,7 +244,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 			"SELECT manga.cover_url AS url, manga.source AS source FROM favourites " +
 				"$joins " +
 				"WHERE favourites.deleted_at = 0 AND " +
-				"(SELECT show_in_lib FROM favourite_categories WHERE favourite_categories.category_id = favourites.category_id) = 1 " +
+				"(SELECT show_in_lib FROM favourite_categories WHERE favourite_categories.category_id = favourites.category_id AND favourite_categories.deleted_at = 0) = 1 " +
 				"GROUP BY manga.manga_id ORDER BY $orderBy LIMIT ?",
 			arrayOf<Any>(limit),
 		)
@@ -267,7 +273,7 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	@Query(
 		"SELECT manga.source AS count FROM favourites LEFT JOIN manga ON manga.manga_id = favourites.manga_id " +
 			"WHERE favourites.deleted_at = 0 AND " +
-			"(SELECT show_in_lib FROM favourite_categories WHERE favourite_categories.category_id = favourites.category_id) = 1 " +
+			"(SELECT show_in_lib FROM favourite_categories WHERE favourite_categories.category_id = favourites.category_id AND favourite_categories.deleted_at = 0) = 1 " +
 			"GROUP BY manga.source ORDER BY COUNT(manga.source) DESC LIMIT :limit",
 	)
 	abstract suspend fun findPopularSources(limit: Int): List<String>
@@ -341,7 +347,18 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun upsert(entity: FavouriteEntity)
 
 	@Transaction
-	@RawQuery(observedEntities = [FavouriteEntity::class])
+	@RawQuery(
+		observedEntities = [
+			FavouriteEntity::class,
+			MangaEntity::class,
+			HistoryEntity::class,
+			ChapterEntity::class,
+			TrackEntity::class,
+			LocalMangaIndexEntity::class,
+			FavouriteCategoryEntity::class,
+			MangaTagsEntity::class,
+		],
+	)
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<FavouriteManga>>
 
 	@RawQuery

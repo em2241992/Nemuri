@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
@@ -162,6 +163,42 @@ fun NemuriErrorState(
 }
 
 @Composable
+private fun rememberNemuriShimmerAlphaState(): androidx.compose.runtime.State<Float>? {
+	if (org.nemuri.app.ui.theme.LocalReducedMotion.current) return null
+	val transition = rememberInfiniteTransition(label = "nemuri_shimmer")
+	return transition.animateFloat(
+		initialValue = 0.35f,
+		targetValue = 0.72f,
+		animationSpec = infiniteRepeatable(
+			animation = tween(durationMillis = 850, easing = LinearEasing),
+			repeatMode = RepeatMode.Reverse,
+		),
+		label = "nemuri_shimmer_alpha",
+	)
+}
+
+private fun Modifier.nemuriShimmerBackground(
+	alphaState: androidx.compose.runtime.State<Float>?,
+	baseColor: androidx.compose.ui.graphics.Color,
+	staticAlpha: Float = 0.45f,
+): Modifier = drawBehind {
+	val alpha = alphaState?.value ?: staticAlpha
+	val brush = if (alphaState != null) {
+		Brush.horizontalGradient(
+			colors = listOf(
+				baseColor.copy(alpha = alpha),
+				baseColor.copy(alpha = (alpha + 0.18f).coerceAtMost(0.95f)),
+				baseColor.copy(alpha = alpha),
+			),
+		)
+	} else {
+		SolidColor(baseColor.copy(alpha = staticAlpha))
+	}
+	drawRect(brush = brush)
+}
+
+@Deprecated("Prefer draw-phase shimmer modifier to avoid per-frame recomposition")
+@Composable
 fun rememberNemuriShimmerBrush(): Brush {
 	val transition = rememberInfiniteTransition(label = "nemuri_shimmer")
 	val alpha by transition.animateFloat(
@@ -191,11 +228,8 @@ fun NemuriGridSkeleton(
 	modifier: Modifier = Modifier,
 ) {
 	val cols = columns.coerceIn(2, 6)
-	val brush = if (animated) {
-		rememberNemuriShimmerBrush()
-	} else {
-		SolidColor(NemuriTheme.colors.surfaceElevated.copy(alpha = 0.45f))
-	}
+	val alphaState = if (animated) rememberNemuriShimmerAlphaState() else null
+	val baseColor = NemuriTheme.colors.surfaceElevated
 	val cardShape = NemuriTheme.shapes.tileShape
 	Column(
 		modifier = modifier
@@ -214,7 +248,7 @@ fun NemuriGridSkeleton(
 							.weight(1f)
 							.aspectRatio(0.67f)
 							.clip(cardShape)
-							.background(brush),
+							.nemuriShimmerBackground(alphaState, baseColor),
 					)
 				}
 			}
@@ -228,11 +262,8 @@ fun NemuriListSkeleton(
 	animated: Boolean = true,
 	modifier: Modifier = Modifier,
 ) {
-	val brush = if (animated) {
-		rememberNemuriShimmerBrush()
-	} else {
-		SolidColor(NemuriTheme.colors.surfaceElevated.copy(alpha = 0.45f))
-	}
+	val alphaState = if (animated) rememberNemuriShimmerAlphaState() else null
+	val baseColor = NemuriTheme.colors.surfaceElevated
 	val cardShape = NemuriTheme.shape(14.dp)
 	val thumbShape = NemuriTheme.shape(10.dp)
 	val lineShape = NemuriTheme.shapes.pillOrSquare
@@ -256,7 +287,7 @@ fun NemuriListSkeleton(
 					modifier = Modifier
 						.size(width = 52.dp, height = 74.dp)
 						.clip(thumbShape)
-						.background(brush),
+						.nemuriShimmerBackground(alphaState, baseColor),
 				)
 				Column(
 					modifier = Modifier.weight(1f),
@@ -267,21 +298,21 @@ fun NemuriListSkeleton(
 							.fillMaxWidth(0.72f)
 							.height(14.dp)
 							.clip(lineShape)
-							.background(brush),
+							.nemuriShimmerBackground(alphaState, baseColor),
 					)
 					Box(
 						modifier = Modifier
 							.fillMaxWidth(0.48f)
 							.height(11.dp)
 							.clip(lineShape)
-							.background(brush),
+							.nemuriShimmerBackground(alphaState, baseColor),
 					)
 					Box(
 						modifier = Modifier
 							.fillMaxWidth(0.32f)
 							.height(10.dp)
 							.clip(lineShape)
-							.background(brush),
+							.nemuriShimmerBackground(alphaState, baseColor),
 					)
 				}
 			}

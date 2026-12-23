@@ -82,16 +82,16 @@ class Migration42To43 : Migration(42, 43) {
 			"CREATE VIRTUAL TABLE IF NOT EXISTS `dim_master_crosswalk_fts` USING FTS4(`normalized_aliases_fts` TEXT NOT NULL, content=`dim_master_crosswalk`)",
 		)
 		db.execSQL(
-			"CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_dim_master_crosswalk_fts_BEFORE_UPDATE` BEFORE UPDATE ON `dim_master_crosswalk` BEGIN DELETE FROM `dim_master_crosswalk_fts` WHERE `docid`=OLD.`rowid`; END",
+			"CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_dim_master_crosswalk_fts_BEFORE_UPDATE BEFORE UPDATE ON `dim_master_crosswalk` BEGIN DELETE FROM `dim_master_crosswalk_fts` WHERE `docid`=OLD.`rowid`; END",
 		)
 		db.execSQL(
-			"CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_dim_master_crosswalk_fts_BEFORE_DELETE` BEFORE DELETE ON `dim_master_crosswalk` BEGIN DELETE FROM `dim_master_crosswalk_fts` WHERE `docid`=OLD.`rowid`; END",
+			"CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_dim_master_crosswalk_fts_BEFORE_DELETE BEFORE DELETE ON `dim_master_crosswalk` BEGIN DELETE FROM `dim_master_crosswalk_fts` WHERE `docid`=OLD.`rowid`; END",
 		)
 		db.execSQL(
-			"CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_dim_master_crosswalk_fts_AFTER_UPDATE` AFTER UPDATE ON `dim_master_crosswalk` BEGIN INSERT INTO `dim_master_crosswalk_fts`(`docid`, `normalized_aliases_fts`) VALUES (NEW.`rowid`, NEW.`normalized_aliases_fts`); END",
+			"CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_dim_master_crosswalk_fts_AFTER_UPDATE AFTER UPDATE ON `dim_master_crosswalk` BEGIN INSERT INTO `dim_master_crosswalk_fts`(`docid`, `normalized_aliases_fts`) VALUES (NEW.`rowid`, NEW.`normalized_aliases_fts`); END",
 		)
 		db.execSQL(
-			"CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_dim_master_crosswalk_fts_AFTER_INSERT` AFTER INSERT ON `dim_master_crosswalk` BEGIN INSERT INTO `dim_master_crosswalk_fts`(`docid`, `normalized_aliases_fts`) VALUES (NEW.`rowid`, NEW.`normalized_aliases_fts`); END",
+			"CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_dim_master_crosswalk_fts_AFTER_INSERT AFTER INSERT ON `dim_master_crosswalk` BEGIN INSERT INTO `dim_master_crosswalk_fts`(`docid`, `normalized_aliases_fts`) VALUES (NEW.`rowid`, NEW.`normalized_aliases_fts`); END",
 		)
 		db.execSQL("INSERT INTO `dim_master_crosswalk_fts`(`dim_master_crosswalk_fts`) VALUES('rebuild')")
 

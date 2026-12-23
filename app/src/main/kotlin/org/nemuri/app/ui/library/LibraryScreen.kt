@@ -29,8 +29,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -40,9 +42,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.ui.components.DismissKeyboardOnScroll
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -197,25 +197,31 @@ fun LibraryScreen(
 		layoutPrefs.cardStyle == MangaCardStyle.COMFORTABLE -> MangaCardStyle.COMFORTABLE
 		else -> MangaCardStyle.COMPACT
 	}
-	val listState = rememberLazyListState()
-	val gridState = rememberLazyGridState()
+	val listStatesByCategory = remember { mutableStateMapOf<Long, LazyListState>() }
+	val gridStatesByCategory = remember { mutableStateMapOf<Long, LazyGridState>() }
+	val activeListState = remember(uiState.selectedCategoryId) {
+		listStatesByCategory.getOrPut(uiState.selectedCategoryId) { LazyListState() }
+	}
+	val activeGridState = remember(uiState.selectedCategoryId) {
+		gridStatesByCategory.getOrPut(uiState.selectedCategoryId) { LazyGridState() }
+	}
 	val categoryScrollState = rememberScrollState()
-	DismissKeyboardOnScroll { listState.isScrollInProgress || gridState.isScrollInProgress }
+	DismissKeyboardOnScroll { activeListState.isScrollInProgress || activeGridState.isScrollInProgress }
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
-	LaunchedEffect(tabReselectEvents, effectiveCardStyle) {
+	LaunchedEffect(tabReselectEvents, effectiveCardStyle, activeListState, activeGridState) {
 		tabReselectEvents.filter { it == AppTab.LIBRARY }.collect {
 			val isList = effectiveCardStyle == MangaCardStyle.DETAILED_LIST
 			val scrolledDown = if (isList) {
-				listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+				activeListState.firstVisibleItemIndex > 0 || activeListState.firstVisibleItemScrollOffset > 0
 			} else {
-				gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0
+				activeGridState.firstVisibleItemIndex > 0 || activeGridState.firstVisibleItemScrollOffset > 0
 			}
 			if (scrolledDown) {
 				if (isList) {
-					if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
+					if (activeListState.firstVisibleItemIndex > 30) activeListState.scrollToItem(0) else activeListState.animateScrollToItem(0)
 				} else {
-					if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
+					if (activeGridState.firstVisibleItemIndex > 30) activeGridState.scrollToItem(0) else activeGridState.animateScrollToItem(0)
 				}
 			} else {
 				runCatching { searchFocusRequester.requestFocus() }
@@ -603,216 +609,109 @@ fun LibraryScreen(
 				key = { pagerCategoryIds.getOrElse(it) { it.toLong() } },
 				modifier = Modifier.fillMaxSize(),
 			) { page ->
-			if (page != selectedCategoryPageIdx) {
-				if (effectiveCardStyle == MangaCardStyle.DETAILED_LIST) {
-					NemuriListSkeleton(animated = false)
+				val pageCatId = pagerCategoryIds.getOrElse(page) { LibraryViewModel.ALL_CATEGORIES_ID }
+				val isCurrentPage = page == selectedCategoryPageIdx
+				val pageItems = if (isCurrentPage) {
+					if (uiState.isLoaded) uiState.items else null
 				} else {
-					NemuriGridSkeleton(columns = gridColumns, animated = false)
+					uiState.itemsByCategory[pageCatId]
 				}
-			} else {
-			when {
-				!uiState.isLoaded -> {
-					if (effectiveCardStyle == MangaCardStyle.DETAILED_LIST) {
-						NemuriListSkeleton()
-					} else {
-						NemuriGridSkeleton(columns = gridColumns)
-					}
+				val pageListState = remember(pageCatId) {
+					listStatesByCategory.getOrPut(pageCatId) { LazyListState() }
 				}
-
-				uiState.items.isEmpty() -> {
-					val trimmedQuery = uiState.query.trim()
-					val isFiltered = trimmedQuery.isNotEmpty() || uiState.quickFilter != LibraryQuickFilter.ALL
-					NemuriEmptyState(
-						icon = Icons.Default.LocalLibrary,
-						title = if (isFiltered) "No matching titles" else "Your library is empty",
-						subtitle = if (trimmedQuery.isNotEmpty()) {
-							"No local matches for \"$trimmedQuery\". Search online catalogues or reset filters?"
-						} else if (isFiltered) {
-							"Adjust your search query or quick filter."
+				val pageGridState = remember(pageCatId) {
+					gridStatesByCategory.getOrPut(pageCatId) { LazyGridState() }
+				}
+				when {
+					pageItems == null -> {
+						if (effectiveCardStyle == MangaCardStyle.DETAILED_LIST) {
+							NemuriListSkeleton(animated = isCurrentPage)
 						} else {
-							"Explore extensions or import local CBZ/EPUB/PDF files to build your shelf."
-						},
-						actionLabel = when {
-							trimmedQuery.isNotEmpty() -> "Search \"$trimmedQuery\" across all installed catalogues"
-							isFiltered -> "Reset Filter"
-							else -> "Open Explore"
-						},
-						onAction = when {
-							trimmedQuery.isNotEmpty() -> { { onOpenGlobalSearch(trimmedQuery) } }
-							isFiltered -> { { viewModel.setQuickFilter(LibraryQuickFilter.ALL) } }
-							else -> onOpenExplore
-						},
-						secondaryActionLabel = if (trimmedQuery.isNotEmpty()) "Reset Search & Filter" else null,
-						onSecondaryAction = if (trimmedQuery.isNotEmpty()) {
-							{
-								viewModel.setQuery("")
-								if (uiState.quickFilter != LibraryQuickFilter.ALL) {
-									viewModel.setQuickFilter(LibraryQuickFilter.ALL)
-								}
-							}
-						} else {
-							null
-						},
-					)
-				}
-
-				effectiveCardStyle == MangaCardStyle.DETAILED_LIST -> {
-					val listAdapter = rememberNemuriScrollAdapter(listState)
-					Box(modifier = Modifier.fillMaxSize()) {
-						LazyColumn(
-							state = listState,
-							modifier = Modifier
-								.fillMaxSize()
-								.listDragRangeSelect(
-									listState = listState,
-									orderedIds = orderedIds,
-									selectedIds = uiState.selectedIds,
-									onSelectionChange = onSetSelection,
-								),
-							contentPadding = PaddingValues(
-								start = layoutPrefs.gutterDensity.outerPaddingDp.dp,
-								end = layoutPrefs.gutterDensity.outerPaddingDp.dp,
-								top = 8.dp,
-								bottom = bottomClearance,
-							),
-							verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
-						) {
-							items(
-								items = uiState.items,
-								key = { it.manga.id },
-								contentType = { "library_list_item" },
-							) { item ->
-								val selected = item.manga.id in uiState.selectedIds
-								val shareKey = "lib-${item.manga.id}"
-								MangaListRow(
-									manga = item.manga,
-									subtitle = item.sourceTitle,
-									unreadCount = item.unreadCount,
-									progress = item.progress,
-									isSelected = selected,
-									isDownloaded = item.isDownloaded,
-									persistShelfThumb = true,
-									tagsSummary = item.manga.tags.take(3).joinToString(" • ") { it.title }.takeIf { it.isNotBlank() },
-									sharedCoverKey = shareKey,
-									onClick = {
-										if (isSelectionMode) {
-											onToggleSelection(item.manga.id)
-										} else {
-											MangaTransferCache.put(item.manga)
-											onOpenDetails(item.manga, shareKey)
-										}
-									},
-									onLongClick = {
-										NemuriHaptics.heavyClick(context)
-										onToggleSelection(item.manga.id)
-									},
-								)
-							}
-							val footerQuery = uiState.query.trim()
-							if (footerQuery.isNotEmpty()) {
-								item(
-									key = "library_global_search_footer",
-									contentType = "global_search_footer",
-								) {
-									LibraryGlobalSearchFooterPill(
-										query = footerQuery,
-										onClick = { onOpenGlobalSearch(footerQuery) },
-									)
-								}
-							}
+							NemuriGridSkeleton(columns = gridColumns, animated = isCurrentPage)
 						}
+					}
 
-						NemuriListNavigationOverlay(
-							adapter = listAdapter,
-							hasBottomDock = true,
-							visibleOverride = !isSelectionMode,
-							labelForIndex = libraryCalloutForIndex,
+					pageItems.isEmpty() -> {
+						val trimmedQuery = uiState.query.trim()
+						val isFiltered = trimmedQuery.isNotEmpty() || uiState.quickFilter != LibraryQuickFilter.ALL
+						NemuriEmptyState(
+							icon = Icons.Default.LocalLibrary,
+							title = if (isFiltered) "No matching titles" else if (isCurrentPage) "Your library is empty" else "No titles in category",
+							subtitle = if (trimmedQuery.isNotEmpty()) {
+								"No local matches for \"$trimmedQuery\". Search online catalogues or reset filters?"
+							} else if (isFiltered) {
+								"Adjust your search query or quick filter."
+							} else {
+								"Explore extensions or import local CBZ/EPUB/PDF files to build your shelf."
+							},
+							actionLabel = when {
+								trimmedQuery.isNotEmpty() -> "Search \"$trimmedQuery\" across all installed catalogues"
+								isFiltered -> "Reset Filter"
+								else -> "Open Explore"
+							},
+							onAction = when {
+								trimmedQuery.isNotEmpty() -> { { onOpenGlobalSearch(trimmedQuery) } }
+								isFiltered -> { { viewModel.setQuickFilter(LibraryQuickFilter.ALL) } }
+								else -> onOpenExplore
+							},
+							secondaryActionLabel = if (trimmedQuery.isNotEmpty()) "Reset Search & Filter" else null,
+							onSecondaryAction = if (trimmedQuery.isNotEmpty()) {
+								{
+									viewModel.setQuery("")
+									if (uiState.quickFilter != LibraryQuickFilter.ALL) {
+										viewModel.setQuickFilter(LibraryQuickFilter.ALL)
+									}
+								}
+							} else {
+								null
+							},
 						)
 					}
-				}
 
-				else -> {
-					val gridAdapter = rememberNemuriScrollAdapter(gridState)
-					Box(modifier = Modifier.fillMaxSize()) {
-						LazyVerticalGrid(
-							state = gridState,
-							columns = GridCells.Fixed(gridColumns),
-							modifier = Modifier
-								.fillMaxSize()
-								.pinchToStepColumns(
-									currentColumns = gridColumns,
-									minColumns = if (isLandscape) 4 else 2,
-									maxColumns = if (isLandscape) 9 else 6,
-									onStepColumns = { next ->
-										if (isLandscape) {
-											viewModel.setLandscapeColumns(next)
-										} else {
-											viewModel.setPortraitColumns(next)
-										}
-									},
-								)
-								.gridDragRangeSelect(
-									gridState = gridState,
-									orderedIds = orderedIds,
-									selectedIds = uiState.selectedIds,
-									onSelectionChange = onSetSelection,
-								),
-							contentPadding = PaddingValues(
-								start = layoutPrefs.gutterDensity.outerPaddingDp.dp,
-								end = layoutPrefs.gutterDensity.outerPaddingDp.dp,
-								top = 8.dp,
-								bottom = bottomClearance,
-							),
-							horizontalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
-							verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
-						) {
-							items(
-								items = uiState.items,
-								key = { it.manga.id },
-								contentType = {
-									if (effectiveCardStyle == MangaCardStyle.COMFORTABLE) "library_comfortable_card" else "library_compact_card"
-								},
-							) { item ->
-								val selected = item.manga.id in uiState.selectedIds
-								val shareKey = "lib-${item.manga.id}"
-								val sourceBadgeText = remember(item.sourceTitle) { item.sourceTitle.take(6).uppercase() }
-								if (effectiveCardStyle == MangaCardStyle.COMFORTABLE) {
-									MangaComfortableGridCard(
-										manga = item.manga,
-										unreadCount = item.unreadCount,
-										isCaughtUp = item.isCaughtUp,
-										isDownloaded = item.isDownloaded,
-										sourceBadge = sourceBadgeText,
-										progress = item.progress,
-										isSelected = selected,
-										persistShelfThumb = true,
-										sharedCoverKey = shareKey,
-										onClick = {
-											if (isSelectionMode) {
-												onToggleSelection(item.manga.id)
-											} else {
-												MangaTransferCache.put(item.manga)
-												onOpenDetails(item.manga, shareKey)
-											}
-										},
-										onLongClick = {
-											NemuriHaptics.heavyClick(context)
-											onToggleSelection(item.manga.id)
-										},
-									)
+					effectiveCardStyle == MangaCardStyle.DETAILED_LIST -> {
+						val listAdapter = if (isCurrentPage) rememberNemuriScrollAdapter(pageListState) else null
+						Box(modifier = Modifier.fillMaxSize()) {
+							LazyColumn(
+								state = pageListState,
+								modifier = if (isCurrentPage) {
+									Modifier
+										.fillMaxSize()
+										.listDragRangeSelect(
+											listState = pageListState,
+											orderedIds = orderedIds,
+											selectedIds = uiState.selectedIds,
+											onSelectionChange = onSetSelection,
+										)
 								} else {
-									MangaCompactGridCard(
+									Modifier.fillMaxSize()
+								},
+								contentPadding = PaddingValues(
+									start = layoutPrefs.gutterDensity.outerPaddingDp.dp,
+									end = layoutPrefs.gutterDensity.outerPaddingDp.dp,
+									top = 8.dp,
+									bottom = bottomClearance,
+								),
+								verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
+							) {
+								items(
+									items = pageItems,
+									key = { it.manga.id },
+									contentType = { "library_list_item" },
+								) { item ->
+									val selected = isCurrentPage && item.manga.id in uiState.selectedIds
+									val shareKey = "lib-${pageCatId}-${item.manga.id}"
+									MangaListRow(
 										manga = item.manga,
+										subtitle = item.sourceTitle,
 										unreadCount = item.unreadCount,
-										isCaughtUp = item.isCaughtUp,
-										isDownloaded = item.isDownloaded,
-										sourceBadge = sourceBadgeText,
 										progress = item.progress,
 										isSelected = selected,
+										isDownloaded = item.isDownloaded,
 										persistShelfThumb = true,
+										tagsSummary = item.tagsSummary,
 										sharedCoverKey = shareKey,
 										onClick = {
-											if (isSelectionMode) {
+											if (isCurrentPage && isSelectionMode) {
 												onToggleSelection(item.manga.id)
 											} else {
 												MangaTransferCache.put(item.manga)
@@ -820,37 +719,167 @@ fun LibraryScreen(
 											}
 										},
 										onLongClick = {
-											NemuriHaptics.heavyClick(context)
-											onToggleSelection(item.manga.id)
+											if (isCurrentPage) {
+												NemuriHaptics.heavyClick(context)
+												onToggleSelection(item.manga.id)
+											}
 										},
 									)
 								}
-							}
-							val gridFooterQuery = uiState.query.trim()
-							if (gridFooterQuery.isNotEmpty()) {
-								item(
-									key = "library_global_search_footer_grid",
-									span = { GridItemSpan(maxLineSpan) },
-									contentType = "global_search_footer",
-								) {
-									LibraryGlobalSearchFooterPill(
-										query = gridFooterQuery,
-										onClick = { onOpenGlobalSearch(gridFooterQuery) },
-									)
+								val footerQuery = uiState.query.trim()
+								if (isCurrentPage && footerQuery.isNotEmpty()) {
+									item(
+										key = "library_global_search_footer",
+										contentType = "global_search_footer",
+									) {
+										LibraryGlobalSearchFooterPill(
+											query = footerQuery,
+											onClick = { onOpenGlobalSearch(footerQuery) },
+										)
+									}
 								}
 							}
-						}
 
-						NemuriListNavigationOverlay(
-							adapter = gridAdapter,
-							hasBottomDock = true,
-							visibleOverride = !isSelectionMode,
-							labelForIndex = libraryCalloutForIndex,
-						)
+							if (listAdapter != null) {
+								NemuriListNavigationOverlay(
+									adapter = listAdapter,
+									hasBottomDock = true,
+									visibleOverride = !isSelectionMode,
+									labelForIndex = libraryCalloutForIndex,
+								)
+							}
+						}
+					}
+
+					else -> {
+						val gridAdapter = if (isCurrentPage) rememberNemuriScrollAdapter(pageGridState) else null
+						Box(modifier = Modifier.fillMaxSize()) {
+							LazyVerticalGrid(
+								state = pageGridState,
+								columns = GridCells.Fixed(gridColumns),
+								modifier = if (isCurrentPage) {
+									Modifier
+										.fillMaxSize()
+										.pinchToStepColumns(
+											currentColumns = gridColumns,
+											minColumns = if (isLandscape) 4 else 2,
+											maxColumns = if (isLandscape) 9 else 6,
+											onStepColumns = { next ->
+												if (isLandscape) {
+													viewModel.setLandscapeColumns(next)
+												} else {
+													viewModel.setPortraitColumns(next)
+												}
+											},
+										)
+										.gridDragRangeSelect(
+											gridState = pageGridState,
+											orderedIds = orderedIds,
+											selectedIds = uiState.selectedIds,
+											onSelectionChange = onSetSelection,
+										)
+								} else {
+									Modifier.fillMaxSize()
+								},
+								contentPadding = PaddingValues(
+									start = layoutPrefs.gutterDensity.outerPaddingDp.dp,
+									end = layoutPrefs.gutterDensity.outerPaddingDp.dp,
+									top = 8.dp,
+									bottom = bottomClearance,
+								),
+								horizontalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
+								verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
+							) {
+								items(
+									items = pageItems,
+									key = { it.manga.id },
+									contentType = {
+										if (effectiveCardStyle == MangaCardStyle.COMFORTABLE) "library_comfortable_card" else "library_compact_card"
+									},
+								) { item ->
+									val selected = isCurrentPage && item.manga.id in uiState.selectedIds
+									val shareKey = "lib-${pageCatId}-${item.manga.id}"
+									val sourceBadgeText = remember(item.sourceTitle) { item.sourceTitle.take(6).uppercase() }
+									if (effectiveCardStyle == MangaCardStyle.COMFORTABLE) {
+										MangaComfortableGridCard(
+											manga = item.manga,
+											unreadCount = item.unreadCount,
+											isCaughtUp = item.isCaughtUp,
+											isDownloaded = item.isDownloaded,
+											sourceBadge = sourceBadgeText,
+											progress = item.progress,
+											isSelected = selected,
+											persistShelfThumb = true,
+											sharedCoverKey = shareKey,
+											onClick = {
+												if (isCurrentPage && isSelectionMode) {
+													onToggleSelection(item.manga.id)
+												} else {
+													MangaTransferCache.put(item.manga)
+													onOpenDetails(item.manga, shareKey)
+												}
+											},
+											onLongClick = {
+												if (isCurrentPage) {
+													NemuriHaptics.heavyClick(context)
+													onToggleSelection(item.manga.id)
+												}
+											},
+										)
+									} else {
+										MangaCompactGridCard(
+											manga = item.manga,
+											unreadCount = item.unreadCount,
+											isCaughtUp = item.isCaughtUp,
+											isDownloaded = item.isDownloaded,
+											sourceBadge = sourceBadgeText,
+											progress = item.progress,
+											isSelected = selected,
+											persistShelfThumb = true,
+											sharedCoverKey = shareKey,
+											onClick = {
+												if (isCurrentPage && isSelectionMode) {
+													onToggleSelection(item.manga.id)
+												} else {
+													MangaTransferCache.put(item.manga)
+													onOpenDetails(item.manga, shareKey)
+												}
+											},
+											onLongClick = {
+												if (isCurrentPage) {
+													NemuriHaptics.heavyClick(context)
+													onToggleSelection(item.manga.id)
+												}
+											},
+										)
+									}
+								}
+								val gridFooterQuery = uiState.query.trim()
+								if (isCurrentPage && gridFooterQuery.isNotEmpty()) {
+									item(
+										key = "library_global_search_footer_grid",
+										span = { GridItemSpan(maxLineSpan) },
+										contentType = "global_search_footer",
+									) {
+										LibraryGlobalSearchFooterPill(
+											query = gridFooterQuery,
+											onClick = { onOpenGlobalSearch(gridFooterQuery) },
+										)
+									}
+								}
+							}
+
+							if (gridAdapter != null) {
+								NemuriListNavigationOverlay(
+									adapter = gridAdapter,
+									hasBottomDock = true,
+									visibleOverride = !isSelectionMode,
+									labelForIndex = libraryCalloutForIndex,
+								)
+							}
+						}
 					}
 				}
-			}
-			}
 			}
 			}
 		}

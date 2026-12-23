@@ -86,6 +86,17 @@ class NemuriShellViewModel @Inject constructor(
 		destinationStores.remove(key)?.clear()
 	}
 
+	fun pruneDestinationStores(activeKeys: Set<String>) {
+		val iterator = destinationStores.entries.iterator()
+		while (iterator.hasNext()) {
+			val entry = iterator.next()
+			if (entry.key !in activeKeys) {
+				entry.value.clear()
+				iterator.remove()
+			}
+		}
+	}
+
 	override fun onCleared() {
 		destinationStores.values.forEach { it.clear() }
 		destinationStores.clear()
