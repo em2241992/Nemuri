@@ -34,6 +34,7 @@ class WorkScheduleManager @Inject constructor(
 		when (key) {
 			AppSettings.KEY_TRACKER_ENABLED,
 			AppSettings.KEY_TRACKER_FREQUENCY,
+			AppSettings.KEY_TRACKER_INTERVAL,
 			AppSettings.KEY_TRACKER_WIFI_ONLY -> updateWorker(
 				scheduler = trackerScheduler,
 				isEnabled = settings.isTrackerEnabled,
@@ -72,7 +73,7 @@ class WorkScheduleManager @Inject constructor(
 
 	fun init() {
 		settings.subscribe(this)
-		syncFeature.startTriggers()
+		runCatching { syncFeature.startTriggers() }
 		processLifecycleScope.launch(Dispatchers.Default) {
 			updateWorkerImpl(trackerScheduler, settings.isTrackerEnabled, false)
 			updateWorkerImpl(suggestionScheduler, settings.isSuggestionsEnabled, false)

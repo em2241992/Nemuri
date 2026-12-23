@@ -335,6 +335,8 @@ object TitleSignatureParser {
 	}
 
 	fun wordJaccardAtLeast(a: ParsedTitleSignature, b: ParsedTitleSignature, minThreshold: Float): Float {
+		if (a.cleanCoreTitle.isBlank() || b.cleanCoreTitle.isBlank()) return 0f
+		if (a.cleanCoreTitle == b.cleanCoreTitle) return 1f
 		if (a.compactSlug.isNotEmpty() && a.compactSlug == b.compactSlug) return 0.96f
 		val sizeA = a.wordTokenSet.size
 		val sizeB = b.wordTokenSet.size

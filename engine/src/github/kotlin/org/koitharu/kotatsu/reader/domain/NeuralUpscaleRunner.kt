@@ -304,7 +304,10 @@ class NeuralUpscaleRunner @Inject constructor(
 
 	@Suppress("DEPRECATION")
 	fun onTrimMemory(level: Int) {
-		if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+		val isRealMemoryPressure = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+			level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+			level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+		if (isRealMemoryPressure) {
 			srcPixelPool.clear()
 			dstPixelPool.clear()
 			idleScope.launch {

@@ -88,9 +88,10 @@ class TrackWorker @AssistedInject constructor(
 
 	override suspend fun doWork(): Result {
 		notificationHelper.updateChannels()
-		val isForeground = trySetForeground()
+		val isManualRun = TAG_ONESHOT in tags
+		trySetForeground()
 		return try {
-			doWorkImpl(isFullRun = isForeground && TAG_ONESHOT in tags)
+			doWorkImpl(isFullRun = isManualRun, isManualRun = isManualRun)
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Throwable) {
@@ -103,8 +104,8 @@ class TrackWorker @AssistedInject constructor(
 		}
 	}
 
-	private suspend fun doWorkImpl(isFullRun: Boolean): Result {
-		if (!settings.isTrackerEnabled) {
+	private suspend fun doWorkImpl(isFullRun: Boolean, isManualRun: Boolean): Result {
+		if (!isManualRun && !settings.isTrackerEnabled) {
 			return Result.success()
 		}
 		migrateLegacyDownloadStrategy()

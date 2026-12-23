@@ -134,7 +134,7 @@ abstract class StatsDao {
 			if (group.size <= 1) continue
 			val (mangaId, dayIndex) = key
 			val dayStart = dayIndex * dayMs
-			val dayEnd = dayStart + dayMs
+			val dayEnd = minOf(dayStart + dayMs, cutoffMs)
 			val merged = StatsEntity(
 				mangaId = mangaId,
 				startedAt = group.minOf { it.startedAt },

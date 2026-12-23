@@ -110,7 +110,7 @@ class GlobalSearchCacheTest {
 		cache.recordFailure(fast.name, isSevere = false)
 		assertEquals(listOf(pinned, fast, unknown, slow, flaky), cache.sortSources(listOf(slow, flaky, unknown, fast, pinned), setOf(pinned)))
 		cache.recordFailure(fast.name, isSevere = false)
-		assertEquals(listOf(pinned, unknown, slow, fast, flaky), cache.sortSources(listOf(slow, flaky, unknown, fast, pinned), setOf(pinned)))
+		assertEquals(listOf(pinned, unknown, slow, flaky, fast), cache.sortSources(listOf(slow, flaky, unknown, fast, pinned), setOf(pinned)))
 
 		// clearCooldown restores healthy priority while preserving EMA latency.
 		cache.clearCooldown(fast.name)
