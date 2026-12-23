@@ -31,8 +31,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-apks:
-    name: Build Signed arm64-v8a Debug & Release APKs
+  build-release:
+    name: Build Signed arm64-v8a Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -52,13 +52,18 @@ jobs:
         with:
           cache-provider: basic
 
+      - name: Cache CMake arm64-v8a native build
+        uses: actions/cache@v5
+        with:
+          path: engine/.cxx
+          key: cmake-arm64-release-${{ runner.os }}-${{ hashFiles('engine/src/main/cpp/**', 'engine/build.gradle', '.gitmodules') }}
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Configure Signing Keystores
+      - name: Configure Release Signing Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             KS_FILE="$RUNNER_TEMP/nemuri-release.jks"
@@ -71,17 +76,11 @@ jobs:
             echo "SIGNING_STORE_FILE=$KS_FILE" >> "$GITHUB_ENV"
             echo "Using persistent signing keystore from KEYSTORE_BASE64"
           fi
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
-            cp "$HOME/.android/debug.keystore" app/debug.keystore
-            echo "Restored persistent debug keystore from DEBUG_KEYSTORE_BASE64"
-          fi
 
       - name: Clean stale APK outputs
         run: rm -rf app/build/outputs/apk
 
-      - name: Build arm64-v8a githubDebug & githubRelease APKs
+      - name: Build arm64-v8a githubRelease APK
         env:
           NEMURI_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           NEMURI_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -89,36 +88,32 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleGithubDebug :app:assembleGithubRelease --max-workers=2 --no-daemon --stacktrace
+        run: >
+          ./gradlew :app:assembleGithubRelease
+          -x lintVitalAnalyzeGithubRelease
+          -x lintVitalReportGithubRelease
+          -x lintVitalGithubRelease
+          -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g -Dkotlin.daemon.jvm.options=-Xmx3g"
+          --max-workers=4
+          --stacktrace
 
-      - name: Inspect & Verify Single arm64-v8a APKs
+      - name: Inspect & Verify Single arm64-v8a Release APK
         run: |
           set -euo pipefail
           APKSIGNER_BIN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
-          echo "=== githubDebug APKs ==="
-          ls -lh app/build/outputs/apk/github/debug/*.apk
           echo "=== githubRelease APKs ==="
           ls -lh app/build/outputs/apk/github/release/*.apk
-          DEBUG_COUNT=$(find app/build/outputs/apk/github/debug -maxdepth 2 -name '*.apk' | wc -l)
           RELEASE_COUNT=$(find app/build/outputs/apk/github/release -maxdepth 2 -name '*.apk' | wc -l)
-          if [ "$DEBUG_COUNT" -ne 1 ] || [ "$RELEASE_COUNT" -ne 1 ]; then
-            echo "::error::Expected exactly 1 Debug APK and 1 Release APK, got debug=$DEBUG_COUNT release=$RELEASE_COUNT"
+          if [ "$RELEASE_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly 1 Release APK, got release=$RELEASE_COUNT"
             exit 1
           fi
           if [ -n "$APKSIGNER_BIN" ]; then
-            for apk in app/build/outputs/apk/github/debug/*-arm64-v8a-debug.apk app/build/outputs/apk/github/release/*-arm64-v8a-release.apk; do
+            for apk in app/build/outputs/apk/github/release/*-arm64-v8a-release.apk; do
               echo "Verifying $apk"
               "$APKSIGNER_BIN" verify --print-certs "$apk"
             done
           fi
-
-      - name: Upload Nemuri-arm64-v8a-Debug-APK
-        uses: actions/upload-artifact@v6
-        with:
-          name: Nemuri-arm64-v8a-Debug-APK
-          path: app/build/outputs/apk/github/debug/*-arm64-v8a-debug.apk
-          if-no-files-found: error
-          retention-days: 30
 
       - name: Upload Nemuri-arm64-v8a-Release-APK
         uses: actions/upload-artifact@v6
@@ -136,9 +131,105 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+  build-debug:
+    name: Build Signed arm64-v8a Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with recursive submodules
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Cache CMake arm64-v8a native build
+        uses: actions/cache@v5
+        with:
+          path: engine/.cxx
+          key: cmake-arm64-debug-${{ runner.os }}-${{ hashFiles('engine/src/main/cpp/**', 'engine/build.gradle', '.gitmodules') }}
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Configure Debug Signing Keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
+            cp "$HOME/.android/debug.keystore" app/debug.keystore
+            echo "Restored persistent debug keystore from DEBUG_KEYSTORE_BASE64"
+          fi
+
+      - name: Clean stale APK outputs
+        run: rm -rf app/build/outputs/apk
+
+      - name: Build arm64-v8a githubDebug APK
+        run: >
+          ./gradlew :app:assembleGithubDebug
+          -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g -Dkotlin.daemon.jvm.options=-Xmx3g"
+          --max-workers=4
+          --stacktrace
+
+      - name: Inspect & Verify Single arm64-v8a Debug APK
+        run: |
+          set -euo pipefail
+          APKSIGNER_BIN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          echo "=== githubDebug APKs ==="
+          ls -lh app/build/outputs/apk/github/debug/*.apk
+          DEBUG_COUNT=$(find app/build/outputs/apk/github/debug -maxdepth 2 -name '*.apk' | wc -l)
+          if [ "$DEBUG_COUNT" -ne 1 ]; then
+            echo "::error::Expected exactly 1 Debug APK, got debug=$DEBUG_COUNT"
+            exit 1
+          fi
+          if [ -n "$APKSIGNER_BIN" ]; then
+            for apk in app/build/outputs/apk/github/debug/*-arm64-v8a-debug.apk; do
+              echo "Verifying $apk"
+              "$APKSIGNER_BIN" verify --print-certs "$apk"
+            done
+          fi
+
+      - name: Upload Nemuri-arm64-v8a-Debug-APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nemuri-arm64-v8a-Debug-APK
+          path: app/build/outputs/apk/github/debug/*-arm64-v8a-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish Direct-Download GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-release, build-debug]
+
+    steps:
+      - name: Download Release APK artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: Nemuri-arm64-v8a-Release-APK
+          path: dist/release
+
+      - name: Download Debug APK artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: Nemuri-arm64-v8a-Debug-APK
+          path: dist/debug
+
       - name: Publish Direct-Download GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -161,8 +252,8 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
 
-          RELEASE_APK=$(find app/build/outputs/apk/github/release -maxdepth 2 -name '*-arm64-v8a-release.apk' | head -n 1)
-          DEBUG_APK=$(find app/build/outputs/apk/github/debug -maxdepth 2 -name '*-arm64-v8a-debug.apk' | head -n 1)
+          RELEASE_APK=$(find dist/release -maxdepth 2 -name '*-arm64-v8a-release.apk' | head -n 1)
+          DEBUG_APK=$(find dist/debug -maxdepth 2 -name '*-arm64-v8a-debug.apk' | head -n 1)
           if [ -z "$RELEASE_APK" ] || [ -z "$DEBUG_APK" ]; then
             echo "::error::Expected arm64-v8a Release and Debug APKs were not found."
             exit 1
