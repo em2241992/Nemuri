@@ -66,13 +66,41 @@ object UpscaleEffect {
 
 	private val views = HashMap<Long, WeakReference<SubsamplingScaleImageView>>()
 
+	private data class EffectCacheKey(
+		val quantizedScaleTenths: Int,
+		val config: ReaderShaderConfig,
+		val quantizedAntiMoireTenths: Int,
+		val preferSinglePass: Boolean,
+	)
+
+	private const val MAX_EFFECT_CACHE = 24
+	private val effectCache = object : LinkedHashMap<EffectCacheKey, RenderEffect>(MAX_EFFECT_CACHE, 0.75f, true) {
+		override fun removeEldestEntry(eldest: MutableMap.MutableEntry<EffectCacheKey, RenderEffect>?): Boolean =
+			size > MAX_EFFECT_CACHE
+	}
+
 	fun registerView(pageId: Long, ssiv: SubsamplingScaleImageView) {
-		views.entries.removeAll { (id, ref) -> id != pageId && ref.get() === ssiv }
-		views[pageId] = WeakReference(ssiv)
+		synchronized(views) {
+			views.entries.removeAll { (id, ref) ->
+				val target = ref.get()
+				target == null || (id != pageId && target === ssiv)
+			}
+			views[pageId] = WeakReference(ssiv)
+		}
+	}
+
+	fun unregisterView(pageId: Long, ssiv: SubsamplingScaleImageView) {
+		synchronized(views) {
+			val existing = views[pageId]?.get()
+			if (existing == null || existing === ssiv) {
+				views.remove(pageId)
+			}
+			views.entries.removeAll { it.value.get() == null }
+		}
 	}
 
 	fun viewportFor(pageId: Long): Viewport? {
-		val ssiv = views[pageId]?.get() ?: return null
+		val ssiv = synchronized(views) { views[pageId]?.get() } ?: return null
 		if (!ssiv.isReady || !ssiv.isShown) {
 			return null
 		}
@@ -90,7 +118,7 @@ object UpscaleEffect {
 	}
 
 	fun imageBoundsInWindow(pageId: Long): android.graphics.RectF? {
-		val ssiv = views[pageId]?.get() ?: return null
+		val ssiv = synchronized(views) { views[pageId]?.get() } ?: return null
 		if (!ssiv.isReady || !ssiv.isShown || ssiv.sWidth <= 0 || ssiv.sHeight <= 0) {
 			return null
 		}
@@ -130,88 +158,110 @@ object UpscaleEffect {
 		config: ReaderShaderConfig,
 		antiMoireDownscaleRatio: Float = 1f,
 		preferSinglePass: Boolean = false,
-	): RenderEffect? = runCatching {
+	): RenderEffect? {
 		if (!config.isActive && antiMoireDownscaleRatio <= 1.15f) return null
-		val strength = config.strength.coerceIn(0.3f, 1.0f)
-		val px = (scale / 2f).coerceIn(1f, 2.5f)
-		var effect: RenderEffect? = null
-
-		fun appendPass(shaderSource: String, setup: RuntimeShader.() -> Unit) {
-			val shader = RuntimeShader(shaderSource).apply(setup)
-			val pass = RenderEffect.createRuntimeShaderEffect(shader, "src")
-			effect = effect?.let { RenderEffect.createChainEffect(pass, it) } ?: pass
+		val quantizedScaleTenths = kotlin.math.round(scale * 10f).toInt().coerceAtLeast(1)
+		val quantizedAntiMoireTenths = kotlin.math.round(antiMoireDownscaleRatio * 10f).toInt().coerceAtLeast(10)
+		val normalizedConfig = config.copy(strength = (kotlin.math.round(config.strength.coerceIn(0.3f, 1.0f) * 20f) / 20f))
+		val cacheKey = EffectCacheKey(
+			quantizedScaleTenths = quantizedScaleTenths,
+			config = normalizedConfig,
+			quantizedAntiMoireTenths = quantizedAntiMoireTenths,
+			preferSinglePass = preferSinglePass,
+		)
+		synchronized(effectCache) {
+			effectCache[cacheKey]?.let { return it }
 		}
+		val built = runCatching {
+			val qScale = quantizedScaleTenths / 10f
+			val qAntiMoire = quantizedAntiMoireTenths / 10f
+			val strength = normalizedConfig.strength
+			val px = (qScale / 2f).coerceIn(1f, 2.5f)
+			var effect: RenderEffect? = null
 
-		// 0. Area-averaging pre-filter when fitting high-res / 2x NPU-upscaled pages to viewport
-		if (antiMoireDownscaleRatio > 1.15f) {
-			val radius = (antiMoireDownscaleRatio * 0.42f).coerceIn(0.45f, 1.35f)
-			appendPass(ANTI_MOIRE_DOWNSAMPLE_AGSL) {
-				setFloatUniform("radius", radius)
+			fun appendPass(shaderSource: String, setup: RuntimeShader.() -> Unit) {
+				val shader = RuntimeShader(shaderSource).apply(setup)
+				val pass = RenderEffect.createRuntimeShaderEffect(shader, "src")
+				effect = effect?.let { RenderEffect.createChainEffect(pass, it) } ?: pass
 			}
-		}
 
-		// 1. Optional Screentone Descreen (edge-preserving halftone smoothing)
-		if (config.descreen) {
-			appendPass(DESCREEN_AGSL) {
-				setFloatUniform("strength", (strength * 0.85f).coerceIn(0.25f, 0.9f))
-				setFloatUniform("px", 1.25f)
+			// 0. Area-averaging pre-filter when fitting high-res / 2x NPU-upscaled pages to viewport
+			if (qAntiMoire > 1.15f) {
+				val radius = (qAntiMoire * 0.42f).coerceIn(0.45f, 1.35f)
+				appendPass(ANTI_MOIRE_DOWNSAMPLE_AGSL) {
+					setFloatUniform("radius", radius)
+				}
 			}
-		}
 
-		// 2. Primary Upscaler / Line-Art Pass
-		when (config.preset) {
-			ReaderShaderPreset.OFF -> Unit
-			ReaderShaderPreset.ANIME4K -> {
-				val passes = if (preferSinglePass) 1 else if (scale >= 3f) 3 else 2
-				repeat(passes) {
-					appendPass(ANIME4K_AGSL) {
+			// 1. Optional Screentone Descreen (edge-preserving halftone smoothing)
+			if (normalizedConfig.descreen) {
+				appendPass(DESCREEN_AGSL) {
+					setFloatUniform("strength", (strength * 0.85f).coerceIn(0.25f, 0.9f))
+					setFloatUniform("px", 1.25f)
+				}
+			}
+
+			// 2. Primary Upscaler / Line-Art Pass
+			when (normalizedConfig.preset) {
+				ReaderShaderPreset.OFF -> Unit
+				ReaderShaderPreset.ANIME4K -> {
+					val passes = if (preferSinglePass) 1 else if (qScale >= 3f) 3 else 2
+					repeat(passes) {
+						appendPass(ANIME4K_AGSL) {
+							setFloatUniform("strength", strength)
+							setFloatUniform("px", px)
+						}
+					}
+				}
+
+				ReaderShaderPreset.ARTCNN -> {
+					// Pass 1: Structure-tensor directional line-art interpolation preserving natural stroke weights
+					if (!preferSinglePass) {
+						appendPass(ARTCNN_DIRECTIONAL_AGSL) {
+							setFloatUniform("strength", strength)
+							setFloatUniform("px", px)
+						}
+					}
+					// Pass 2: CNN-style anti-ringing residual feature refinement protecting fine text & screentones
+					appendPass(ARTCNN_RESIDUAL_AGSL) {
 						setFloatUniform("strength", strength)
-						setFloatUniform("px", px)
+						setFloatUniform("px", 1.0f)
+					}
+				}
+
+				ReaderShaderPreset.FSR_1 -> {
+					// EASU edge-directed smoothing/interpolation pass
+					if (!preferSinglePass) {
+						appendPass(FSR_EASU_AGSL) {
+							setFloatUniform("px", px)
+						}
+					}
+					// RCAS Robust Contrast-Adaptive Sharpening pass (halo-free)
+					appendPass(FSR_RCAS_AGSL) {
+						setFloatUniform("sharpness", strength)
+						setFloatUniform("px", 1.0f)
 					}
 				}
 			}
 
-			ReaderShaderPreset.ARTCNN -> {
-				// Pass 1: Structure-tensor directional line-art interpolation preserving natural stroke weights
-				if (!preferSinglePass) {
-					appendPass(ARTCNN_DIRECTIONAL_AGSL) {
-						setFloatUniform("strength", strength)
-						setFloatUniform("px", px)
-					}
-				}
-				// Pass 2: CNN-style anti-ringing residual feature refinement protecting fine text & screentones
-				appendPass(ARTCNN_RESIDUAL_AGSL) {
+			// 3. Optional Crisp Ink & Paper Levels (black-point ink + clean highlights)
+			if (normalizedConfig.inkLevels) {
+				appendPass(INK_LEVELS_AGSL) {
 					setFloatUniform("strength", strength)
-					setFloatUniform("px", 1.0f)
 				}
 			}
 
-			ReaderShaderPreset.FSR_1 -> {
-				// EASU edge-directed smoothing/interpolation pass
-				if (!preferSinglePass) {
-					appendPass(FSR_EASU_AGSL) {
-						setFloatUniform("px", px)
-					}
-				}
-				// RCAS Robust Contrast-Adaptive Sharpening pass (halo-free)
-				appendPass(FSR_RCAS_AGSL) {
-					setFloatUniform("sharpness", strength)
-					setFloatUniform("px", 1.0f)
-				}
+			effect
+		}.onFailure {
+			it.printStackTraceDebug()
+		}.getOrNull()
+		if (built != null) {
+			synchronized(effectCache) {
+				effectCache[cacheKey] = built
 			}
 		}
-
-		// 3. Optional Crisp Ink & Paper Levels (black-point ink + clean highlights)
-		if (config.inkLevels) {
-			appendPass(INK_LEVELS_AGSL) {
-				setFloatUniform("strength", strength)
-			}
-		}
-
-		effect
-	}.onFailure {
-		it.printStackTraceDebug()
-	}.getOrNull()
+		return built
+	}
 
 	private val ANIME4K_AGSL = """
 		uniform shader src;

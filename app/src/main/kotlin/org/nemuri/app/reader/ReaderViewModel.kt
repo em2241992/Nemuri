@@ -386,6 +386,7 @@ class ReaderViewModel @Inject constructor(
 	private var chapterLoadJob: Job? = null
 	private var autosaveJob: Job? = null
 	private var neuralPreloadJob: Job? = null
+	private var nextChapterPreloadJob: Job? = null
 	private var lastPreloadGlobalIndex: Int = -1
 	private var spotOcrJob: Job? = null
 	private var fullPageOcrJob: Job? = null
@@ -1024,22 +1025,32 @@ class ReaderViewModel @Inject constructor(
 			val existingNextHead = pages.filter { it.chapterId == nextChapter.id }.take(2)
 			if (existingNextHead.isNotEmpty()) {
 				prebufferChapterHead(nextChapter.id, existingNextHead)
-			} else if (!stateHasChapterAfter(pages, globalIndex)) {
-				viewModelScope.launch(Dispatchers.IO) {
+			} else if (!stateHasChapterAfter(pages, globalIndex) && nextChapterPreloadJob?.isActive != true) {
+				nextChapterPreloadJob = viewModelScope.launch(Dispatchers.IO) {
 					if (chaptersLoader.loadPrevNextChapter(details, page.chapterId, isNext = true)) {
 						val rawNext = chaptersLoader.snapshot().distinctBy { it.id }
 						val isWebtoonNow = _uiState.value.readerMode == ReaderMode.WEBTOON
 						val grouped = buildAllLoadedChaptersGrouped(rawNext, isWebtoonNow)
+						var shiftedToIndex: Int? = null
 						_uiState.update { cur ->
 							val curChId = cur.currentChapterId
 							val curChCount = grouped.count { it.chapterId == curChId }
 							val curChStart = grouped.indexOfFirst { it.chapterId == curChId }.coerceAtLeast(0)
+							val curPage = cur.pages.getOrNull(cur.currentPageIndex)
+							val newIndex = curPage?.let { cp ->
+								grouped.indexOfFirst { it.id == cp.id && it.index == cp.index }
+							}?.takeIf { it >= 0 } ?: cur.currentPageIndex.coerceIn(0, (grouped.size - 1).coerceAtLeast(0))
+							if (newIndex != cur.currentPageIndex) {
+								shiftedToIndex = newIndex
+							}
 							cur.copy(
 								pages = grouped,
+								currentPageIndex = newIndex,
 								chapterStartGlobalIndex = curChStart,
 								chapterLogicalCount = curChCount,
 							)
 						}
+						shiftedToIndex?.let { _pagerJumpCommand.tryEmit(it) }
 						prebufferChapterHead(
 							nextChapter.id,
 							grouped.filter { it.chapterId == nextChapter.id }.take(2),
@@ -2488,6 +2499,8 @@ class ReaderViewModel @Inject constructor(
 						errorMessage = e.getDisplayMessage(context.resources),
 					)
 				}
+			} catch (e: kotlinx.coroutines.CancellationException) {
+				throw e
 			} catch (e: Throwable) {
 				val challenge = e.toWebViewChallengeAction(
 					fallbackUrl = cachedManga?.publicUrl ?: activeDetails?.sourceManga?.publicUrl,
@@ -2665,6 +2678,8 @@ class ReaderViewModel @Inject constructor(
 						errorMessage = e.getDisplayMessage(context.resources),
 					)
 				}
+			} catch (e: kotlinx.coroutines.CancellationException) {
+				throw e
 			} catch (e: Throwable) {
 				val challenge = e.toWebViewChallengeAction(
 					fallbackUrl = manga.publicUrl,

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -52,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -203,9 +204,16 @@ private fun SplitWipePreviewFrame(
 			isNeuralUpscaleEnabled = isNeuralUpscaleEnabled,
 		)
 	}
-	val rightRenderEffect = remember(shaderConfig) {
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shaderConfig.isActive) {
-			UpscaleEffect.create(2.0f, shaderConfig)?.asComposeRenderEffect()
+	val effectivePreviewConfig = remember(shaderConfig, enhancedPreviewUri) {
+		if (enhancedPreviewUri != null && shaderConfig.preset != ReaderShaderPreset.OFF) {
+			shaderConfig.copy(preset = ReaderShaderPreset.OFF)
+		} else {
+			shaderConfig
+		}
+	}
+	val rightRenderEffect = remember(effectivePreviewConfig) {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && effectivePreviewConfig.isActive) {
+			UpscaleEffect.create(2.0f, effectivePreviewConfig)?.asComposeRenderEffect()
 		} else {
 			null
 		}
@@ -216,16 +224,11 @@ private fun SplitWipePreviewFrame(
 	var frameWidthPx by remember { mutableFloatStateOf(1f) }
 	val density = LocalDensity.current
 	val context = LocalContext.current
-
-	val leftClipShape = remember(splitRatio) {
-		GenericShape { size, _ ->
-			addRect(Rect(0f, 0f, size.width * splitRatio, size.height))
-		}
+	val leftRequest = remember(context, leftModel) {
+		leftModel?.let { ImageRequest.Builder(context).data(it).build() }
 	}
-	val rightClipShape = remember(splitRatio) {
-		GenericShape { size, _ ->
-			addRect(Rect(size.width * splitRatio, 0f, size.width, size.height))
-		}
+	val rightRequest = remember(context, rightModel, leftModel) {
+		(rightModel ?: leftModel)?.let { ImageRequest.Builder(context).data(it).build() }
 	}
 	val glowContainerBg = if (isAmoledNightMode) Color(0xFF000000) else Color(0xFF0A0D13)
 
@@ -282,9 +285,9 @@ private fun SplitWipePreviewFrame(
 					}
 				},
 		) {
-			if (leftModel != null) {
+			if (leftRequest != null && rightRequest != null) {
 				SubcomposeAsyncImage(
-					model = ImageRequest.Builder(context).data(leftModel).build(),
+					model = leftRequest,
 					contentDescription = "Original preview",
 					contentScale = ContentScale.Crop,
 					loading = {
@@ -311,10 +314,14 @@ private fun SplitWipePreviewFrame(
 					},
 					modifier = Modifier
 						.fillMaxSize()
-						.clip(leftClipShape),
+						.drawWithContent {
+							clipRect(left = 0f, top = 0f, right = size.width * splitRatio, bottom = size.height) {
+								this@drawWithContent.drawContent()
+							}
+						},
 				)
 				SubcomposeAsyncImage(
-					model = ImageRequest.Builder(context).data(rightModel ?: leftModel).build(),
+					model = rightRequest,
 					contentDescription = "Enhanced preview",
 					contentScale = ContentScale.Crop,
 					colorFilter = rightColorFilter,
@@ -342,7 +349,11 @@ private fun SplitWipePreviewFrame(
 					},
 					modifier = Modifier
 						.fillMaxSize()
-						.clip(rightClipShape)
+						.drawWithContent {
+							clipRect(left = size.width * splitRatio, top = 0f, right = size.width, bottom = size.height) {
+								this@drawWithContent.drawContent()
+							}
+						}
 						.graphicsLayer {
 							if (rightRenderEffect != null) {
 								renderEffect = rightRenderEffect
@@ -359,7 +370,11 @@ private fun SplitWipePreviewFrame(
 					isAmbientGlowEnabled = false,
 					modifier = Modifier
 						.fillMaxSize()
-						.clip(leftClipShape),
+						.drawWithContent {
+							clipRect(left = 0f, top = 0f, right = size.width * splitRatio, bottom = size.height) {
+								this@drawWithContent.drawContent()
+							}
+						},
 				)
 				ShaderSplitSampleCanvas(
 					isEnhanced = true,
@@ -370,7 +385,11 @@ private fun SplitWipePreviewFrame(
 					isAmbientGlowEnabled = isAmbientGlowEnabled,
 					modifier = Modifier
 						.fillMaxSize()
-						.clip(rightClipShape),
+						.drawWithContent {
+							clipRect(left = size.width * splitRatio, top = 0f, right = size.width, bottom = size.height) {
+								this@drawWithContent.drawContent()
+							}
+						},
 				)
 			}
 

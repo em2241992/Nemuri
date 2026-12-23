@@ -703,6 +703,29 @@ private fun ReaderRootScreen(
 			}
 
 			else -> {
+				val latestUiState by rememberUpdatedState(uiState)
+				val latestOnLaunchCf by rememberUpdatedState(cfLauncher)
+				val latestOnLaunchInteractive by rememberUpdatedState(browserLauncher)
+				val onToggleHudStable = remember { { showHud = !showHud } }
+				val onDismissHudStable = remember { { if (showHud) showHud = false } }
+				val onLongPressPageStable = remember(context) {
+					{ page: ReaderPage ->
+						if (latestUiState.isHapticsEnabled) {
+							NemuriHaptics.heavyClick(context, latestUiState.hapticStrength)
+						}
+						quickActionPage = page
+					}
+				}
+				val onLaunchCloudFlareStable = remember {
+					{ ex: org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException ->
+						latestOnLaunchCf.launch(ex)
+					}
+				}
+				val onLaunchInteractiveStable = remember {
+					{ ex: org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException ->
+						latestOnLaunchInteractive.launch(ex)
+					}
+				}
 				MangaReaderViewport(
 					uiState = uiState,
 					viewModel = viewModel,
@@ -711,16 +734,11 @@ private fun ReaderRootScreen(
 					zoomCommandToken = zoomCommandToken,
 					zoomCommandDelta = zoomCommandDelta,
 					onRegisterVolumeHandler = onRegisterVolumeHandler,
-					onToggleHud = { showHud = !showHud },
-					onDismissHud = { if (showHud) showHud = false },
-					onLongPressPage = { page ->
-						if (uiState.isHapticsEnabled) {
-							NemuriHaptics.heavyClick(context, uiState.hapticStrength)
-						}
-						quickActionPage = page
-					},
-					onLaunchCloudFlare = { ex -> cfLauncher.launch(ex) },
-					onLaunchInteractive = { ex -> browserLauncher.launch(ex) },
+					onToggleHud = onToggleHudStable,
+					onDismissHud = onDismissHudStable,
+					onLongPressPage = onLongPressPageStable,
+					onLaunchCloudFlare = onLaunchCloudFlareStable,
+					onLaunchInteractive = onLaunchInteractiveStable,
 				)
 			}
 		}
@@ -767,68 +785,16 @@ private fun ReaderRootScreen(
 			ReaderScrubberEdgeSnapOverlay(targetEdge = previewSnapEdge!!)
 		}
 
-		// Shared single clock/battery listener for both TopMicroInfoBar & ReaderMinimalStatusHud
-		val showStatusHud = uiState.isStatusHudEnabled && !uiState.isLoading &&
-			(showHud || (uiState.isStatusHudPinned && !tempHudHiddenInFullscreen))
-		val showTopMicroBar = uiState.isTopInfoStripEnabled && !showHud && !uiState.isLoading
-		val (hudClockText, hudBatteryPercent) = rememberReaderClockAndBattery(
-			listenForBroadcasts = showTopMicroBar || showHud || showStatusHud,
-		)
-
-		// Persistent Top Micro Info Strip (visible strictly when reading with HUD hidden)
-		AnimatedVisibility(
-			visible = showTopMicroBar,
-			enter = fadeIn(),
-			exit = fadeOut(),
+		// Isolated clock/battery listener so minute/battery ticks never recompose MangaReaderViewport or SsivPageView
+		ReaderClockAndStatusOverlay(
+			uiState = uiState,
+			showHud = showHud,
+			tempHudHiddenInFullscreen = tempHudHiddenInFullscreen,
+			onToggleStatusHudPinned = viewModel::toggleStatusHudPinned,
+			onShowHud = { showHud = true },
+			onTempHideHud = { tempHudHiddenInFullscreen = true },
 			modifier = Modifier.align(Alignment.TopCenter),
-		) {
-			TopMicroInfoBar(
-				uiState = uiState,
-				timeText = hudClockText,
-				batteryPercent = hudBatteryPercent,
-			)
-		}
-
-		// Minimal 26.dp Interactive Status HUD (Time • Battery % • Page X / Y • Active Engine Badge)
-		AnimatedVisibility(
-			visible = showStatusHud,
-			enter = fadeIn(),
-			exit = fadeOut(),
-			modifier = Modifier
-				.align(Alignment.TopCenter)
-				.statusBarsPadding(),
-		) {
-			val hudTopOffset by animateDpAsState(
-				targetValue = when {
-					showHud && uiState.scrubberEdge == ReaderScrubberEdge.TOP -> 124.dp
-					showHud -> 68.dp
-					uiState.isTopInfoStripEnabled -> 26.dp
-					else -> 6.dp
-				},
-				label = "minimal_status_hud_offset",
-			)
-			ReaderMinimalStatusHud(
-				uiState = uiState,
-				controlsVisible = showHud,
-				clockText = hudClockText,
-				batteryPct = hudBatteryPercent,
-				onClick = {
-					if (showHud) {
-						viewModel.toggleStatusHudPinned()
-					} else {
-						showHud = true
-					}
-				},
-				onLongClick = {
-					if (!showHud) {
-						tempHudHiddenInFullscreen = true
-					}
-				},
-				modifier = Modifier
-					.graphicsLayer { translationY = hudTopOffset.toPx() }
-					.padding(horizontal = 16.dp),
-			)
-		}
+		)
 
 		// Top Chapter / Source Bar (always obeys showHud immediately, even while loading!)
 		AnimatedVisibility(
@@ -1078,6 +1044,9 @@ private fun ReaderRootScreen(
 		}
 
 		// Zero-Flash Chapter Crossover Toast Pill (respects Haptics toggle & never opens full HUD)
+		val showStatusHud = uiState.isStatusHudEnabled && !uiState.isLoading &&
+			(showHud || (uiState.isStatusHudPinned && !tempHudHiddenInFullscreen))
+		val showTopMicroBar = uiState.isTopInfoStripEnabled && !showHud && !uiState.isLoading
 		val crossoverTopPad = when {
 			showTopMicroBar && showStatusHud -> 62.dp
 			showTopMicroBar || showStatusHud -> 40.dp
@@ -1898,6 +1867,79 @@ private fun rememberReaderClockAndBattery(
 }
 
 @Composable
+private fun ReaderClockAndStatusOverlay(
+	uiState: ReaderUiState,
+	showHud: Boolean,
+	tempHudHiddenInFullscreen: Boolean,
+	onToggleStatusHudPinned: () -> Unit,
+	onShowHud: () -> Unit,
+	onTempHideHud: () -> Unit,
+	modifier: Modifier = Modifier,
+) {
+	val showStatusHud = uiState.isStatusHudEnabled && !uiState.isLoading &&
+		(showHud || (uiState.isStatusHudPinned && !tempHudHiddenInFullscreen))
+	val showTopMicroBar = uiState.isTopInfoStripEnabled && !showHud && !uiState.isLoading
+	val (hudClockText, hudBatteryPercent) = rememberReaderClockAndBattery(
+		listenForBroadcasts = showTopMicroBar || showHud || showStatusHud,
+	)
+
+	Box(modifier = modifier.fillMaxWidth()) {
+		AnimatedVisibility(
+			visible = showTopMicroBar,
+			enter = fadeIn(),
+			exit = fadeOut(),
+			modifier = Modifier.align(Alignment.TopCenter),
+		) {
+			TopMicroInfoBar(
+				uiState = uiState,
+				timeText = hudClockText,
+				batteryPercent = hudBatteryPercent,
+			)
+		}
+
+		AnimatedVisibility(
+			visible = showStatusHud,
+			enter = fadeIn(),
+			exit = fadeOut(),
+			modifier = Modifier
+				.align(Alignment.TopCenter)
+				.statusBarsPadding(),
+		) {
+			val hudTopOffset by animateDpAsState(
+				targetValue = when {
+					showHud && uiState.scrubberEdge == ReaderScrubberEdge.TOP -> 124.dp
+					showHud -> 68.dp
+					uiState.isTopInfoStripEnabled -> 26.dp
+					else -> 6.dp
+				},
+				label = "minimal_status_hud_offset",
+			)
+			ReaderMinimalStatusHud(
+				uiState = uiState,
+				controlsVisible = showHud,
+				clockText = hudClockText,
+				batteryPct = hudBatteryPercent,
+				onClick = {
+					if (showHud) {
+						onToggleStatusHudPinned()
+					} else {
+						onShowHud()
+					}
+				},
+				onLongClick = {
+					if (!showHud) {
+						onTempHideHud()
+					}
+				},
+				modifier = Modifier
+					.graphicsLayer { translationY = hudTopOffset.toPx() }
+					.padding(horizontal = 16.dp),
+			)
+		}
+	}
+}
+
+@Composable
 private fun TopMicroInfoBar(
 	uiState: ReaderUiState,
 	timeText: String,
@@ -1906,7 +1948,9 @@ private fun TopMicroInfoBar(
 ) {
 
 	val chapterTotal = uiState.chapters.size.coerceAtLeast(1)
-	val chapterIdx = uiState.chapters.indexOfFirst { it.chapter.id == uiState.currentChapterId }
+	val chapterIdx = remember(uiState.chapters, uiState.currentChapterId) {
+		uiState.chapters.indexOfFirst { it.chapter.id == uiState.currentChapterId }
+	}
 	val chapterCurrent = (if (chapterIdx >= 0) chapterIdx + 1 else 1).coerceIn(1, chapterTotal)
 
 	val pageTotal = if (uiState.isTextMode) {
@@ -2329,25 +2373,30 @@ private fun MangaReaderViewport(
 			}
 		}
 
-		fun handleWebtoonTap(normX: Float, normY: Float) {
-			if (uiState.isChapterLoading) {
-				latestOnToggleHud()
-				return
-			}
-			when (resolveTapZoneAction(normX, normY, currentTapZoneMode, isRtl = false, isWebtoon = true)) {
-				TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
-				TapZoneAction.PREV -> {
-					latestOnDismissHud()
-					val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
-					coroutineScope.launch { listState.animateScrollBy(-viewportPx * 0.82f) }
-				}
-				TapZoneAction.NEXT -> {
-					latestOnDismissHud()
-					val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
-					coroutineScope.launch { listState.animateScrollBy(viewportPx * 0.82f) }
+		val latestWebtoonChapterLoading by rememberUpdatedState(uiState.isChapterLoading)
+		val latestWebtoonTapZoneMode by rememberUpdatedState(currentTapZoneMode)
+		val handleWebtoonTapStable: (Float, Float) -> Unit = remember(listState, coroutineScope) {
+			{ normX, normY ->
+				if (latestWebtoonChapterLoading) {
+					latestOnToggleHud()
+				} else {
+					when (resolveTapZoneAction(normX, normY, latestWebtoonTapZoneMode, isRtl = false, isWebtoon = true)) {
+						TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
+						TapZoneAction.PREV -> {
+							latestOnDismissHud()
+							val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
+							coroutineScope.launch { listState.animateScrollBy(-viewportPx * 0.82f) }
+						}
+						TapZoneAction.NEXT -> {
+							latestOnDismissHud()
+							val viewportPx = listState.layoutInfo.viewportSize.height.takeIf { it > 0 }?.toFloat() ?: 900f
+							coroutineScope.launch { listState.animateScrollBy(viewportPx * 0.82f) }
+						}
+					}
 				}
 			}
 		}
+		fun handleWebtoonTap(normX: Float, normY: Float) = handleWebtoonTapStable(normX, normY)
 
 		BoxWithConstraints(
 			modifier = Modifier
@@ -2461,6 +2510,7 @@ private fun MangaReaderViewport(
 					key = { page -> "${page.id}:${page.index}" },
 					contentType = { "webtoon_page" },
 				) { page ->
+					val onLongPressWebtoonPage = remember(page.id) { { latestOnLongPressPage(page) } }
 					SsivPageView(
 						page = page,
 						bitmapConfig = bitmapConfig,
@@ -2479,8 +2529,8 @@ private fun MangaReaderViewport(
 						loadRawPage = viewModel::loadRawPage,
 						peekUpscaledPage = viewModel::peekUpscaledPage,
 						upscalePage = viewModel::upscaleResolvedPage,
-						onTapNormalized = ::handleWebtoonTap,
-						onLongPress = { latestOnLongPressPage(page) },
+						onTapNormalized = handleWebtoonTapStable,
+						onLongPress = onLongPressWebtoonPage,
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
 						onLaunchCloudFlare = onLaunchCloudFlare,
 						onLaunchInteractive = onLaunchInteractive,
@@ -2545,8 +2595,23 @@ private fun MangaReaderViewport(
 			pageCount = { spreadSlots.size },
 		)
 		val latestSpreadSlots by rememberUpdatedState(spreadSlots)
+		val latestCurrentSlotIndex by rememberUpdatedState(currentSlotIndex)
+		var isResyncingSlots by remember { mutableStateOf(false) }
 		var activeJumpJob by remember { mutableStateOf<Job?>(null) }
 		var lastScrollEndedAtMs by remember { mutableStateOf(0L) }
+
+		LaunchedEffect(spreadSlots) {
+			if (spreadSlots.isEmpty() || pagerState.isScrollInProgress) return@LaunchedEffect
+			val target = latestCurrentSlotIndex.coerceIn(0, spreadSlots.lastIndex)
+			if (pagerState.currentPage != target) {
+				isResyncingSlots = true
+				try {
+					pagerState.scrollToPage(target)
+				} finally {
+					isResyncingSlots = false
+				}
+			}
+		}
 
 		LaunchedEffect(viewModel, pagerState) {
 			viewModel.pagerJumpCommand.collect { targetGlobalIndex ->
@@ -2585,9 +2650,11 @@ private fun MangaReaderViewport(
 		}
 
 		LaunchedEffect(pagerState, viewModel) {
-			snapshotFlow { Triple(pagerState.settledPage, pagerState.isScrollInProgress, latestIsScrubbing) }
-				.collect { (slotIdx, isScrolling, scrubbing) ->
-					if (isScrolling || scrubbing) return@collect
+			snapshotFlow {
+				Triple(pagerState.settledPage, pagerState.isScrollInProgress || isResyncingSlots, latestIsScrubbing)
+			}
+				.collect { (slotIdx, isBusy, scrubbing) ->
+					if (isBusy || scrubbing) return@collect
 					val slot = latestSpreadSlots.getOrNull(slotIdx) ?: return@collect
 					if (slot.primaryIndex in latestPages.indices && slot.primaryIndex != latestCurrentPageIndex) {
 						viewModel.onMangaPageSelected(slot.primaryIndex)
@@ -2626,41 +2693,54 @@ private fun MangaReaderViewport(
 			}
 		}
 
-		fun handlePagedTap(normX: Float, normY: Float) {
-			if (pagerState.isScrollInProgress || (SystemClock.uptimeMillis() - lastScrollEndedAtMs) < 150L) {
-				return
-			}
-			if (uiState.isChapterLoading) {
-				latestOnToggleHud()
-				return
-			}
-			when (resolveTapZoneAction(normX, normY, currentTapZoneMode, isRtl = isRtl, isWebtoon = false)) {
-				TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
-				TapZoneAction.PREV -> {
-					latestOnDismissHud()
-					val target = pagerState.currentPage - 1
-					if (target >= 0) {
-						activeJumpJob?.cancel()
-						activeJumpJob = coroutineScope.launch { pagerState.animateScrollToPage(target) }
-					} else if (uiState.hasPrevChapter) {
-						viewModel.goToAdjacentChapter(isNext = false)
-					} else {
+		val latestPagedChapterLoading by rememberUpdatedState(uiState.isChapterLoading)
+		val latestPagedTapZoneMode by rememberUpdatedState(currentTapZoneMode)
+		val latestPagedIsRtl by rememberUpdatedState(isRtl)
+		val latestHasPrevChapter by rememberUpdatedState(uiState.hasPrevChapter)
+		val latestHasNextChapter by rememberUpdatedState(uiState.hasNextChapter)
+		val latestLastScrollEndedAtMs by rememberUpdatedState(lastScrollEndedAtMs)
+		val handlePagedTapStable: (Float, Float) -> Unit = remember(pagerState, coroutineScope, viewModel) {
+			{ normX, normY ->
+				if (!pagerState.isScrollInProgress && (SystemClock.uptimeMillis() - latestLastScrollEndedAtMs) >= 150L) {
+					if (latestPagedChapterLoading) {
 						latestOnToggleHud()
+					} else {
+						when (resolveTapZoneAction(normX, normY, latestPagedTapZoneMode, isRtl = latestPagedIsRtl, isWebtoon = false)) {
+							TapZoneAction.TOGGLE_HUD -> latestOnToggleHud()
+							TapZoneAction.PREV -> {
+								latestOnDismissHud()
+								val target = pagerState.currentPage - 1
+								if (target >= 0) {
+									activeJumpJob?.cancel()
+									activeJumpJob = coroutineScope.launch { pagerState.animateScrollToPage(target) }
+								} else if (latestHasPrevChapter) {
+									viewModel.goToAdjacentChapter(isNext = false)
+								} else {
+									latestOnToggleHud()
+								}
+							}
+							TapZoneAction.NEXT -> {
+								latestOnDismissHud()
+								val target = pagerState.currentPage + 1
+								if (target <= latestSpreadSlots.lastIndex) {
+									activeJumpJob?.cancel()
+									activeJumpJob = coroutineScope.launch { pagerState.animateScrollToPage(target) }
+								} else if (latestHasNextChapter) {
+									viewModel.goToAdjacentChapter(isNext = true)
+								} else {
+									latestOnToggleHud()
+								}
+							}
+						}
 					}
 				}
-				TapZoneAction.NEXT -> {
-					latestOnDismissHud()
-					val target = pagerState.currentPage + 1
-					if (target <= spreadSlots.lastIndex) {
-						activeJumpJob?.cancel()
-						activeJumpJob = coroutineScope.launch { pagerState.animateScrollToPage(target) }
-					} else if (uiState.hasNextChapter) {
-						viewModel.goToAdjacentChapter(isNext = true)
-					} else {
-						latestOnToggleHud()
-					}
-				}
 			}
+		}
+		val handleLeftPagedTapStable: (Float, Float) -> Unit = remember(handlePagedTapStable) {
+			{ nx, ny -> handlePagedTapStable(nx * 0.5f, ny) }
+		}
+		val handleRightPagedTapStable: (Float, Float) -> Unit = remember(handlePagedTapStable) {
+			{ nx, ny -> handlePagedTapStable(0.5f + nx * 0.5f, ny) }
 		}
 
 		@Composable
@@ -2671,6 +2751,7 @@ private fun MangaReaderViewport(
 			val isCurrentSlot = slotIdx == pagerState.currentPage
 			if (secondPage == null) {
 				val cachedSize = viewModel.getCachedPageSize(firstPage.id)
+				val onLongPressFirst = remember(firstPage.id) { { latestOnLongPressPage(firstPage) } }
 				Box(modifier = Modifier.fillMaxSize()) {
 					SsivPageView(
 						page = firstPage,
@@ -2694,8 +2775,8 @@ private fun MangaReaderViewport(
 						loadRawPage = viewModel::loadRawPage,
 						peekUpscaledPage = viewModel::peekUpscaledPage,
 						upscalePage = viewModel::upscaleResolvedPage,
-						onTapNormalized = ::handlePagedTap,
-						onLongPress = { latestOnLongPressPage(firstPage) },
+						onTapNormalized = handlePagedTapStable,
+						onLongPress = onLongPressFirst,
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
 						onLaunchCloudFlare = onLaunchCloudFlare,
 						onLaunchInteractive = onLaunchInteractive,
@@ -2744,6 +2825,8 @@ private fun MangaReaderViewport(
 			} else {
 				val leftPage = if (isRtl) secondPage else firstPage
 				val rightPage = if (isRtl) firstPage else secondPage
+				val onLongPressLeft = remember(leftPage.id) { { latestOnLongPressPage(leftPage) } }
+				val onLongPressRight = remember(rightPage.id) { { latestOnLongPressPage(rightPage) } }
 				Row(
 					modifier = Modifier.fillMaxSize(),
 					horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -2768,8 +2851,8 @@ private fun MangaReaderViewport(
 						loadRawPage = viewModel::loadRawPage,
 						peekUpscaledPage = viewModel::peekUpscaledPage,
 						upscalePage = viewModel::upscaleResolvedPage,
-						onTapNormalized = { nx, ny -> handlePagedTap(nx * 0.5f, ny) },
-						onLongPress = { latestOnLongPressPage(leftPage) },
+						onTapNormalized = handleLeftPagedTapStable,
+						onLongPress = onLongPressLeft,
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
 						onLaunchCloudFlare = onLaunchCloudFlare,
 						onLaunchInteractive = onLaunchInteractive,
@@ -2799,8 +2882,8 @@ private fun MangaReaderViewport(
 						loadRawPage = viewModel::loadRawPage,
 						peekUpscaledPage = viewModel::peekUpscaledPage,
 						upscalePage = viewModel::upscaleResolvedPage,
-						onTapNormalized = { nx, ny -> handlePagedTap(0.5f + nx * 0.5f, ny) },
-						onLongPress = { latestOnLongPressPage(rightPage) },
+						onTapNormalized = handleRightPagedTapStable,
+						onLongPress = onLongPressRight,
 						onWebViewChallengeLaunched = viewModel::markPendingWebViewRetry,
 						onLaunchCloudFlare = onLaunchCloudFlare,
 						onLaunchInteractive = onLaunchInteractive,
@@ -2818,7 +2901,7 @@ private fun MangaReaderViewport(
 			val slot = spreadSlots.getOrNull(slotIdx)
 			val primary = slot?.let { pages.getOrNull(it.primaryIndex) }
 			val secondaryId = slot?.secondaryIndex?.let { pages.getOrNull(it)?.id }
-			"${primary?.id ?: slotIdx}:${slot?.splitHalf?.name ?: "W"}:${secondaryId ?: -1}:${uiState.isSeamlessStitchEnabled}"
+			"${primary?.id ?: slotIdx}:${slot?.splitHalf?.name ?: "W"}:${secondaryId ?: -1}"
 		}
 		val pagerFling = PagerDefaults.flingBehavior(
 			state = pagerState,
@@ -2918,6 +3001,7 @@ private fun SsivPageView(
 	val latestOnTap by rememberUpdatedState(onTapNormalized)
 	val latestOnLongPress by rememberUpdatedState(onLongPress)
 	val latestSmartZoom by rememberUpdatedState(isDoubleTapSmartZoom)
+	val latestPageId by rememberUpdatedState(page.id)
 	val stitchKey = remember(page.id, page.index) {
 		"${page.id}_${page.index}"
 	}
@@ -2927,7 +3011,6 @@ private fun SsivPageView(
 	var errorThrowable by remember(stitchKey) { mutableStateOf<Throwable?>(null) }
 	var imageReady by remember(stitchKey) { mutableStateOf(false) }
 	var isResolvedNpuUpscaled by remember(stitchKey) { mutableStateOf(false) }
-	val latestIsNpuUpscaled by rememberUpdatedState(isResolvedNpuUpscaled)
 
 	LaunchedEffect(pageRetrySignal) {
 		if (pageRetrySignal > 0 && errorText != null) {
@@ -3095,8 +3178,16 @@ private fun SsivPageView(
 								override fun onReady() {
 									imageReady = true
 									val view = this@apply
-									configureSsivScaleAndZoom(view, isWebtoonMode, latestSmartZoom)
 									val holder = ssivState(view)
+									holder.isImageSwapInFlight = false
+									holder.displayedIsNpuUpscaled = holder.pendingIsNpuUpscaled
+									val pageIdNow = latestPageId
+									if (holder.registeredPageId != 0L && holder.registeredPageId != pageIdNow) {
+										UpscaleEffect.unregisterView(holder.registeredPageId, view)
+									}
+									holder.registeredPageId = pageIdNow
+									UpscaleEffect.registerView(pageIdNow, view)
+									configureSsivScaleAndZoomIfNeeded(view, holder, isWebtoonMode, latestSmartZoom)
 									val restore = holder.pendingViewportRestore
 									holder.pendingViewportRestore = null
 									if (restore != null && !isWebtoonMode && view.width > 0 && view.height > 0 && view.sWidth > 0 && view.sHeight > 0) {
@@ -3117,12 +3208,14 @@ private fun SsivPageView(
 										latestColorFilter,
 										latestColorWarmth,
 										latestAmoledNight,
-										isNpuUpscaled = latestIsNpuUpscaled,
+										isNpuUpscaled = holder.displayedIsNpuUpscaled,
 										isWebtoon = isWebtoonMode,
 									)
 								}
 
 								override fun onImageLoadError(e: Throwable) {
+									val holder = ssivState(this@apply)
+									holder.isImageSwapInFlight = false
 									imageReady = false
 									errorText = e.localizedMessage ?: "Failed to decode page"
 								}
@@ -3160,6 +3253,9 @@ private fun SsivPageView(
 					if (holder.imageKey != tagKey) {
 						val isFirstLoad = holder.imageKey == null
 						holder.imageKey = tagKey
+						holder.isImageSwapInFlight = true
+						holder.pendingIsNpuUpscaled = isResolvedNpuUpscaled
+						holder.scaleConfigKey = null
 						if (isFirstLoad) {
 							imageReady = false
 							holder.pendingViewportRestore = null
@@ -3195,8 +3291,17 @@ private fun SsivPageView(
 						}
 						ssiv.setImage(source)
 					}
-					if (ssiv.isReady) {
-						configureSsivScaleAndZoom(ssiv, isWebtoon, isDoubleTapSmartZoom)
+					if (ssiv.isReady && !holder.isImageSwapInFlight) {
+						configureSsivScaleAndZoomIfNeeded(ssiv, holder, isWebtoon, isDoubleTapSmartZoom)
+						applyShaderToSsiv(
+							ssiv,
+							shaderConfig,
+							colorFilter,
+							colorWarmth,
+							isAmoledNightMode,
+							isNpuUpscaled = holder.displayedIsNpuUpscaled,
+							isWebtoon = isWebtoon,
+						)
 					}
 					if (!isActivePage || isWebtoon) {
 						holder.lastHandledZoomToken = zoomCommandToken
@@ -3215,17 +3320,15 @@ private fun SsivPageView(
 							?.withInterruptible(true)
 							?.start()
 					}
-					applyShaderToSsiv(
-						ssiv,
-						shaderConfig,
-						colorFilter,
-						colorWarmth,
-						isAmoledNightMode,
-						isNpuUpscaled = isResolvedNpuUpscaled,
-						isWebtoon = isWebtoon,
-					)
 				},
-				onRelease = { it.recycle() },
+				onRelease = {
+					val holder = ssivState(it)
+					if (holder.registeredPageId != 0L) {
+						UpscaleEffect.unregisterView(holder.registeredPageId, it)
+						holder.registeredPageId = 0L
+					}
+					it.recycle()
+				},
 				modifier = Modifier.fillMaxSize(),
 			)
 		}
@@ -3347,6 +3450,26 @@ private fun SsivPageView(
 			)
 		}
 	}
+}
+
+private fun configureSsivScaleAndZoomIfNeeded(
+	ssiv: SubsamplingScaleImageView,
+	holder: SsivHolderState,
+	isWebtoon: Boolean,
+	smartDoubleTapFill: Boolean,
+) {
+	if (ssiv.width <= 0 || ssiv.height <= 0 || ssiv.sWidth <= 0 || ssiv.sHeight <= 0) return
+	val key = SsivScaleConfigKey(
+		viewW = ssiv.width,
+		viewH = ssiv.height,
+		srcW = ssiv.sWidth,
+		srcH = ssiv.sHeight,
+		isWebtoon = isWebtoon,
+		smartDoubleTapFill = smartDoubleTapFill,
+	)
+	if (holder.scaleConfigKey == key) return
+	holder.scaleConfigKey = key
+	configureSsivScaleAndZoom(ssiv, isWebtoon, smartDoubleTapFill)
 }
 
 private fun configureSsivScaleAndZoom(
@@ -5389,12 +5512,22 @@ private fun openMigrateFromReader(context: Context, mangaId: Long) {
 }
 
 private data class AppliedShaderState(
-	val shaderKey: Pair<ReaderShaderConfig, Float>?,
+	val shaderKey: Pair<ReaderShaderConfig, Int>?,
 	val antiMoireDownscaleRatio: Float = 1f,
 	val colorFilter: ReaderColorFilter = ReaderColorFilter.EMPTY,
 	val quantizedWarmth: Int = 0,
 	val isAmoledNightMode: Boolean = false,
 	val preferSinglePass: Boolean = false,
+	val skipAllRenderEffects: Boolean = false,
+)
+
+private data class SsivScaleConfigKey(
+	val viewW: Int,
+	val viewH: Int,
+	val srcW: Int,
+	val srcH: Int,
+	val isWebtoon: Boolean,
+	val smartDoubleTapFill: Boolean,
 )
 
 private data class SsivViewportRestore(
@@ -5408,6 +5541,11 @@ private class SsivHolderState(
 	var shaderState: AppliedShaderState? = null,
 	var lastHandledZoomToken: Int = 0,
 	var pendingViewportRestore: SsivViewportRestore? = null,
+	var isImageSwapInFlight: Boolean = false,
+	var displayedIsNpuUpscaled: Boolean = false,
+	var pendingIsNpuUpscaled: Boolean = false,
+	var scaleConfigKey: SsivScaleConfigKey? = null,
+	var registeredPageId: Long = 0L,
 )
 
 private fun ssivState(ssiv: SubsamplingScaleImageView): SsivHolderState =
@@ -5506,23 +5644,23 @@ private fun applyShaderToSsiv(
 	isNpuUpscaled: Boolean = false,
 	isWebtoon: Boolean = false,
 ) {
-	val fitScale = if (ssiv.sWidth > 0 && ssiv.width > 0) {
-		(ssiv.width.toFloat() / ssiv.sWidth.toFloat()).coerceAtLeast(UpscaleEffect.MIN_SCALE)
-	} else {
-		UpscaleEffect.MIN_SCALE
-	}
+	if (!ssiv.isReady || ssiv.sWidth <= 0 || ssiv.width <= 0 || ssiv.height <= 0) return
+	val rawFitScale = (ssiv.width.toFloat() / ssiv.sWidth.toFloat()).coerceAtLeast(UpscaleEffect.MIN_SCALE)
+	val quantizedFitScaleTenths = (rawFitScale * 10f).roundToInt().coerceAtLeast((UpscaleEffect.MIN_SCALE * 10f).roundToInt())
+	val fitScale = quantizedFitScaleTenths / 10f
+	val viewPixels = ssiv.width.toLong() * ssiv.height.toLong()
+	val skipAllRenderEffects = isWebtoon && (ssiv.height > 6144 || viewPixels > 12_000_000L)
 	var effectiveConfig = if (isNpuUpscaled && config.preset != ReaderShaderPreset.OFF) {
 		// Prevent double-upscaling lag (NPU 2x already reconstructed pixels; preserve Ink+ / Descreen only).
 		config.copy(preset = ReaderShaderPreset.OFF)
 	} else {
 		config
 	}
-	val viewPixels = ssiv.width.toLong() * ssiv.height.toLong()
 	if (isWebtoon && (ssiv.height > 2800 || viewPixels > 5_500_000L)) {
 		// Tall Webtoon strips allocate huge chained HWUI offscreen FBOs every frame if multi-tap AGSL is active.
 		effectiveConfig = effectiveConfig.copy(preset = ReaderShaderPreset.OFF, descreen = false)
 	}
-	val isPowerSave = if (effectiveConfig.isActive) {
+	val isPowerSave = if (!skipAllRenderEffects && effectiveConfig.isActive) {
 		(ssiv.context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true
 	} else {
 		false
@@ -5533,8 +5671,8 @@ private fun applyShaderToSsiv(
 	val effectiveAntiMoire = 1f
 	val quantizedWarmth = (colorWarmth.coerceIn(0f, 1f) * 100f).roundToInt()
 	val desired = AppliedShaderState(
-		shaderKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && effectiveConfig.isActive && !isPowerSave) {
-			effectiveConfig to fitScale
+		shaderKey = if (!skipAllRenderEffects && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && effectiveConfig.isActive && !isPowerSave) {
+			effectiveConfig to quantizedFitScaleTenths
 		} else {
 			null
 		},
@@ -5543,10 +5681,20 @@ private fun applyShaderToSsiv(
 		quantizedWarmth = quantizedWarmth,
 		isAmoledNightMode = isAmoledNightMode,
 		preferSinglePass = preferSinglePass,
+		skipAllRenderEffects = skipAllRenderEffects,
 	)
 	val holder = ssivState(ssiv)
 	if (holder.shaderState == desired) return
 	holder.shaderState = desired
+
+	if (skipAllRenderEffects) {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+			ssiv.setRenderEffect(null)
+		} else {
+			ssiv.setLayerType(View.LAYER_TYPE_NONE, null)
+		}
+		return
+	}
 
 	val matrixFilter = buildEffectiveColorFilter(colorFilter, quantizedWarmth / 100f, isAmoledNightMode)
 	if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
