@@ -93,7 +93,9 @@ jobs:
           -x lintVitalAnalyzeGithubRelease
           -x lintVitalReportGithubRelease
           -x lintVitalGithubRelease
-          -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g -Dkotlin.daemon.jvm.options=-Xmx3g"
+          -x mergeGithubReleaseNativeDebugMetadata
+          -x extractGithubReleaseNativeSymbolTables
+          -Dorg.gradle.jvmargs="-Xmx7g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dkotlin.daemon.jvm.options=-Xmx3g"
           --max-workers=4
           --stacktrace
 

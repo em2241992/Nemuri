@@ -76,6 +76,9 @@ android {
 			shrinkResources = true
 			proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
 			signingConfig = hasPersistentSigning ? signingConfigs.release : signingConfigs.debug
+			ndk {
+				debugSymbolLevel = 'NONE'
+			}
 		}
 		preview {
 			initWith release
@@ -123,11 +126,20 @@ android {
 		}
 		jniLibs {
 			useLegacyPackaging = true
-			// QNN & LiteRT dispatch binaries are pre-stripped; skipping llvm-strip prevents OOMs and speeds up packaging.
+			excludes += [
+				"**/libQnnGpu.so",
+				"**/libQnnDsp.so",
+				"**/libQnnDspV66Skel.so",
+				"**/libQnnDspV66Stub.so",
+			]
+			// QNN, LiteRT, ONNX & ML Kit binaries are pre-stripped; skipping llvm-strip prevents OOMs and speeds up packaging.
 			keepDebugSymbols += [
 				"**/libQnn*.so",
 				"**/libLiteRt*.so",
 				"**/liblitertlm_jni.so",
+				"**/libonnxruntime.so",
+				"**/libonnxruntime4j_jni.so",
+				"**/libmlkit_google_ocr_pipeline.so",
 			]
 		}
 	}
