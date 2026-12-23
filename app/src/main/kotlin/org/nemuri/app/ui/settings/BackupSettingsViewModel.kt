@@ -36,11 +36,13 @@ import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Provider
 
+@androidx.compose.runtime.Immutable
 data class MihonBackupPreview(
 	val uri: Uri,
 	val report: MihonBackupManager.RestoreReport,
 )
 
+@androidx.compose.runtime.Immutable
 data class BackupSettingsUiState(
 	val isWorking: Boolean = false,
 	val workingMessage: String? = null,

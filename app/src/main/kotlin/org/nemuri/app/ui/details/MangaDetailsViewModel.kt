@@ -565,7 +565,7 @@ class MangaDetailsViewModel @Inject constructor(
 					mangaId = mangaId,
 					manga = cachedManga,
 					title = cachedManga.title,
-					altTitle = cachedManga.altTitle?.takeIf { it.isNotBlank() && it != cachedManga.title },
+					altTitle = cachedManga.altTitles.firstOrNull { it.isNotBlank() && it != cachedManga.title },
 					coverUrl = if (!settings.isBackdropEnabled) {
 						cachedManga.largeCoverUrl ?: cachedManga.coverUrl
 					} else {
@@ -937,7 +937,7 @@ class MangaDetailsViewModel @Inject constructor(
 					.build()
 				httpClient.newCall(req).execute().use { resp ->
 					if (!resp.isSuccessful) error("HTTP ${resp.code}")
-					val body = resp.body?.string().orEmpty()
+					val body = resp.body.string()
 					val sentences = JSONArray(body).getJSONArray(0)
 					val sb = StringBuilder()
 					for (i in 0 until sentences.length()) {
@@ -1629,7 +1629,6 @@ class MangaDetailsViewModel @Inject constructor(
 				rawLabel
 			}
 			if (isGhostLocal &&
-				resolvedRecap != null &&
 				!bundle.isGenerating &&
 				autoSanitizedStaleRecapMangaId != mangaId &&
 				rawDetailsFlow.value != null
@@ -1882,7 +1881,7 @@ class MangaDetailsViewModel @Inject constructor(
 					manga = manga,
 					details = details,
 					title = manga?.title.orEmpty(),
-					altTitle = manga?.altTitle?.takeIf { it.isNotBlank() && it != manga.title },
+					altTitle = manga?.altTitles?.firstOrNull { it.isNotBlank() && it != manga.title },
 					coverUrl = details?.coverUrl(preferLarge = !settings.isBackdropEnabled) ?: manga?.coverUrl,
 					backdropUrl = details?.backdropUrl ?: manga?.largeCoverUrl ?: manga?.coverUrl,
 					sourceTitle = manga?.source?.getTitle(context).orEmpty(),

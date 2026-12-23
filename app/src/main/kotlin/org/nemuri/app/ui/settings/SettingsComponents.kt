@@ -34,8 +34,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -450,7 +450,7 @@ fun SettingsSliderRow(
 			)
 		}
 		Spacer(Modifier.height(4.dp))
-		Slider(
+		NemuriSlider(
 			value = value,
 			onValueChange = onValueChange,
 			valueRange = valueRange,

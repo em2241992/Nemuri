@@ -40,7 +40,13 @@ fun NemuriModalSheet(
 	headerActions: (@Composable RowScope.() -> Unit)? = null,
 	content: @Composable ColumnScope.() -> Unit,
 ) {
-	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+	val sheetState = androidx.compose.material3.rememberBottomSheetState(
+		initialValue = androidx.compose.material3.SheetValue.Hidden,
+		enabledValues = setOf(
+			androidx.compose.material3.SheetValue.Hidden,
+			androidx.compose.material3.SheetValue.Expanded,
+		),
+	)
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
 		sheetState = sheetState,

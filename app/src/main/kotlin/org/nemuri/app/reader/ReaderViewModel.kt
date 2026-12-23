@@ -2132,30 +2132,29 @@ class ReaderViewModel @Inject constructor(
 			if (regionW >= 16 && regionH >= 16) {
 				var decoder: BitmapRegionDecoder? = null
 				try {
-					decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+					val regionDecoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
 						BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
 					} else {
 						@Suppress("DEPRECATION")
 						BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
 					}
-					if (decoder != null) {
-						var cropSample = 1
-						while ((regionW / cropSample) > 2048 || (regionH / cropSample) > 2048) {
-							cropSample *= 2
-						}
-						val opts = BitmapFactory.Options().apply { inSampleSize = cropSample.coerceAtLeast(1) }
-						val cropBmp = decoder.decodeRegion(Rect(pxLeft, pxTop, pxRight, pxBottom), opts)
-						if (cropBmp != null) {
-							val padW = (padRight - padLeft).coerceAtLeast(1e-4f)
-							val padH = (padBottom - padTop).coerceAtLeast(1e-4f)
-							val adjusted = NormalizedRectF(
-								left = ((l - padLeft) / padW).coerceIn(0f, 1f),
-								top = ((t - padTop) / padH).coerceIn(0f, 1f),
-								right = ((r - padLeft) / padW).coerceIn(0f, 1f),
-								bottom = ((b - padTop) / padH).coerceIn(0f, 1f),
-							)
-							return@withContext cropBmp to adjusted
-						}
+					decoder = regionDecoder
+					var cropSample = 1
+					while ((regionW / cropSample) > 2048 || (regionH / cropSample) > 2048) {
+						cropSample *= 2
+					}
+					val opts = BitmapFactory.Options().apply { inSampleSize = cropSample.coerceAtLeast(1) }
+					val cropBmp = regionDecoder.decodeRegion(Rect(pxLeft, pxTop, pxRight, pxBottom), opts)
+					if (cropBmp != null) {
+						val padW = (padRight - padLeft).coerceAtLeast(1e-4f)
+						val padH = (padBottom - padTop).coerceAtLeast(1e-4f)
+						val adjusted = NormalizedRectF(
+							left = ((l - padLeft) / padW).coerceIn(0f, 1f),
+							top = ((t - padTop) / padH).coerceIn(0f, 1f),
+							right = ((r - padLeft) / padW).coerceIn(0f, 1f),
+							bottom = ((b - padTop) / padH).coerceIn(0f, 1f),
+						)
+						return@withContext cropBmp to adjusted
 					}
 				} catch (_: Throwable) {
 					// Fall back to full page decode below if codec does not support region decoding.

@@ -20,6 +20,7 @@ import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 import javax.inject.Provider
 
+@androidx.compose.runtime.Immutable
 data class TrackerAccountItem(
 	val service: ScrobblerService,
 	val isAuthorized: Boolean,
@@ -29,6 +30,7 @@ data class TrackerAccountItem(
 	val isBusy: Boolean = false,
 )
 
+@androidx.compose.runtime.Immutable
 data class TrackersUiState(
 	val isLoading: Boolean = true,
 	val trackers: List<TrackerAccountItem> = emptyList(),

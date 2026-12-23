@@ -75,6 +75,7 @@ data class NeuralModelUiItem(
 	val sizeLabel: String,
 )
 
+@Immutable
 data class StorageStats(
 	val isLoading: Boolean = true,
 	val downloadsBytes: Long = 0L,
@@ -87,6 +88,7 @@ data class StorageStats(
 		get() = thumbsBytes + faviconsBytes + pagesBytes
 }
 
+@Immutable
 data class SettingsUiState(
 	// Appearance & Layout Studio
 	val themeMode: Int = AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,

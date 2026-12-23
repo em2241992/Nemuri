@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -837,7 +836,7 @@ fun AiUpscalePreviewSheet(
 									style = MaterialTheme.typography.labelMedium,
 									color = ext.textPrimary,
 								)
-								Slider(
+								NemuriSlider(
 									value = shaderConfig.strength.coerceIn(0.3f, 1.0f),
 									onValueChange = onSetShaderStrength,
 									valueRange = 0.3f..1f,

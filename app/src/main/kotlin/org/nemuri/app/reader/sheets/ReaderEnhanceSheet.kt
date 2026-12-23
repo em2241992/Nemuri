@@ -32,8 +32,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -462,7 +462,7 @@ fun ReaderEnhanceSheet(
 						style = MaterialTheme.typography.labelLarge,
 						color = NemuriTheme.colors.textMuted,
 					)
-					Slider(
+					NemuriSlider(
 						value = uiState.shaderConfig.strength,
 						onValueChange = viewModel::setShaderStrength,
 						valueRange = 0.3f..1.0f,
@@ -544,7 +544,7 @@ fun ReaderEnhanceSheet(
 							Text("Brightness", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
 							Text("${(cf.brightness * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = primary)
 						}
-						Slider(
+						NemuriSlider(
 							value = cf.brightness,
 							onValueChange = { viewModel.setColorFilter(cf.copy(brightness = it)) },
 							valueRange = -0.5f..0.5f,
@@ -554,7 +554,7 @@ fun ReaderEnhanceSheet(
 							Text("Contrast", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
 							Text("${(cf.contrast * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = primary)
 						}
-						Slider(
+						NemuriSlider(
 							value = cf.contrast,
 							onValueChange = { viewModel.setColorFilter(cf.copy(contrast = it)) },
 							valueRange = -0.5f..0.8f,
@@ -564,7 +564,7 @@ fun ReaderEnhanceSheet(
 							Text("Warmth / Sepia", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
 							Text("${(uiState.colorWarmth * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = primary)
 						}
-						Slider(
+						NemuriSlider(
 							value = uiState.colorWarmth,
 							onValueChange = viewModel::setColorWarmth,
 							valueRange = 0f..1f,

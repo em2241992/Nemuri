@@ -31,8 +31,8 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -286,21 +286,21 @@ fun ReaderToolsSheet(
 					}
 				}
 				Text("Font Size (${uiState.epubFontSize}%)", style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textMuted)
-				Slider(
+				NemuriSlider(
 					value = uiState.epubFontSize.toFloat(),
 					onValueChange = { viewModel.setEpubFontSize(it.roundToInt()) },
 					valueRange = 70f..200f,
 					colors = SliderDefaults.colors(thumbColor = primary, activeTrackColor = primary),
 				)
 				Text("Line Spacing (${uiState.epubLineHeight}%)", style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textMuted)
-				Slider(
+				NemuriSlider(
 					value = uiState.epubLineHeight.toFloat(),
 					onValueChange = { viewModel.setEpubLineHeight(it.roundToInt()) },
 					valueRange = 110f..230f,
 					colors = SliderDefaults.colors(thumbColor = primary, activeTrackColor = primary),
 				)
 				Text("Margins (${uiState.epubHorizontalPadding} dp)", style = MaterialTheme.typography.labelLarge, color = NemuriTheme.colors.textMuted)
-				Slider(
+				NemuriSlider(
 					value = uiState.epubHorizontalPadding.toFloat(),
 					onValueChange = { viewModel.setEpubHorizontalPadding(it.roundToInt()) },
 					valueRange = 8f..56f,
@@ -528,7 +528,7 @@ fun ReaderToolsSheet(
 					}.getOrDefault(64)
 					(raw / 255f).coerceIn(0.05f, 1.0f)
 				}
-				Slider(
+				NemuriSlider(
 					value = uiState.screenBrightnessOverride ?: autoFallbackBrightness,
 					onValueChange = { viewModel.setScreenBrightnessOverride(it) },
 					valueRange = 0.02f..1.0f,
@@ -857,7 +857,7 @@ fun ReaderToolsSheet(
 								Text("Default Webtoon Zoom-Out", style = MaterialTheme.typography.bodyMedium, color = NemuriTheme.colors.textPrimary)
 								Text("${uiState.defaultWebtoonZoomOutPercent}%", style = MaterialTheme.typography.labelLarge, color = primary)
 							}
-							Slider(
+							NemuriSlider(
 								value = uiState.defaultWebtoonZoomOutPercent.toFloat(),
 								onValueChange = { viewModel.setDefaultWebtoonZoomOutPercent(it.roundToInt()) },
 								valueRange = 0f..50f,
@@ -904,7 +904,7 @@ fun ReaderToolsSheet(
 								Text("Spread Sensitivity", style = MaterialTheme.typography.bodyMedium, color = NemuriTheme.colors.textPrimary)
 								Text("${(uiState.doublePagesSensitivity * 100f).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = primary)
 							}
-							Slider(
+							NemuriSlider(
 								value = uiState.doublePagesSensitivity,
 								onValueChange = viewModel::setDoublePagesSensitivity,
 								valueRange = 0f..1f,

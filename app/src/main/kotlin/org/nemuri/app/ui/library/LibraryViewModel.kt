@@ -136,6 +136,7 @@ private data class LibraryCategoryCache(
 	val itemsByCategory: Map<Long, List<LibraryMangaItem>> = emptyMap(),
 )
 
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
 	@ApplicationContext private val context: Context,

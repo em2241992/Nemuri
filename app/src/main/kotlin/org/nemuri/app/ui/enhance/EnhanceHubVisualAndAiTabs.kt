@@ -53,8 +53,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -228,7 +228,7 @@ internal fun LazyListScope.shadersAndPageTabContent(
 					style = MaterialTheme.typography.titleSmall,
 					color = NemuriTheme.colors.textPrimary,
 				)
-				Slider(
+				NemuriSlider(
 					value = uiState.readerShaderStrength.coerceIn(0.3f, 1.0f),
 					onValueChange = viewModel::setReaderShaderStrength,
 					valueRange = 0.3f..1f,

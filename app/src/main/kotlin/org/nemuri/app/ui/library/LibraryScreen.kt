@@ -81,8 +81,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -1239,7 +1239,7 @@ fun LibraryScreen(
 								color = NemuriTheme.colors.cyan,
 							)
 						}
-						Slider(
+						NemuriSlider(
 							value = gridColumns.coerceIn(minCols, maxCols).toFloat(),
 							onValueChange = { raw ->
 								val cols = raw.roundToInt().coerceIn(minCols, maxCols)
@@ -1284,7 +1284,7 @@ fun LibraryScreen(
 							color = NemuriTheme.colors.cyan,
 						)
 					}
-					Slider(
+					NemuriSlider(
 						value = layoutPrefs.cardCornerRadiusDp.coerceIn(0, 24).toFloat(),
 						onValueChange = { appSettings.cardCornerRadiusDp = it.roundToInt().coerceIn(0, 24) },
 						valueRange = 0f..24f,

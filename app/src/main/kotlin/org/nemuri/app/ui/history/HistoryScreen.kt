@@ -320,19 +320,17 @@ fun HistoryScreen(
 											rowContent()
 										}
 									} else {
-										val dismissState = rememberSwipeToDismissBoxState(
-											confirmValueChange = { target ->
-												if (target == SwipeToDismissBoxValue.EndToStart) {
-													viewModel.removeEntry(item.manga)
-												}
-												false
-											},
-										)
+										val dismissState = rememberSwipeToDismissBoxState()
 										SwipeToDismissBox(
 											state = dismissState,
 											modifier = Modifier.animateItem(),
 											enableDismissFromStartToEnd = false,
 											enableDismissFromEndToStart = true,
+											onDismiss = { target ->
+												if (target == SwipeToDismissBoxValue.EndToStart) {
+													viewModel.removeEntry(item.manga)
+												}
+											},
 											backgroundContent = {
 												val isActiveSwipe = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart ||
 													dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart

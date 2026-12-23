@@ -15,8 +15,10 @@ import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.sync.SyncFeature
 import org.koitharu.kotatsu.sync.SyncStatusSnapshot
 import org.nemuri.app.ui.components.NemuriToastManager
+import androidx.compose.runtime.Immutable
 import javax.inject.Inject
 
+@Immutable
 data class CloudSyncUiState(
 	val snapshot: SyncStatusSnapshot = SyncStatusSnapshot(isAvailable = SyncFeature.IS_AVAILABLE),
 	val isSyncing: Boolean = false,

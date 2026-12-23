@@ -93,7 +93,7 @@ fun CoverLightboxDialog(
 
 	var scale by remember { mutableFloatStateOf(1f) }
 	var offset by remember { mutableStateOf(Offset.Zero) }
-	val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+	val transformState = rememberTransformableState { _, zoomChange, panChange, _ ->
 		val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
 		scale = nextScale
 		offset = if (nextScale > 1.01f) offset + panChange else Offset.Zero
