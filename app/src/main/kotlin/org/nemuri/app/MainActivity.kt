@@ -276,6 +276,11 @@ class MainActivity : FragmentActivity() {
 		}
 	}
 
+	override fun onResume() {
+		super.onResume()
+		org.nemuri.app.security.AppLockManager.from(this).onActivityResumed()
+	}
+
 	override fun onStop() {
 		super.onStop()
 		CacheQuotaTrimmer.trimIfNeededAsync(applicationContext)

@@ -99,6 +99,11 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 				putBoolean(KEY_SEARCH_SUGGESTIONS_RESET, true)
 			}
 		}
+		if (prefs.getString(KEY_DOH, null) == DoHProvider.MULLVAD.name) {
+			prefs.edit {
+				putString(KEY_DOH, DoHProvider.QUAD9.name)
+			}
+		}
 	}
 	private val onboardingInstallId by lazy {
 		runCatching {
@@ -1297,7 +1302,9 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		}
 
 	val dnsOverHttps: DoHProvider
-		get() = prefs.getEnumValue(KEY_DOH, DoHProvider.NONE)
+		get() = prefs.getEnumValue(KEY_DOH, DoHProvider.NONE).let {
+			if (it == DoHProvider.MULLVAD) DoHProvider.QUAD9 else it
+		}
 
 	/**
 	 * User-supplied override for the User-Agent header sent by Mihon/Tachiyomi extensions.
