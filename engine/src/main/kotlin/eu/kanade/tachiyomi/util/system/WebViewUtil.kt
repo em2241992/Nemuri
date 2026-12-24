@@ -11,10 +11,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 object WebViewUtil {
-	private const val CHROME_PACKAGE = "com.android.chrome"
-	private const val YOUTUBE_FOR_TV_PACKAGE = "com.google.android.youtube.tv"
-	private const val SYSTEM_SETTINGS_PACKAGE = "com.android.settings"
-
 	const val MINIMUM_WEBVIEW_VERSION = 118
 
 	fun getInferredUserAgent(context: Context): String {
@@ -36,14 +32,6 @@ object WebViewUtil {
 	fun supportsWebView(context: Context): Boolean {
 		return runCatching { CookieManager.getInstance() }.isSuccess &&
 			context.packageManager.hasSystemFeature(PackageManager.FEATURE_WEBVIEW)
-	}
-
-	fun spoofedPackageName(context: Context): String {
-		val pm = context.packageManager
-		return runCatching { pm.getPackageInfo(CHROME_PACKAGE, 0).packageName }
-			.recoverCatching { pm.getPackageInfo(SYSTEM_SETTINGS_PACKAGE, 0).packageName }
-			.recoverCatching { pm.getPackageInfo(YOUTUBE_FOR_TV_PACKAGE, 0).packageName }
-			.getOrElse { pm.getInstalledPackages(0).random().packageName }
 	}
 }
 

@@ -6,13 +6,8 @@
 		cleartextTrafficPermitted="true"
 		tools:ignore="InsecureBaseConfiguration">
 		<trust-anchors>
-			<!-- Trust preinstalled CAs -->
+			<!-- Trust preinstalled system CAs -->
 			<certificates src="system" />
-
-			<!-- Additionally, trust user added CAs -->
-			<certificates
-				src="user"
-				tools:ignore="AcceptsUserCertificates" />
 		</trust-anchors>
 	</base-config>
 </network-security-config>
