@@ -154,7 +154,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 				builder.setWhen(System.currentTimeMillis())
 			}
 
-			state.isStopped -> {
+			state.isStopped || state.isQueued -> {
 				builder.setProgress(0, 0, false)
 				builder.setContentText(context.getString(R.string.queued))
 				builder.setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -209,7 +209,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 			}
 
 			else -> {
-				builder.setProgress(state.max, state.progress, false)
+				builder.setProgress(state.max, state.progress, state.isIndeterminate || state.max <= 0)
 				builder.setContentText(getProgressString(state.percent, state.eta, state.isStuck))
 				builder.setCategory(NotificationCompat.CATEGORY_PROGRESS)
 				builder.setStyle(null)

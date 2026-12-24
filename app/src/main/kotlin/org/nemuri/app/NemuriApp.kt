@@ -24,6 +24,7 @@ import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.EngineRuntimeConfig
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
+import org.koitharu.kotatsu.download.ui.worker.DownloadQueueManager
 import org.koitharu.kotatsu.lnreader.LnPluginManager
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
@@ -60,6 +61,9 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 
 	@Inject
 	lateinit var workScheduleManager: Provider<WorkScheduleManager>
+
+	@Inject
+	lateinit var downloadQueueManagerProvider: Provider<DownloadQueueManager>
 
 	@Inject
 	lateinit var localMangaIndexProvider: Provider<LocalMangaIndex>
@@ -113,6 +117,9 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 		}
 		processLifecycleScope.launch(Dispatchers.Default) {
 			workScheduleManager.get().init()
+		}
+		processLifecycleScope.launch(Dispatchers.Default) {
+			downloadQueueManagerProvider.get().dispatch()
 		}
 		if (settings.isNeuralUpscaleEnabled) {
 			processLifecycleScope.launch(Dispatchers.Default) {

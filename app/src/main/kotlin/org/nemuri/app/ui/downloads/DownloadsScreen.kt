@@ -1,4 +1,4 @@
-﻿package org.nemuri.app.ui.downloads
+package org.nemuri.app.ui.downloads
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -135,6 +135,24 @@ fun DownloadsScreen(
 						text = "$activeCount active or queued",
 						style = MaterialTheme.typography.labelSmall,
 						color = NemuriTheme.colors.cyan,
+					)
+				}
+			}
+			if (uiState.canPauseAny) {
+				IconButton(onClick = viewModel::pauseAll) {
+					Icon(
+						imageVector = Icons.Default.Pause,
+						contentDescription = "Pause all",
+						tint = NemuriTheme.colors.cyan,
+					)
+				}
+			}
+			if (uiState.canResumeAny) {
+				IconButton(onClick = viewModel::resumeAll) {
+					Icon(
+						imageVector = Icons.Default.PlayArrow,
+						contentDescription = "Resume all",
+						tint = NemuriTheme.colors.cyan,
 					)
 				}
 			}
@@ -356,6 +374,17 @@ private fun DownloadItemCard(
 						}
 
 						WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> {
+							IconButton(
+								onClick = if (item.isPaused) onResume else onPause,
+								modifier = Modifier.size(34.dp),
+							) {
+								Icon(
+									imageVector = if (item.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+									contentDescription = if (item.isPaused) "Resume" else "Pause",
+									tint = NemuriTheme.colors.cyan,
+									modifier = Modifier.size(18.dp),
+								)
+							}
 							IconButton(onClick = onCancel, modifier = Modifier.size(34.dp)) {
 								Icon(
 									imageVector = Icons.Default.Cancel,
@@ -400,25 +429,28 @@ private fun DownloadItemCard(
 			}
 
 			if (item.workState == WorkInfo.State.RUNNING) {
-				if (item.isIndeterminate || item.max <= 0) {
-					LinearProgressIndicator(
-						color = NemuriTheme.colors.cyan,
-						trackColor = NemuriTheme.colors.border,
-						modifier = Modifier
-							.fillMaxWidth()
-							.height(4.dp)
-							.clip(NemuriTheme.shape(2.dp)),
-					)
-				} else {
-					LinearProgressIndicator(
-						progress = { (item.progress.toFloat() / item.max.toFloat()).coerceIn(0f, 1f) },
-						color = NemuriTheme.colors.cyan,
-						trackColor = NemuriTheme.colors.border,
-						modifier = Modifier
-							.fillMaxWidth()
-							.height(4.dp)
-							.clip(NemuriTheme.shape(2.dp)),
-					)
+				when {
+					!item.isIndeterminate && item.max > 0 -> {
+						LinearProgressIndicator(
+							progress = { (item.progress.toFloat() / item.max.toFloat()).coerceIn(0f, 1f) },
+							color = if (item.isPaused) NemuriTheme.colors.textMuted else NemuriTheme.colors.cyan,
+							trackColor = NemuriTheme.colors.border,
+							modifier = Modifier
+								.fillMaxWidth()
+								.height(4.dp)
+								.clip(NemuriTheme.shape(2.dp)),
+						)
+					}
+					!item.isPaused -> {
+						LinearProgressIndicator(
+							color = NemuriTheme.colors.cyan,
+							trackColor = NemuriTheme.colors.border,
+							modifier = Modifier
+								.fillMaxWidth()
+								.height(4.dp)
+								.clip(NemuriTheme.shape(2.dp)),
+						)
+					}
 				}
 			}
 		}

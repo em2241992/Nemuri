@@ -9,13 +9,15 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.download.domain.DownloadState
+import org.koitharu.kotatsu.download.ui.worker.DownloadQueueManager
 import org.koitharu.kotatsu.download.ui.worker.DownloadWorker
+import org.koitharu.kotatsu.download.ui.worker.QueuedDownload
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.ui.components.NemuriToastManager
@@ -44,6 +46,7 @@ data class DownloadEntryItem(
 	val etaMillis: Long,
 	val downloadedChapters: Int,
 	val statusLabel: String,
+	val timestamp: Long = 0L,
 )
 
 @Immutable
@@ -53,6 +56,8 @@ data class DownloadsUiState(
 	val historyItems: List<DownloadEntryItem> = emptyList(),
 	val hasCancelableWork: Boolean = false,
 	val hasCompletedWork: Boolean = false,
+	val canPauseAny: Boolean = false,
+	val canResumeAny: Boolean = false,
 	val isLoaded: Boolean = false,
 )
 
@@ -65,38 +70,81 @@ class DownloadsViewModel @Inject constructor(
 
 	private val mangaCache = ConcurrentHashMap<Long, Manga>()
 
-	val uiState: StateFlow<DownloadsUiState> = scheduler.observeWorks()
-		.map { works ->
-			val entries = works
-				.mapNotNull { info -> mapWorkInfo(info) }
-				.sortedByDescending { it.id.mostSignificantBits }
-
-			val active = entries.filter { it.section == DownloadSection.ACTIVE }
-			val queued = entries.filter { it.section == DownloadSection.QUEUED }
-			val finished = entries.filter { it.section == DownloadSection.FINISHED }
-
-			DownloadsUiState(
-				activeItems = active,
-				queuedItems = queued,
-				historyItems = finished,
-				hasCancelableWork = active.isNotEmpty() || queued.isNotEmpty(),
-				hasCompletedWork = finished.isNotEmpty(),
-				isLoaded = true,
-			)
+	val uiState: StateFlow<DownloadsUiState> = combine(
+		scheduler.observeWorks(),
+		scheduler.observeQueued(),
+	) { works, queuedDownloads ->
+		val seenIds = HashSet<UUID>(works.size)
+		val entries = ArrayList<DownloadEntryItem>(works.size + queuedDownloads.size)
+		for (info in works) {
+			seenIds.add(info.id)
+			mapWorkInfo(info)?.let(entries::add)
 		}
+		for (queued in queuedDownloads) {
+			if (queued.id !in seenIds) {
+				entries.add(mapQueued(queued))
+			}
+		}
+
+		// Active earliest-started first, queued FIFO (next to start first), finished most-recent first.
+		val active = entries.filter { it.section == DownloadSection.ACTIVE }.sortedBy { it.timestamp }
+		val queued = entries.filter { it.section == DownloadSection.QUEUED }.sortedBy { it.timestamp }
+		val finished = entries.filter { it.section == DownloadSection.FINISHED }.sortedByDescending { it.timestamp }
+
+		DownloadsUiState(
+			activeItems = active,
+			queuedItems = queued,
+			historyItems = finished,
+			hasCancelableWork = active.isNotEmpty() || queued.isNotEmpty(),
+			hasCompletedWork = finished.isNotEmpty(),
+			canPauseAny = active.any { !it.isPaused } || queued.any { !it.isPaused },
+			canResumeAny = active.any { it.isPaused } || queued.any { it.isPaused },
+			isLoaded = true,
+		)
+	}
 		.flowOn(Dispatchers.IO)
 		.stateIn(
 			scope = viewModelScope,
-			started = SharingStarted.WhileSubscribed(5_000),
+			started = SharingStarted.WhileSubscribed(60_000L),
 			initialValue = DownloadsUiState(),
 		)
 
 	fun pause(id: UUID) {
-		scheduler.pause(id)
+		viewModelScope.launch(Dispatchers.IO) {
+			scheduler.pause(setOf(id))
+		}
 	}
 
 	fun resume(id: UUID) {
-		scheduler.resume(id)
+		viewModelScope.launch(Dispatchers.IO) {
+			scheduler.resume(setOf(id))
+		}
+	}
+
+	fun pauseAll() {
+		val snapshot = uiState.value
+		val ids = (snapshot.activeItems + snapshot.queuedItems)
+			.asSequence()
+			.filter { !it.isPaused }
+			.mapTo(HashSet()) { it.id }
+		if (ids.isEmpty()) return
+		viewModelScope.launch(Dispatchers.IO) {
+			scheduler.pause(ids)
+			toastManager.show("Paused downloads")
+		}
+	}
+
+	fun resumeAll() {
+		val snapshot = uiState.value
+		val ids = (snapshot.activeItems + snapshot.queuedItems)
+			.asSequence()
+			.filter { it.isPaused }
+			.mapTo(HashSet()) { it.id }
+		if (ids.isEmpty()) return
+		viewModelScope.launch(Dispatchers.IO) {
+			scheduler.resume(ids)
+			toastManager.show("Resumed downloads")
+		}
 	}
 
 	fun skip(id: UUID) {
@@ -141,6 +189,34 @@ class DownloadsViewModel @Inject constructor(
 		}
 	}
 
+	private suspend fun getCachedManga(mangaId: Long): Manga? {
+		if (mangaId == 0L) return null
+		return mangaCache[mangaId] ?: runCatchingCancellable {
+			mangaDataRepository.findMangaById(mangaId, withChapters = false)
+		}.getOrNull()?.also { mangaCache[mangaId] = it }
+	}
+
+	private suspend fun mapQueued(entry: QueuedDownload): DownloadEntryItem {
+		val manga = getCachedManga(entry.task.mangaId)
+		val isPaused = entry.task.isPaused
+		return DownloadEntryItem(
+			id = entry.id,
+			manga = manga,
+			mangaTitle = manga?.title ?: "Manga #${entry.task.mangaId}",
+			workState = WorkInfo.State.ENQUEUED,
+			section = DownloadSection.QUEUED,
+			progress = 0,
+			max = 0,
+			isPaused = isPaused,
+			isIndeterminate = false,
+			error = null,
+			etaMillis = -1L,
+			downloadedChapters = 0,
+			statusLabel = if (isPaused) "Paused in queue" else "Waiting in queue…",
+			timestamp = entry.timestamp,
+		)
+	}
+
 	private suspend fun mapWorkInfo(info: WorkInfo): DownloadEntryItem? {
 		val data = info.outputData.takeUnless { it.keyValueMap.isEmpty() }
 			?: info.progress.takeUnless { it.keyValueMap.isEmpty() }
@@ -148,34 +224,41 @@ class DownloadsViewModel @Inject constructor(
 			?: return null
 
 		val mangaId = DownloadState.getMangaId(data)
-		val manga = if (mangaId != 0L) {
-			mangaCache[mangaId] ?: runCatchingCancellable {
-				mangaDataRepository.findMangaById(mangaId, withChapters = false)
-			}.getOrNull()?.also { mangaCache[mangaId] = it }
-		} else {
-			null
-		}
+		val manga = getCachedManga(mangaId)
 
-		val isPaused = DownloadState.isPaused(data)
+		val isWaitingToResume = info.state == WorkInfo.State.RUNNING && DownloadState.isQueued(data)
+		val effectiveState = if (isWaitingToResume) WorkInfo.State.ENQUEUED else info.state
+		val isPaused = info.state == WorkInfo.State.RUNNING && !isWaitingToResume && DownloadState.isPaused(data)
 		val isIndeterminate = DownloadState.isIndeterminate(data)
 		val max = DownloadState.getMax(data)
-		val progress = DownloadState.getProgress(data)
-		val error = DownloadState.getError(data)
+		val progress = if (max > 0) DownloadState.getProgress(data).coerceIn(0, max) else 0
+		// Stopped/enqueued work can retain progress from its previous run, so ignore stale errors.
+		val error = DownloadState.getError(data).takeIf { info.state != WorkInfo.State.ENQUEUED }
 		val eta = DownloadState.getEta(data)
 		val downloadedChapters = DownloadState.getDownloadedChapters(data)
+		val timestamp = DownloadQueueManager.extractTimestamp(info)
+			?: DownloadState.getTimestamp(data).toEpochMilli().takeIf { it > 0L }
+			?: 0L
 
-		val section = when (info.state) {
+		val section = when (effectiveState) {
 			WorkInfo.State.RUNNING -> DownloadSection.ACTIVE
 			WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> DownloadSection.QUEUED
 			else -> DownloadSection.FINISHED
 		}
 
-		val statusLabel = when (info.state) {
-			WorkInfo.State.RUNNING -> when {
-				isPaused -> "Paused • $progress / $max"
-				max > 0 -> {
-					val etaSuffix = if (eta > 0L) {
-						" • ${DateUtils.formatElapsedTime(eta / 1000L)}"
+		val now = System.currentTimeMillis()
+		val statusLabel = when {
+			isWaitingToResume -> "Waiting for slot…"
+			effectiveState == WorkInfo.State.RUNNING -> when {
+				isPaused -> when {
+					error != null -> "Paused • $error"
+					max > 0 && !isIndeterminate -> "Paused • $progress / $max"
+					else -> "Paused"
+				}
+				max > 0 && !isIndeterminate -> {
+					val remainingSec = ((eta - now) / 1000L).coerceAtLeast(0L)
+					val etaSuffix = if (eta > now && remainingSec > 0L) {
+						" • ${DateUtils.formatElapsedTime(remainingSec)}"
 					} else {
 						""
 					}
@@ -183,19 +266,21 @@ class DownloadsViewModel @Inject constructor(
 				}
 				else -> "Preparing download…"
 			}
-			WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> "Waiting in queue…"
-			WorkInfo.State.SUCCEEDED -> {
+			effectiveState == WorkInfo.State.ENQUEUED || effectiveState == WorkInfo.State.BLOCKED -> {
+				if (isPaused) "Paused in queue" else "Waiting in queue…"
+			}
+			effectiveState == WorkInfo.State.SUCCEEDED -> {
 				if (downloadedChapters > 0) "Completed • $downloadedChapters chapter(s)" else "Completed"
 			}
-			WorkInfo.State.FAILED -> error ?: "Download failed"
-			WorkInfo.State.CANCELLED -> "Cancelled"
+			effectiveState == WorkInfo.State.FAILED -> error ?: "Download failed"
+			else -> "Cancelled"
 		}
 
 		return DownloadEntryItem(
 			id = info.id,
 			manga = manga,
 			mangaTitle = manga?.title ?: "Manga #$mangaId",
-			workState = info.state,
+			workState = effectiveState,
 			section = section,
 			progress = progress,
 			max = max,
@@ -205,6 +290,7 @@ class DownloadsViewModel @Inject constructor(
 			etaMillis = eta,
 			downloadedChapters = downloadedChapters,
 			statusLabel = statusLabel,
+			timestamp = timestamp,
 		)
 	}
 }
