@@ -280,7 +280,7 @@ class CharacterCodexUseCase @Inject constructor(
 			.mapNotNull { ch -> ch.title?.takeIf { it.contains(query, ignoreCase = true) } }
 			.takeLast(2)
 		val synopsisSentence = plainSynopsis
-			.split(Regex("(?<=[.!?])\\s+"))
+			.split(SENTENCE_SPLIT_REGEX)
 			.firstOrNull { it.contains(query, ignoreCase = true) }
 
 		return when {
@@ -364,3 +364,5 @@ class CharacterCodexUseCase @Inject constructor(
 		}
 	}
 }
+
+private val SENTENCE_SPLIT_REGEX = Regex("(?<=[.!?])\\s+")

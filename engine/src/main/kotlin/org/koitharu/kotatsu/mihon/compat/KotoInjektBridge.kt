@@ -152,9 +152,7 @@ class KotoInjektBridge @Inject constructor(
 				val base = settings.mihonUserAgentOverride
 					?: webViewExecutor.defaultUserAgent
 					?: AppSettings.DEFAULT_MIHON_USER_AGENT
-				base
-					.replace(Regex("; Android .*?\\)"), "; Android 10; K)")
-					.replace(Regex("Version/.* Chrome/"), "Chrome/")
+				eu.kanade.tachiyomi.util.system.normalizeWebViewUserAgent(base)
 			},
 		)
 		val json = Json {

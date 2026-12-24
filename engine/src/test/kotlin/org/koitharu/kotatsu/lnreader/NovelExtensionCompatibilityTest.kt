@@ -51,11 +51,14 @@ class NovelExtensionCompatibilityTest {
 	fun `lnreader fetch and cloudflare webview share one user agent`() {
 		val jsHost = File("src/main/kotlin/org/koitharu/kotatsu/lnreader/js/JsHost.kt").readText()
 		val images = File("src/main/kotlin/org/koitharu/kotatsu/core/image/MangaSourceHeaderInterceptor.kt").readText()
+		val webViewUtil = File("src/main/kotlin/eu/kanade/tachiyomi/util/system/WebViewUtil.kt").readText()
 
 		assertTrue(jsHost.contains("webViewExecutor.defaultUserAgent ?: UserAgents.FIREFOX_MOBILE"))
-		assertTrue(jsHost.contains("replace(Regex(\"; Android .*?\\\\)\"), \"; Android 10; K)\")"))
+		assertTrue(jsHost.contains("normalizeWebViewUserAgent("))
+		assertTrue(webViewUtil.contains("; Android .*?\\\\)"))
 		assertTrue(jsHost.contains("builder.header(CommonHeaders.USER_AGENT, userAgent)"))
 		assertTrue(images.contains("set(CommonHeaders.USER_AGENT, lnUserAgent)"))
+		assertTrue(images.contains("normalizeWebViewUserAgent("))
 		assertTrue(images.contains("webViewExecutor.get().defaultUserAgent ?: UserAgents.FIREFOX_MOBILE"))
 	}
 

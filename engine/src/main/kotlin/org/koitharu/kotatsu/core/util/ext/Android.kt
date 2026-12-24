@@ -214,9 +214,7 @@ fun WebView.configureForParser(userAgentOverride: String?) = with(settings) {
 	// "Version/x.x" and specific device strings that sites like MangaHub detect and block.
 	// Mihon applies the same replacements in WebViewUtil.getInferredUserAgent.
 	userAgentString = userAgentOverride
-		?: (userAgentString ?: "")
-			.replace(Regex("; Android .*?\\)"), "; Android 10; K)")
-			.replace(Regex("Version/.* Chrome/"), "Chrome/")
+		?: eu.kanade.tachiyomi.util.system.normalizeWebViewUserAgent(userAgentString ?: "")
 	val cookieManager = CookieManager.getInstance()
 	cookieManager.setAcceptCookie(true)
 	cookieManager.setAcceptThirdPartyCookies(this@configureForParser, true)

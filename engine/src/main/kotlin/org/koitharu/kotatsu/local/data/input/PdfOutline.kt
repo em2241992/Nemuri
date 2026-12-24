@@ -132,7 +132,7 @@ class PdfOutline private constructor(private val file: RandomAccessFile) {
 
 			else -> String(bytes, Charsets.ISO_8859_1) // PDFDocEncoding, close enough for titles
 		}
-		return text.replace(Regex("\\s+"), " ").trim()
+		return text.replace(PDF_WHITESPACE_REGEX, " ").trim()
 	}
 
 	// region objects
@@ -578,3 +578,5 @@ class PdfOutline private constructor(private val file: RandomAccessFile) {
 		}
 	}
 }
+
+private val PDF_WHITESPACE_REGEX = Regex("\\s+")

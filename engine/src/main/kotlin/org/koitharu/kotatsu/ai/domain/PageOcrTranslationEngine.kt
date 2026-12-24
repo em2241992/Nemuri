@@ -532,10 +532,10 @@ class PageOcrTranslationEngine @Inject constructor(
 
 	private fun parseNumberedLines(raw: String): Map<Int, String> {
 		val cleaned = AiTextSanitizer.stripThinkingBlocks(raw)
-			.replace(Regex("```[a-zA-Z]*\\s*"), "")
+			.replace(CODE_FENCE_REGEX, "")
 			.replace("```", "")
 		val map = HashMap<Int, String>()
-		val regex = Regex("""^\[?(\d+)\]?[:.)\s-]+(.+)$""")
+		val regex = NUMBERED_LINE_REGEX
 		var currentIdx = -1
 		cleaned.lineSequence().forEach { line ->
 			val trimmed = line.trim()
@@ -586,5 +586,7 @@ class PageOcrTranslationEngine @Inject constructor(
 
 	private companion object {
 		const val MAX_CACHED_PAGES = 24
+		val CODE_FENCE_REGEX = Regex("```[a-zA-Z]*\\s*")
+		val NUMBERED_LINE_REGEX = Regex("""^\[?(\d+)\]?[:.)\s-]+(.+)$""")
 	}
 }
