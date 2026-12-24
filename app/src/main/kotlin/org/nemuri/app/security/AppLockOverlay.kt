@@ -258,9 +258,10 @@ fun AppLockShieldOverlay(
 						}
 					}
 
-					if (!authError.isNullOrBlank()) {
+					val currentAuthError = authError
+					if (!currentAuthError.isNullOrBlank()) {
 						Text(
-							text = authError!!,
+							text = currentAuthError,
 							style = MaterialTheme.typography.labelSmall,
 							color = ext.danger,
 							textAlign = TextAlign.Center,

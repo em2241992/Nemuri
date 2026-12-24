@@ -141,13 +141,11 @@ fun CoverLightboxDialog(
 		}
 	}
 
-	val displayedBitmap = when {
-		restoreResult != null && !showOriginalComparison -> restoreResult!!.bitmap
-		else -> heroBitmap
-	}
+	val activeRestore = restoreResult.takeUnless { showOriginalComparison }
+	val displayedBitmap = activeRestore?.bitmap ?: heroBitmap
 	val activeTierLabel = when {
 		isRestoring -> "Running 4-Tier 2x Restore…"
-		restoreResult != null && !showOriginalComparison -> "${restoreResult!!.tierLabel} (${restoreResult!!.backendLabel})"
+		activeRestore != null -> "${activeRestore.tierLabel} (${activeRestore.backendLabel})"
 		heroBitmap != null -> "Tier 2 • Hero LRU"
 		isLoadingHero -> "Tier 1 Immediate • Loading Hero…"
 		else -> "Cover Preview"

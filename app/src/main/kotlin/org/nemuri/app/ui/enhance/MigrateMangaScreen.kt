@@ -127,7 +127,7 @@ fun MigrateMangaScreen(
 				verticalArrangement = Arrangement.spacedBy(12.dp),
 			) {
 				item(key = "seed_header") {
-					val seed = uiState.seed!!
+					val seed = uiState.seed ?: return@item
 					SettingsGroupCard("Current Entry") {
 						Row(
 							modifier = Modifier.padding(12.dp),

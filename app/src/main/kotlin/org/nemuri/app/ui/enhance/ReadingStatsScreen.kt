@@ -313,13 +313,14 @@ fun ReadingStatsScreen(
 						stats.records,
 						key = { it.manga?.id ?: -999999L },
 					) { record ->
-						if (record.manga != null) {
+						val manga = record.manga
+						if (manga != null) {
 							StatsTitleRow(
 								record = record,
 								totalDuration = stats.totalDuration,
 								onClick = {
-									MangaTransferCache.put(record.manga!!)
-									onOpenDetails(record.manga!!)
+									MangaTransferCache.put(manga)
+									onOpenDetails(manga)
 								},
 							)
 						} else {

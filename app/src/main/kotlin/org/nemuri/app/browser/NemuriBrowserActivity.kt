@@ -291,9 +291,11 @@ class NemuriBrowserActivity : ComponentActivity() {
 	}
 
 	override fun finish() {
-		if (successCookieUrl != null && successCookieName != null) {
+		val cookieUrl = successCookieUrl
+		val cookieName = successCookieName
+		if (cookieUrl != null && cookieName != null) {
 			CookieManager.getInstance().flush()
-			val currentValue = getCookieValue(successCookieUrl!!, successCookieName!!)
+			val currentValue = getCookieValue(cookieUrl, cookieName)
 			setResult(if (!currentValue.isNullOrBlank()) RESULT_OK else RESULT_CANCELED)
 		} else {
 			setResult(RESULT_OK)

@@ -1,4 +1,4 @@
-﻿package org.nemuri.app.ui.explore
+package org.nemuri.app.ui.explore
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
@@ -490,52 +490,61 @@ fun SourceBrowseScreen(
 			}
 
 			uiState.items.isEmpty() && uiState.pendingCloudFlare != null -> {
-				val cf = uiState.pendingCloudFlare!!
-				ChallengeActionView(
-					title = "Cloudflare verification required",
-					message = uiState.errorMessage ?: "Solve the challenge in WebView to continue browsing.",
-					buttonLabel = "Solve in WebView",
-					onAction = { cfLauncher.launch(cf) },
-					onRetry = viewModel::retry,
-					onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
-				)
+				val cf = uiState.pendingCloudFlare
+				if (cf != null) {
+					ChallengeActionView(
+						title = "Cloudflare verification required",
+						message = uiState.errorMessage ?: "Solve the challenge in WebView to continue browsing.",
+						buttonLabel = "Solve in WebView",
+						onAction = { cfLauncher.launch(cf) },
+						onRetry = viewModel::retry,
+						onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
+					)
+				}
 			}
 
 			uiState.items.isEmpty() && uiState.pendingInteractive != null -> {
-				val interactive = uiState.pendingInteractive!!
-				ChallengeActionView(
-					title = "Login or action required",
-					message = uiState.errorMessage ?: "Complete login or verification in WebView, then close the page.",
-					buttonLabel = "Solve in WebView",
-					onAction = { browserLauncher.launch(interactive) },
-					onRetry = viewModel::retry,
-					onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
-				)
+				val interactive = uiState.pendingInteractive
+				if (interactive != null) {
+					ChallengeActionView(
+						title = "Login or action required",
+						message = uiState.errorMessage ?: "Complete login or verification in WebView, then close the page.",
+						buttonLabel = "Solve in WebView",
+						onAction = { browserLauncher.launch(interactive) },
+						onRetry = viewModel::retry,
+						onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
+					)
+				}
 			}
 
 			uiState.items.isEmpty() && uiState.pendingChallengeUrl != null -> {
-				val url = uiState.pendingChallengeUrl!!
-				ChallengeActionView(
-					title = "HTTP 403 / Verification required",
-					message = uiState.errorMessage ?: "Solve verification in WebView, retry, or search another source.",
-					buttonLabel = "Solve in WebView",
-					onAction = {
-						runCatching {
-							context.startActivity(
-								AppRouter.browserIntent(context, url, uiState.resolvedSource, uiState.sourceTitle),
-							)
-						}
-					},
-					onRetry = viewModel::retry,
-					onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
-				)
+				val url = uiState.pendingChallengeUrl
+				if (url != null) {
+					ChallengeActionView(
+						title = "HTTP 403 / Verification required",
+						message = uiState.errorMessage ?: "Solve verification in WebView, retry, or search another source.",
+						buttonLabel = "Solve in WebView",
+						onAction = {
+							runCatching {
+								context.startActivity(
+									AppRouter.browserIntent(context, url, uiState.resolvedSource, uiState.sourceTitle),
+								)
+							}
+						},
+						onRetry = viewModel::retry,
+						onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
+					)
+				}
 			}
 
 			uiState.items.isEmpty() && uiState.errorMessage != null -> {
-				NemuriErrorState(
-					message = uiState.errorMessage!!,
-					onRetry = viewModel::retry,
-				)
+				val errMessage = uiState.errorMessage
+				if (errMessage != null) {
+					NemuriErrorState(
+						message = errMessage,
+						onRetry = viewModel::retry,
+					)
+				}
 			}
 
 			uiState.items.isEmpty() -> {
@@ -617,11 +626,14 @@ fun SourceBrowseScreen(
 							BrowsePaginationSpinner()
 						}
 					} else if (uiState.errorMessage != null) {
-						item(span = { GridItemSpan(maxLineSpan) }, contentType = "pagination_retry") {
-							BrowsePaginationRetryRow(
-								message = uiState.errorMessage!!,
-								onRetry = viewModel::loadNextPage,
-							)
+						val errMessage = uiState.errorMessage
+						if (errMessage != null) {
+							item(span = { GridItemSpan(maxLineSpan) }, contentType = "pagination_retry") {
+								BrowsePaginationRetryRow(
+									message = errMessage,
+									onRetry = viewModel::loadNextPage,
+								)
+							}
 						}
 					}
 				}
@@ -683,11 +695,14 @@ fun SourceBrowseScreen(
 					if (uiState.isLoadingMore) {
 						item(contentType = "pagination_spinner") { BrowsePaginationSpinner() }
 					} else if (uiState.errorMessage != null) {
-						item(contentType = "pagination_retry") {
-							BrowsePaginationRetryRow(
-								message = uiState.errorMessage!!,
-								onRetry = viewModel::loadNextPage,
-							)
+						val errMessage = uiState.errorMessage
+						if (errMessage != null) {
+							item(contentType = "pagination_retry") {
+								BrowsePaginationRetryRow(
+									message = errMessage,
+									onRetry = viewModel::loadNextPage,
+								)
+							}
 						}
 					}
 				}

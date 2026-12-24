@@ -1268,7 +1268,7 @@ internal fun SsivPageView(
 						)
 					}
 					Text(
-						text = errorText!!,
+						text = errorText.orEmpty(),
 						style = MaterialTheme.typography.bodySmall,
 						color = NemuriTheme.colors.textMuted,
 						textAlign = TextAlign.Center,

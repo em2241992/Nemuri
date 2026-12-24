@@ -185,9 +185,9 @@ fun ReaderOcrLensOverlay(
 			) {
 				val cyan = NemuriTheme.colors.cyan
 				Canvas(modifier = Modifier.fillMaxSize()) {
-					val activeNorm = if (dragStart != null && dragEnd != null) {
-						val s = dragStart!!
-						val e = dragEnd!!
+					val s = dragStart
+					val e = dragEnd
+					val activeNorm = if (s != null && e != null) {
 						NormalizedRectF(
 							left = ((min(s.x, e.x) - imgLeft) / imgWidth).coerceIn(0f, 1f),
 							top = ((min(s.y, e.y) - imgTop) / imgHeight).coerceIn(0f, 1f),

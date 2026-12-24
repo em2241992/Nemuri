@@ -86,10 +86,7 @@ class DownloadsViewModel @Inject constructor(
 			}
 		}
 
-		// Active earliest-started first, queued FIFO (next to start first), finished most-recent first.
-		val active = entries.filter { it.section == DownloadSection.ACTIVE }.sortedBy { it.timestamp }
-		val queued = entries.filter { it.section == DownloadSection.QUEUED }.sortedBy { it.timestamp }
-		val finished = entries.filter { it.section == DownloadSection.FINISHED }.sortedByDescending { it.timestamp }
+		val (active, queued, finished) = sortDownloadEntries(entries)
 
 		DownloadsUiState(
 			activeItems = active,
@@ -212,7 +209,18 @@ class DownloadsViewModel @Inject constructor(
 			error = null,
 			etaMillis = -1L,
 			downloadedChapters = 0,
-			statusLabel = if (isPaused) "Paused in queue" else "Waiting in queue…",
+			statusLabel = formatDownloadStatusLabel(
+				effectiveState = WorkInfo.State.ENQUEUED,
+				isWaitingToResume = false,
+				isPaused = isPaused,
+				isIndeterminate = false,
+				progress = 0,
+				max = 0,
+				error = null,
+				etaEpochMs = -1L,
+				downloadedChapters = 0,
+				nowMs = System.currentTimeMillis(),
+			),
 			timestamp = entry.timestamp,
 		)
 	}
@@ -246,35 +254,18 @@ class DownloadsViewModel @Inject constructor(
 			else -> DownloadSection.FINISHED
 		}
 
-		val now = System.currentTimeMillis()
-		val statusLabel = when {
-			isWaitingToResume -> "Waiting for slot…"
-			effectiveState == WorkInfo.State.RUNNING -> when {
-				isPaused -> when {
-					error != null -> "Paused • $error"
-					max > 0 && !isIndeterminate -> "Paused • $progress / $max"
-					else -> "Paused"
-				}
-				max > 0 && !isIndeterminate -> {
-					val remainingSec = ((eta - now) / 1000L).coerceAtLeast(0L)
-					val etaSuffix = if (eta > now && remainingSec > 0L) {
-						" • ${DateUtils.formatElapsedTime(remainingSec)}"
-					} else {
-						""
-					}
-					"Downloading $progress / $max$etaSuffix"
-				}
-				else -> "Preparing download…"
-			}
-			effectiveState == WorkInfo.State.ENQUEUED || effectiveState == WorkInfo.State.BLOCKED -> {
-				if (isPaused) "Paused in queue" else "Waiting in queue…"
-			}
-			effectiveState == WorkInfo.State.SUCCEEDED -> {
-				if (downloadedChapters > 0) "Completed • $downloadedChapters chapter(s)" else "Completed"
-			}
-			effectiveState == WorkInfo.State.FAILED -> error ?: "Download failed"
-			else -> "Cancelled"
-		}
+		val statusLabel = formatDownloadStatusLabel(
+			effectiveState = effectiveState,
+			isWaitingToResume = isWaitingToResume,
+			isPaused = isPaused,
+			isIndeterminate = isIndeterminate,
+			progress = progress,
+			max = max,
+			error = error,
+			etaEpochMs = eta,
+			downloadedChapters = downloadedChapters,
+			nowMs = System.currentTimeMillis(),
+		)
 
 		return DownloadEntryItem(
 			id = info.id,
@@ -293,4 +284,54 @@ class DownloadsViewModel @Inject constructor(
 			timestamp = timestamp,
 		)
 	}
+}
+
+internal fun sortDownloadEntries(
+	entries: List<DownloadEntryItem>,
+): Triple<List<DownloadEntryItem>, List<DownloadEntryItem>, List<DownloadEntryItem>> {
+	// Active earliest-started first, queued FIFO (next to start first), finished most-recent first.
+	val active = entries.filter { it.section == DownloadSection.ACTIVE }.sortedBy { it.timestamp }
+	val queued = entries.filter { it.section == DownloadSection.QUEUED }.sortedBy { it.timestamp }
+	val finished = entries.filter { it.section == DownloadSection.FINISHED }.sortedByDescending { it.timestamp }
+	return Triple(active, queued, finished)
+}
+
+internal fun computeRemainingEtaSeconds(etaEpochMs: Long, nowMs: Long): Long =
+	if (etaEpochMs > nowMs) ((etaEpochMs - nowMs) / 1000L).coerceAtLeast(0L) else 0L
+
+internal fun formatDownloadStatusLabel(
+	effectiveState: WorkInfo.State,
+	isWaitingToResume: Boolean,
+	isPaused: Boolean,
+	isIndeterminate: Boolean,
+	progress: Int,
+	max: Int,
+	error: String?,
+	etaEpochMs: Long,
+	downloadedChapters: Int,
+	nowMs: Long,
+	formatElapsed: (Long) -> String = DateUtils::formatElapsedTime,
+): String = when {
+	isWaitingToResume -> "Waiting for slot…"
+	effectiveState == WorkInfo.State.RUNNING -> when {
+		isPaused -> when {
+			error != null -> "Paused • $error"
+			max > 0 && !isIndeterminate -> "Paused • $progress / $max"
+			else -> "Paused"
+		}
+		max > 0 && !isIndeterminate -> {
+			val remainingSec = computeRemainingEtaSeconds(etaEpochMs, nowMs)
+			val etaSuffix = if (remainingSec > 0L) " • ${formatElapsed(remainingSec)}" else ""
+			"Downloading $progress / $max$etaSuffix"
+		}
+		else -> "Preparing download…"
+	}
+	effectiveState == WorkInfo.State.ENQUEUED || effectiveState == WorkInfo.State.BLOCKED -> {
+		if (isPaused) "Paused in queue" else "Waiting in queue…"
+	}
+	effectiveState == WorkInfo.State.SUCCEEDED -> {
+		if (downloadedChapters > 0) "Completed • $downloadedChapters chapter(s)" else "Completed"
+	}
+	effectiveState == WorkInfo.State.FAILED -> error ?: "Download failed"
+	else -> "Cancelled"
 }

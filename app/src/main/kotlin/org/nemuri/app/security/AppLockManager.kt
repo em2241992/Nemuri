@@ -97,8 +97,8 @@ class AppLockManager @Inject constructor(
 		}
 		val bgAt = lastBackgroundElapsedMs
 		if (bgAt > 0L) {
-			val elapsedAway = (SystemClock.elapsedRealtime() - bgAt).coerceAtLeast(0L)
-			if (elapsedAway >= settings.appProtectionTimeoutMillis) {
+			val elapsedAway = SystemClock.elapsedRealtime() - bgAt
+			if (AppLockPolicy.shouldLockAfterBackground(elapsedAway, settings.appProtectionTimeoutMillis)) {
 				_isLocked.value = true
 			}
 			lastBackgroundElapsedMs = -1L
@@ -115,15 +115,14 @@ class AppLockManager @Inject constructor(
 		val recentsAt = recentsOpenedElapsedMs
 		if (recentsAt > 0L) {
 			recentsOpenedElapsedMs = -1L
-			val grace = settings.appProtectionTimeoutMillis.coerceAtLeast(RECENTS_GRACE_MS)
-			if ((now - recentsAt).coerceAtLeast(0L) >= grace) {
+			if (AppLockPolicy.shouldLockAfterRecents(now - recentsAt, settings.appProtectionTimeoutMillis)) {
 				_isLocked.value = true
 			}
 		}
 		val leaveAt = lastLeaveSignalElapsedMs
 		if (leaveAt > 0L) {
 			lastLeaveSignalElapsedMs = -1L
-			if ((now - leaveAt).coerceAtLeast(0L) >= settings.appProtectionTimeoutMillis) {
+			if (AppLockPolicy.shouldLockAfterHomeSignal(now - leaveAt, settings.appProtectionTimeoutMillis)) {
 				_isLocked.value = true
 			}
 		}
@@ -180,7 +179,6 @@ class AppLockManager @Inject constructor(
 	}
 
 	companion object {
-		private const val RECENTS_GRACE_MS = 700L
 		const val ALLOWED_AUTHENTICATORS: Int =
 			BIOMETRIC_STRONG or BIOMETRIC_WEAK or DEVICE_CREDENTIAL
 
@@ -188,4 +186,17 @@ class AppLockManager @Inject constructor(
 			EntryPointAccessors.fromApplication(context.applicationContext, AppLockEntryPoint::class.java)
 				.appLockManager()
 	}
+}
+
+internal object AppLockPolicy {
+	const val RECENTS_GRACE_MS = 700L
+
+	fun shouldLockAfterBackground(elapsedAwayMs: Long, timeoutMs: Long): Boolean =
+		elapsedAwayMs.coerceAtLeast(0L) >= timeoutMs
+
+	fun shouldLockAfterRecents(elapsedSinceRecentsMs: Long, timeoutMs: Long): Boolean =
+		elapsedSinceRecentsMs.coerceAtLeast(0L) >= timeoutMs.coerceAtLeast(RECENTS_GRACE_MS)
+
+	fun shouldLockAfterHomeSignal(elapsedSinceLeaveMs: Long, timeoutMs: Long): Boolean =
+		elapsedSinceLeaveMs.coerceAtLeast(0L) >= timeoutMs
 }

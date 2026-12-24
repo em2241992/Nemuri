@@ -277,9 +277,10 @@ fun TrackerManageDialog(
 														maxLines = 1,
 														overflow = TextOverflow.Ellipsis,
 													)
-													if (!candidate.altName.isNullOrBlank()) {
+													val altName = candidate.altName
+													if (!altName.isNullOrBlank()) {
 														Text(
-															text = candidate.altName!!,
+															text = altName,
 															style = MaterialTheme.typography.labelSmall,
 															color = MaterialTheme.colorScheme.onSurfaceVariant,
 															maxLines = 1,

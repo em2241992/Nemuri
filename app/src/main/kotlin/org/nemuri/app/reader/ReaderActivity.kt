@@ -643,8 +643,10 @@ private fun ReaderRootScreen(
 		}
 
 		// Edge-Snap Highlight Overlay while long-press dragging the 4-side scrubber
-		if (isDraggingScrubber && previewSnapEdge != null) {
-			ReaderScrubberEdgeSnapOverlay(targetEdge = previewSnapEdge!!)
+		if (isDraggingScrubber) {
+			previewSnapEdge?.let { edge ->
+				ReaderScrubberEdgeSnapOverlay(targetEdge = edge)
+			}
 		}
 
 		// Isolated clock/battery listener so minute/battery ticks never recompose MangaReaderViewport or SsivPageView
@@ -1512,13 +1514,15 @@ private fun ReaderRootScreen(
 			}
 		}
 
-		if (previewTapZoneMode != null && !uiState.isTextMode) {
-			TapZoneFlashOverlay(
-				mode = previewTapZoneMode!!,
-				isRtl = uiState.readerMode == ReaderMode.REVERSED,
-				isWebtoon = uiState.readerMode == ReaderMode.WEBTOON,
-				modifier = Modifier.fillMaxSize(),
-			)
+		if (!uiState.isTextMode) {
+			previewTapZoneMode?.let { mode ->
+				TapZoneFlashOverlay(
+					mode = mode,
+					isRtl = uiState.readerMode == ReaderMode.REVERSED,
+					isWebtoon = uiState.readerMode == ReaderMode.WEBTOON,
+					modifier = Modifier.fillMaxSize(),
+				)
+			}
 		}
 
 		val autoScrollClearance = if (uiState.isAutoScrollEnabled) 64.dp else 0.dp
