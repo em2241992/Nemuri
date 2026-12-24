@@ -31,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.Modifier
@@ -195,29 +194,6 @@ private fun Modifier.nemuriShimmerBackground(
 		SolidColor(baseColor.copy(alpha = staticAlpha))
 	}
 	drawRect(brush = brush)
-}
-
-@Deprecated("Prefer draw-phase shimmer modifier to avoid per-frame recomposition")
-@Composable
-fun rememberNemuriShimmerBrush(): Brush {
-	val transition = rememberInfiniteTransition(label = "nemuri_shimmer")
-	val alpha by transition.animateFloat(
-		initialValue = 0.35f,
-		targetValue = 0.72f,
-		animationSpec = infiniteRepeatable(
-			animation = tween(durationMillis = 850, easing = LinearEasing),
-			repeatMode = RepeatMode.Reverse,
-		),
-		label = "nemuri_shimmer_alpha",
-	)
-	val base = NemuriTheme.colors.surfaceElevated
-	return Brush.horizontalGradient(
-		colors = listOf(
-			base.copy(alpha = alpha),
-			base.copy(alpha = (alpha + 0.18f).coerceAtMost(0.95f)),
-			base.copy(alpha = alpha),
-		),
-	)
 }
 
 @Composable

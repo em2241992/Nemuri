@@ -18,8 +18,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.util.lang.Hash
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -61,6 +63,8 @@ import javax.inject.Singleton
 class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+	private val secretStore = CredentialSecretStore(context)
+	private val secretChanges = MutableSharedFlow<String>(extraBufferCapacity = 16)
 	private val json = Json { ignoreUnknownKeys = true }
 	private val onboardingInstallIdFile = File(context.noBackupFilesDir, "onboarding_install_id")
 	private val connectivityManager = context.connectivityManager
@@ -104,6 +108,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 				putString(KEY_DOH, DoHProvider.QUAD9.name)
 			}
 		}
+		secretStore.migrateFromPlaintext(prefs, KEY_PROXY_PASSWORD, SECRET_PROXY_PASSWORD, trimValue = false)
+		secretStore.migrateFromPlaintext(prefs, KEY_DISCORD_TOKEN, SECRET_DISCORD_TOKEN, trimValue = true)
 	}
 	private val onboardingInstallId by lazy {
 		runCatching {
@@ -1337,7 +1343,12 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getString(KEY_PROXY_LOGIN, null)?.nullIfEmpty()
 
 	val proxyPassword: String?
-		get() = prefs.getString(KEY_PROXY_PASSWORD, null)?.nullIfEmpty()
+		get() {
+			if (prefs.contains(KEY_PROXY_PASSWORD)) {
+				secretStore.migrateFromPlaintext(prefs, KEY_PROXY_PASSWORD, SECRET_PROXY_PASSWORD, trimValue = false)
+			}
+			return (secretStore.getSecret(SECRET_PROXY_PASSWORD) ?: prefs.getString(KEY_PROXY_PASSWORD, null))?.nullIfEmpty()
+		}
 
 	var localListOrder: SortOrder
 		get() = prefs.getEnumValue(KEY_LOCAL_LIST_ORDER, SortOrder.NEWEST)
@@ -1439,8 +1450,26 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_DISCORD_RPC_SKIP_NSFW, false)
 
 	var discordToken: String?
-		get() = prefs.getString(KEY_DISCORD_TOKEN, null)?.trim()?.nullIfEmpty()
-		set(value) = prefs.edit { putString(KEY_DISCORD_TOKEN, value?.nullIfEmpty()) }
+		get() {
+			if (prefs.contains(KEY_DISCORD_TOKEN)) {
+				secretStore.migrateFromPlaintext(prefs, KEY_DISCORD_TOKEN, SECRET_DISCORD_TOKEN, trimValue = true)
+			}
+			return (secretStore.getSecret(SECRET_DISCORD_TOKEN) ?: prefs.getString(KEY_DISCORD_TOKEN, null))
+				?.trim()
+				?.nullIfEmpty()
+		}
+		set(value) {
+			val normalized = value?.trim()?.nullIfEmpty()
+			val stored = secretStore.putSecret(SECRET_DISCORD_TOKEN, normalized)
+			prefs.edit {
+				if (stored) {
+					remove(KEY_DISCORD_TOKEN)
+				} else {
+					putString(KEY_DISCORD_TOKEN, normalized)
+				}
+			}
+			secretChanges.tryEmit(KEY_DISCORD_TOKEN)
+		}
 
 	var isVerboseLoggingEnabled: Boolean
 		get() = prefs.getBoolean(KEY_VERBOSE_LOGGING, false)
@@ -1646,13 +1675,20 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		login: String?,
 		password: String?,
 	) {
+		val normalizedPassword = password?.nullIfEmpty()
+		val stored = secretStore.putSecret(SECRET_PROXY_PASSWORD, normalizedPassword)
 		prefs.edit {
 			putString(KEY_PROXY_TYPE, type.name)
 			putString(KEY_PROXY_ADDRESS, address?.trim().orEmpty())
 			putString(KEY_PROXY_PORT, port.coerceIn(0, 65535).toString())
 			putString(KEY_PROXY_LOGIN, login?.trim().orEmpty())
-			putString(KEY_PROXY_PASSWORD, password.orEmpty())
+			if (stored) {
+				remove(KEY_PROXY_PASSWORD)
+			} else {
+				putString(KEY_PROXY_PASSWORD, normalizedPassword.orEmpty())
+			}
 		}
+		secretChanges.tryEmit(KEY_PROXY_PASSWORD)
 	}
 
 	fun setDiscordRpcEnabled(enabled: Boolean) {
@@ -1958,9 +1994,9 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		prefs.unregisterOnSharedPreferenceChangeListener(listener)
 	}
 
-	fun observeChanges() = prefs.observeChanges()
+	fun observeChanges(): Flow<String?> = merge(prefs.observeChanges(), secretChanges)
 
-	fun observe(vararg keys: String): Flow<String?> = prefs.observeChanges()
+	fun observe(vararg keys: String): Flow<String?> = observeChanges()
 		.filter { key -> key == null || key in keys }
 		.onStart { emit(null) }
 		.flowOn(Dispatchers.IO)
@@ -1971,7 +2007,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
 	fun upsertAll(m: Map<String, *>) = prefs.edit {
-		putAll(m)
+		putAll(m.filterKeys { it != KEY_PROXY_PASSWORD && it != KEY_DISCORD_TOKEN })
 	}
 
 	private fun isBackgroundNetworkRestricted(): Boolean {
@@ -2347,6 +2383,9 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")
 
+		private const val SECRET_PROXY_PASSWORD = "proxy_password_enc"
+		private const val SECRET_DISCORD_TOKEN = "discord_token_enc"
+
 		/**
 		 * Keys that must never leave the device: credentials, app-lock state and per-install ids.
 		 * Stripped from local backups and cloud sync, both when writing and when applying.
@@ -2360,6 +2399,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 			KEY_PROTECT_APP_BIOMETRIC_OLD,
 			KEY_PROXY_PASSWORD,
 			KEY_PROXY_LOGIN,
+			KEY_DISCORD_TOKEN,
 			KEY_INCOGNITO_MODE,
 			KEY_ONBOARDING_COMPLETED,
 			KEY_ONBOARDING_INSTALL_ID,

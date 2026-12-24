@@ -202,7 +202,7 @@ class ExploreViewModel @Inject constructor(
 		.flowOn(Dispatchers.IO)
 		.stateIn(
 			scope = viewModelScope,
-			started = SharingStarted.WhileSubscribed(5_000L),
+			started = SharingStarted.WhileSubscribed(60_000L),
 			initialValue = ExploreUiState(
 				isSourcesGridMode = settings.isSourcesGridMode,
 				sourcesGridColumns = settings.sourcesGridColumns,

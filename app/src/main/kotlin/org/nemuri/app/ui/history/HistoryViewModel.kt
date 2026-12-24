@@ -192,7 +192,7 @@ class HistoryViewModel @Inject constructor(
 	}
 		.stateIn(
 			scope = viewModelScope,
-			started = SharingStarted.WhileSubscribed(5_000L),
+			started = SharingStarted.WhileSubscribed(60_000L),
 			initialValue = HistoryUiState(),
 		)
 

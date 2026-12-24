@@ -328,7 +328,7 @@ class FeedViewModel @Inject constructor(
 	private val favouriteIdUrlsFlow = db.getFavouritesDao().observeFavouriteIdUrls()
 		.shareIn(
 			scope = viewModelScope,
-			started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000L),
+			started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(60_000L),
 			replay = 1,
 		)
 
@@ -763,7 +763,7 @@ class FeedViewModel @Inject constructor(
 		.flowOn(Dispatchers.IO)
 		.stateIn(
 			scope = viewModelScope,
-			started = SharingStarted.WhileSubscribed(5_000),
+			started = SharingStarted.WhileSubscribed(60_000L),
 			initialValue = FeedUiState(
 				mode = settings.feedMode,
 				isUpdatesGridView = settings.isFeedUpdatesGridView,
