@@ -10,7 +10,12 @@ import androidx.room.Transaction
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogEntity
 import org.koitharu.kotatsu.tracker.data.TrackLogWithManga
 
@@ -62,8 +67,14 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	@Query("UPDATE track_logs SET unread = 0 WHERE id = :id")
 	abstract suspend fun markLogAsRead(id: Long)
 
+	@Transaction
+	open suspend fun markUnread(ids: Collection<Long>) {
+		if (ids.isEmpty()) return
+		ids.chunked(500).forEach { markUnreadChunk(it) }
+	}
+
 	@Query("UPDATE track_logs SET unread = 1 WHERE id IN (:ids)")
-	abstract suspend fun markUnread(ids: Collection<Long>)
+	protected abstract suspend fun markUnreadChunk(ids: Collection<Long>)
 
 	@Query("DELETE FROM track_logs WHERE manga_id NOT IN (SELECT manga_id FROM tracks)")
 	abstract suspend fun gc()
@@ -81,7 +92,16 @@ abstract class TrackLogsDao : MangaQueryBuilder.ConditionCallback {
 	abstract fun observeReadCount(): Flow<Int>
 
 	@Transaction
-	@RawQuery(observedEntities = [TrackLogEntity::class])
+	@RawQuery(
+		observedEntities = [
+			TrackLogEntity::class,
+			MangaEntity::class,
+			FavouriteEntity::class,
+			FavouriteCategoryEntity::class,
+			LocalMangaIndexEntity::class,
+			MangaTagsEntity::class,
+		],
+	)
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<TrackLogWithManga>>
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {

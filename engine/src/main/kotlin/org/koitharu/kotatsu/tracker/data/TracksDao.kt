@@ -10,6 +10,10 @@ import androidx.room.Upsert
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteCategoryEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 
 @Dao
@@ -129,7 +133,15 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 	abstract suspend fun upsert(entity: TrackEntity)
 
 	@Transaction
-	@RawQuery(observedEntities = [TrackEntity::class])
+	@RawQuery(
+		observedEntities = [
+			TrackEntity::class,
+			MangaEntity::class,
+			FavouriteEntity::class,
+			FavouriteCategoryEntity::class,
+			MangaTagsEntity::class,
+		],
+	)
 	protected abstract fun observeMangaImpl(query: SupportSQLiteQuery): Flow<List<MangaWithTrack>>
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {

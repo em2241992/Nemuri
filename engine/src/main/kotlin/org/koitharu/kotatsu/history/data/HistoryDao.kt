@@ -135,8 +135,13 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT manga_id, percent FROM history WHERE deleted_at = 0")
 	abstract fun observeAllProgress(): Flow<List<MangaHistoryPercentTuple>>
 
+	open suspend fun findPercentByIds(mangaIds: Collection<Long>): List<MangaHistoryPercentTuple> {
+		if (mangaIds.isEmpty()) return emptyList()
+		return mangaIds.chunked(IN_CLAUSE_CHUNK_SIZE).flatMap { findPercentByIdsChunk(it) }
+	}
+
 	@Query("SELECT manga_id, percent FROM history WHERE deleted_at = 0 AND manga_id IN (:mangaIds)")
-	abstract suspend fun findPercentByIds(mangaIds: Collection<Long>): List<MangaHistoryPercentTuple>
+	protected abstract suspend fun findPercentByIdsChunk(mangaIds: Collection<Long>): List<MangaHistoryPercentTuple>
 
 	data class MangaHistoryPercentTuple(
 		@ColumnInfo(name = "manga_id") val mangaId: Long,
@@ -280,5 +285,9 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		is ListFilterOption.Source -> "manga.source = ${sqlEscapeString(option.mangaSource.name)}"
 		is ListFilterOption.State -> option.state?.let { "manga.state = ${sqlEscapeString(it.name)}" }
 		else -> null
+	}
+
+	private companion object {
+		const val IN_CLAUSE_CHUNK_SIZE = 500
 	}
 }

@@ -95,9 +95,14 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 	)
 	abstract suspend fun findSimilar(mangaId: Long, query: String): List<FavouriteManga>
 
+	open suspend fun findByIds(ids: Collection<Long>): List<FavouriteManga> {
+		if (ids.isEmpty()) return emptyList()
+		return ids.chunked(IN_CLAUSE_CHUNK_SIZE).flatMap { findByIdsChunk(it) }
+	}
+
 	@Transaction
 	@Query("SELECT * FROM favourites WHERE deleted_at = 0 AND manga_id IN (:ids)")
-	abstract suspend fun findByIds(ids: Collection<Long>): List<FavouriteManga>
+	protected abstract suspend fun findByIdsChunk(ids: Collection<Long>): List<FavouriteManga>
 
 	@Query(
 		"SELECT COUNT(DISTINCT manga_id) AS cnt, COALESCE(MAX(created_at), 0) AS max_ts, " +
@@ -440,5 +445,9 @@ abstract class FavouritesDao : MangaQueryBuilder.ConditionCallback {
 		is ListFilterOption.Source -> "manga.source = ${sqlEscapeString(option.mangaSource.name)}"
 		is ListFilterOption.State -> option.state?.let { "manga.state = ${sqlEscapeString(it.name)}" }
 		else -> null
+	}
+
+	private companion object {
+		const val IN_CLAUSE_CHUNK_SIZE = 500
 	}
 }

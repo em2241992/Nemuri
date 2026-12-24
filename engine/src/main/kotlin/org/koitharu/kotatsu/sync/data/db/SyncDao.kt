@@ -74,9 +74,14 @@ abstract class SyncDao {
 	@Query("SELECT * FROM preferences")
 	abstract suspend fun findAllMangaPrefs(): List<MangaPrefsEntity>
 
+	open suspend fun findManga(ids: Collection<Long>): List<MangaWithTags> {
+		if (ids.isEmpty()) return emptyList()
+		return ids.chunked(IN_CLAUSE_CHUNK_SIZE).flatMap { findMangaChunk(it) }
+	}
+
 	@Transaction
 	@Query("SELECT * FROM manga WHERE manga_id IN (:ids)")
-	abstract suspend fun findManga(ids: Collection<Long>): List<MangaWithTags>
+	protected abstract suspend fun findMangaChunk(ids: Collection<Long>): List<MangaWithTags>
 
 	@Query("SELECT details_updated_at FROM manga WHERE manga_id = :id")
 	abstract suspend fun findDetailsUpdatedAt(id: Long): Long?
@@ -112,4 +117,8 @@ abstract class SyncDao {
 
 	@Query("UPDATE history SET deleted_at = :deletedAt WHERE manga_id = :mangaId AND deleted_at = 0")
 	abstract suspend fun softDeleteHistory(mangaId: Long, deletedAt: Long)
+
+	private companion object {
+		const val IN_CLAUSE_CHUNK_SIZE = 500
+	}
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.annotation.CheckResult
 import androidx.core.app.NotificationChannelCompat
@@ -150,9 +151,9 @@ class TrackWorker @AssistedInject constructor(
 					}
 				}
 			}.onEachIndexed { index, it ->
-				val nowMs = System.currentTimeMillis()
+				val nowMs = SystemClock.elapsedRealtime()
 				val isLast = index + 1 >= tracks.size
-				if ((isLast || nowMs - lastNotifyMs >= 400L) &&
+				if (!isLast && nowMs - lastNotifyMs >= 500L &&
 					applicationContext.checkNotificationPermission(WORKER_CHANNEL_ID)
 				) {
 					lastNotifyMs = nowMs

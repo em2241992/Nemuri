@@ -20,8 +20,13 @@ interface LocalMangaIndexDao {
 	@Query("SELECT manga_id FROM local_index")
 	fun observeAllMangaIds(): Flow<List<Long>>
 
+	suspend fun findIndexedMangaIds(mangaIds: Collection<Long>): List<Long> {
+		if (mangaIds.isEmpty()) return emptyList()
+		return mangaIds.chunked(500).flatMap { findIndexedMangaIdsChunk(it) }
+	}
+
 	@Query("SELECT manga_id FROM local_index WHERE manga_id IN (:mangaIds)")
-	suspend fun findIndexedMangaIds(mangaIds: Collection<Long>): List<Long>
+	suspend fun findIndexedMangaIdsChunk(mangaIds: Collection<Long>): List<Long>
 
 	@Upsert
 	suspend fun upsert(entity: LocalMangaIndexEntity)

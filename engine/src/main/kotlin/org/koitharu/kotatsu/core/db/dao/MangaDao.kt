@@ -27,9 +27,14 @@ abstract class MangaDao {
 	@Query("SELECT * FROM manga WHERE manga_id = :id")
 	abstract suspend fun find(id: Long): MangaWithTags?
 
+	open suspend fun findByIds(ids: Collection<Long>): List<MangaWithTags> {
+		if (ids.isEmpty()) return emptyList()
+		return ids.chunked(IN_CLAUSE_CHUNK_SIZE).flatMap { findByIdsChunk(it) }
+	}
+
 	@Transaction
 	@Query("SELECT * FROM manga WHERE manga_id IN (:ids)")
-	abstract suspend fun findByIds(ids: Collection<Long>): List<MangaWithTags>
+	protected abstract suspend fun findByIdsChunk(ids: Collection<Long>): List<MangaWithTags>
 
 	@Query("SELECT EXISTS(SELECT * FROM manga WHERE manga_id = :id)")
 	abstract suspend operator fun contains(id: Long): Boolean
@@ -132,6 +137,11 @@ abstract class MangaDao {
 	)
 	abstract fun observeLibrarySourceUsage(): Flow<List<LibrarySourceUsage>>
 
+	open suspend fun findLibraryMangaIdsBySources(sources: Collection<String>): List<Long> {
+		if (sources.isEmpty()) return emptyList()
+		return sources.chunked(IN_CLAUSE_CHUNK_SIZE).flatMap { findLibraryMangaIdsBySourcesChunk(it) }
+	}
+
 	@Query(
 		"""
 		SELECT manga_id FROM manga
@@ -142,7 +152,15 @@ abstract class MangaDao {
 			)
 		""",
 	)
-	abstract suspend fun findLibraryMangaIdsBySources(sources: Collection<String>): List<Long>
+	protected abstract suspend fun findLibraryMangaIdsBySourcesChunk(sources: Collection<String>): List<Long>
+
+	open suspend fun findLibraryMangaBySources(sources: Collection<String>): List<MangaWithTags> {
+		if (sources.isEmpty()) return emptyList()
+		if (sources.size <= IN_CLAUSE_CHUNK_SIZE) return findLibraryMangaBySourcesChunk(sources)
+		return sources.chunked(IN_CLAUSE_CHUNK_SIZE)
+			.flatMap { findLibraryMangaBySourcesChunk(it) }
+			.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.manga.title })
+	}
 
 	@Transaction
 	@Query(
@@ -156,7 +174,7 @@ abstract class MangaDao {
 		ORDER BY title COLLATE NOCASE
 		""",
 	)
-	abstract suspend fun findLibraryMangaBySources(sources: Collection<String>): List<MangaWithTags>
+	protected abstract suspend fun findLibraryMangaBySourcesChunk(sources: Collection<String>): List<MangaWithTags>
 
 	@Query("SELECT author FROM manga WHERE author LIKE :query GROUP BY author ORDER BY COUNT(author) DESC LIMIT :limit")
 	abstract suspend fun findAuthors(query: String, limit: Int): List<String>
@@ -188,6 +206,35 @@ abstract class MangaDao {
 	@Delete
 	abstract suspend fun delete(subjects: Collection<MangaEntity>)
 
+	@Transaction
+	open suspend fun cleanup(idsToKeep: Set<Long>) {
+		when {
+			idsToKeep.isEmpty() -> cleanupAllUnreferenced()
+			idsToKeep.size <= IN_CLAUSE_CHUNK_SIZE -> cleanupExcluding(idsToKeep)
+			else -> {
+				val toDelete = findUnreferencedMangaIds().filter { it !in idsToKeep }
+				toDelete.chunked(IN_CLAUSE_CHUNK_SIZE).forEach { deleteByIdsChunk(it) }
+			}
+		}
+	}
+
+	@Query(
+		"""
+		DELETE FROM manga WHERE NOT EXISTS(SELECT * FROM history WHERE history.manga_id == manga.manga_id) 
+			AND NOT EXISTS(SELECT * FROM favourites WHERE favourites.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM bookmarks WHERE bookmarks.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM suggestions WHERE suggestions.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM scrobblings WHERE scrobblings.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM local_index WHERE local_index.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM preferences WHERE preferences.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM tracks WHERE tracks.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM track_logs WHERE track_logs.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM manga_ai_recaps WHERE manga_ai_recaps.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM bridge_source_manga WHERE bridge_source_manga.manga_id == manga.manga_id AND bridge_source_manga.is_orphaned = 0)
+		""",
+	)
+	protected abstract suspend fun cleanupAllUnreferenced()
+
 	@Query(
 		"""
 		DELETE FROM manga WHERE NOT EXISTS(SELECT * FROM history WHERE history.manga_id == manga.manga_id) 
@@ -204,7 +251,27 @@ abstract class MangaDao {
 			AND manga.manga_id NOT IN (:idsToKeep)
 		""",
 	)
-	abstract suspend fun cleanup(idsToKeep: Set<Long>)
+	protected abstract suspend fun cleanupExcluding(idsToKeep: Set<Long>)
+
+	@Query(
+		"""
+		SELECT manga_id FROM manga WHERE NOT EXISTS(SELECT * FROM history WHERE history.manga_id == manga.manga_id) 
+			AND NOT EXISTS(SELECT * FROM favourites WHERE favourites.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM bookmarks WHERE bookmarks.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM suggestions WHERE suggestions.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM scrobblings WHERE scrobblings.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM local_index WHERE local_index.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM preferences WHERE preferences.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM tracks WHERE tracks.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM track_logs WHERE track_logs.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM manga_ai_recaps WHERE manga_ai_recaps.manga_id == manga.manga_id)
+			AND NOT EXISTS(SELECT * FROM bridge_source_manga WHERE bridge_source_manga.manga_id == manga.manga_id AND bridge_source_manga.is_orphaned = 0)
+		""",
+	)
+	protected abstract suspend fun findUnreferencedMangaIds(): List<Long>
+
+	@Query("DELETE FROM manga WHERE manga_id IN (:ids)")
+	protected abstract suspend fun deleteByIdsChunk(ids: Collection<Long>)
 
 	@Transaction
 	open suspend fun upsert(manga: MangaEntity, tags: Iterable<TagEntity>? = null) {
@@ -217,5 +284,9 @@ abstract class MangaDao {
 				insertTagRelation(it)
 			}
 		}
+	}
+
+	private companion object {
+		const val IN_CLAUSE_CHUNK_SIZE = 500
 	}
 }

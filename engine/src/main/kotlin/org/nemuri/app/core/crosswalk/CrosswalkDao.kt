@@ -36,8 +36,13 @@ abstract class CrosswalkDao {
 	@Query("SELECT * FROM dim_master_crosswalk WHERE master_work_id = :masterWorkId LIMIT 1")
 	abstract suspend fun findByMasterId(masterWorkId: Long): MasterCrosswalkEntity?
 
+	open suspend fun findMastersByIds(masterIds: List<Long>): List<MasterCrosswalkEntity> {
+		if (masterIds.isEmpty()) return emptyList()
+		return masterIds.chunked(500).flatMap { findMastersByIdsChunk(it) }
+	}
+
 	@Query("SELECT * FROM dim_master_crosswalk WHERE master_work_id IN (:masterIds)")
-	abstract suspend fun findMastersByIds(masterIds: List<Long>): List<MasterCrosswalkEntity>
+	protected abstract suspend fun findMastersByIdsChunk(masterIds: List<Long>): List<MasterCrosswalkEntity>
 
 	@Query("SELECT * FROM dim_master_crosswalk WHERE title_slug = :slug LIMIT 1")
 	abstract suspend fun findBySlug(slug: String): MasterCrosswalkEntity?

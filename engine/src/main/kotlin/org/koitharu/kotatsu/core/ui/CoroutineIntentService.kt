@@ -90,8 +90,13 @@ abstract class CoroutineIntentService : BaseService() {
 		}
 
 		override fun setForeground(id: Int, notification: Notification, serviceType: Int) {
-			ServiceCompat.startForeground(this@CoroutineIntentService, id, notification, serviceType)
-			isForeground = true
+			try {
+				ServiceCompat.startForeground(this@CoroutineIntentService, id, notification, serviceType)
+				isForeground = true
+			} catch (e: Throwable) {
+				if (e is CancellationException) throw e
+				e.printStackTraceDebug()
+			}
 		}
 
 		fun stop() {
