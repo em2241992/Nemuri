@@ -382,7 +382,7 @@ class ExtensionsCatalogViewModel @Inject constructor(
 		.flowOn(Dispatchers.Default)
 		.stateIn(
 			scope = viewModelScope,
-			started = SharingStarted.WhileSubscribed(5_000L),
+			started = SharingStarted.WhileSubscribed(60_000L),
 			initialValue = ExtensionsCatalogUiState(
 				isPrivateMode = settings.isPrivateInstallEnabled,
 				isShizukuEnabled = settings.isShizukuInstallerEnabled,

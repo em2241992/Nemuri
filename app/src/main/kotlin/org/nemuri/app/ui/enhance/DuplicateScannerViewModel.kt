@@ -287,7 +287,7 @@ class DuplicateScannerViewModel @Inject constructor(
 		)
 	}.stateIn(
 		scope = viewModelScope,
-		started = SharingStarted.WhileSubscribed(5_000L),
+		started = SharingStarted.WhileSubscribed(60_000L),
 		initialValue = DuplicateScannerUiState(
 			winnerStrategy = settings.duplicateWinnerStrategy,
 			defaultMigrateProgress = settings.isDuplicateProgressMigrated,

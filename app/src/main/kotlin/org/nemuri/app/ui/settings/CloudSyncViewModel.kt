@@ -46,7 +46,7 @@ class CloudSyncViewModel @Inject constructor(
 		)
 	}.stateIn(
 		scope = viewModelScope,
-		started = SharingStarted.WhileSubscribed(5_000),
+		started = SharingStarted.WhileSubscribed(60_000L),
 		initialValue = CloudSyncUiState(snapshot = syncFeature.statusSnapshot()),
 	)
 

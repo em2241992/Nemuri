@@ -401,7 +401,7 @@ class SettingsViewModel @Inject constructor(
 		)
 	}.flowOn(Dispatchers.IO).stateIn(
 		scope = viewModelScope,
-		started = SharingStarted.WhileSubscribed(5_000),
+		started = SharingStarted.WhileSubscribed(60_000L),
 		initialValue = SettingsUiState(),
 	)
 
