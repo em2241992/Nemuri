@@ -290,7 +290,7 @@ class SettingsViewModel @Inject constructor(
 				isDownloadable = entry.downloadUrl != null,
 				isDownloaded = file != null,
 				isSelected = selectedNeuralId == entry.id,
-				sizeLabel = if (bytes <= 0L) "Custom" else String.format("%.1f MB", bytes / (1024f * 1024f)),
+				sizeLabel = if (bytes <= 0L) "Custom" else String.format(java.util.Locale.US, "%.1f MB", bytes / (1024f * 1024f)),
 			)
 		}
 		SettingsUiState(

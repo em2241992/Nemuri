@@ -1720,7 +1720,7 @@ class MangaDetailsViewModel @Inject constructor(
 				}
 
 				val ratingText = manga?.takeIf { it.hasRating }?.let { m ->
-					String.format("%.1f ★", (m.rating * 5f).coerceIn(0f, 5f))
+					String.format(java.util.Locale.US, "%.1f ★", (m.rating * 5f).coerceIn(0f, 5f))
 				}
 
 				val isAdultTitle = manga != null && (
