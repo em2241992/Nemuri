@@ -61,8 +61,9 @@ import org.nemuri.app.ui.settings.SettingsGroupCard
 import org.nemuri.app.ui.settings.SettingsScaffold
 import org.nemuri.app.ui.settings.SettingsToggleRow
 import org.nemuri.app.ui.theme.NemuriTheme
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -489,14 +490,17 @@ private fun StatsTitleRow(
 	}
 }
 
+private val BUCKET_HOUR_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+private val BUCKET_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+private val BUCKET_MONTH_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yy", Locale.getDefault())
+
 private fun formatBucketLabel(startAt: Long, unit: StatsBucketUnit): String {
-	val pattern = when (unit) {
-		StatsBucketUnit.HOUR -> "HH:mm"
-		StatsBucketUnit.DAY -> "MMM d"
-		StatsBucketUnit.WEEK -> "MMM d"
-		StatsBucketUnit.MONTH -> "MMM yy"
+	val formatter = when (unit) {
+		StatsBucketUnit.HOUR -> BUCKET_HOUR_FORMATTER
+		StatsBucketUnit.DAY, StatsBucketUnit.WEEK -> BUCKET_DAY_FORMATTER
+		StatsBucketUnit.MONTH -> BUCKET_MONTH_FORMATTER
 	}
-	return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(startAt))
+	return formatter.format(Instant.ofEpochMilli(startAt).atZone(ZoneId.systemDefault()))
 }
 
 private fun formatStatsDuration(durationMs: Long): String {
