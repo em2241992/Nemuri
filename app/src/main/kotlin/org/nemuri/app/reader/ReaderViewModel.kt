@@ -972,7 +972,8 @@ class ReaderViewModel @Inject constructor(
 	fun toggleQuickUpscale() {
 		val state = _uiState.value
 		val isNeuralActive = state.isNeuralUpscaleEnabled && state.hasReadyNeuralModel
-		val isAnyActive = state.shaderConfig.isActive || isNeuralActive
+		val isWarmActive = state.colorFilter.isBookBackground
+		val isAnyActive = state.shaderConfig.isActive || isNeuralActive || isWarmActive
 		if (isAnyActive) {
 			rememberedQuickShaderConfig = state.shaderConfig
 			rememberedQuickNeuralEnabled = isNeuralActive
@@ -993,6 +994,9 @@ class ReaderViewModel @Inject constructor(
 					isNeuralUpscaleEnabled = false,
 					neuralRevision = if (wasNeuralEnabled) it.neuralRevision + 1 else it.neuralRevision,
 				)
+			}
+			if (isWarmActive) {
+				applyBedtimeWarmPreset(false)
 			}
 			toastManager.show("Upscale disabled")
 		} else {

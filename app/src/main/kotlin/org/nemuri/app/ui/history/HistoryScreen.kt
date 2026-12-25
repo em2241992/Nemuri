@@ -320,7 +320,12 @@ fun HistoryScreen(
 											rowContent()
 										}
 									} else {
-										val dismissState = rememberSwipeToDismissBoxState()
+										val dismissState = remember(item.manga.id, item.history.updatedAt) {
+											androidx.compose.material3.SwipeToDismissBoxState(
+												initialValue = SwipeToDismissBoxValue.Settled,
+												positionalThreshold = { it * 0.5f },
+											)
+										}
 										SwipeToDismissBox(
 											state = dismissState,
 											modifier = Modifier.animateItem(),

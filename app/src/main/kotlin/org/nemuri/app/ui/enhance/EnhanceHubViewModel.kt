@@ -555,7 +555,7 @@ class EnhanceHubViewModel @Inject constructor(
 			isReaderAmbientGlowEnabled = settings.isReaderAmbientGlowEnabled,
 			hapticStrength = settings.hapticStrength,
 			activeShaderLabel = activeUpscalerLabel,
-			isWarmBedtimePresetActive = settings.readerColorFilter?.isBookBackground == true || settings.readerColorWarmth > 0.05f,
+			isWarmBedtimePresetActive = settings.readerColorFilter?.isBookBackground == true,
 			sampleCoverUrl = extra.sampleCoverUrl,
 			isNeuralUpscaleSupported = pageUpscaleEngine.isSupported,
 			isNeuralUpscaleEnabled = neuralActive,

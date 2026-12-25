@@ -354,9 +354,7 @@ private fun SplitWipePreviewFrame(
 							}
 						}
 						.graphicsLayer {
-							if (rightRenderEffect != null) {
-								renderEffect = rightRenderEffect
-							}
+							renderEffect = rightRenderEffect
 						},
 				)
 			} else {
@@ -558,9 +556,7 @@ fun AiUpscalePreviewSheet(
 	}
 	val isUpscalingActive = activePreset != AiUpscalePreviewPreset.OFF ||
 		shaderConfig.isActive ||
-		isNeuralUpscaleEnabled ||
-		isAmoledNightMode ||
-		isAmbientGlowEnabled
+		isNeuralUpscaleEnabled
 
 	val socModel = remember { resolveDeviceSocLabel() }
 	val delegateStatus = remember(neuralAccelerator, activeDelegateLabel, isNeuralUpscaleSupported, socModel) {

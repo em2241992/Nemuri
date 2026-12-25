@@ -1930,7 +1930,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putString(KEY_NEURAL_WEBTOON_MODEL_ID, value) }
 
 	var readerColorWarmth: Float
-		get() = prefs.getFloat(KEY_CF_WARMTH, 0.45f).coerceIn(0f, 1f)
+		get() = prefs.getFloat(KEY_CF_WARMTH, 0f).coerceIn(0f, 1f)
 		set(value) = prefs.edit { putFloat(KEY_CF_WARMTH, value.coerceIn(0f, 1f)) }
 
 	var isReaderAmoledNightMode: Boolean
