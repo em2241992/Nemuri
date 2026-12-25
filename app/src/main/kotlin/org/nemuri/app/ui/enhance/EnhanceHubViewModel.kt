@@ -871,6 +871,17 @@ class EnhanceHubViewModel @Inject constructor(
 		}
 	}
 
+	fun resetVisualDefaults() {
+		settings.readerShaderMode = ReaderShaderPreset.OFF.key
+		settings.isReaderDescreenEnabled = false
+		settings.isReaderInkLevelsEnabled = false
+		settings.readerShaderStrength = 0.75f
+		settings.readerColorFilter = null
+		settings.readerColorWarmth = 0f
+		settings.isReaderAmoledNightMode = false
+		settings.isReaderAmbientGlowEnabled = false
+	}
+
 	// Inline 7-Model NPU Upscaler Studio
 	fun setNeuralUpscaleEnabled(enabled: Boolean) {
 		settings.isNeuralUpscaleEnabled = enabled

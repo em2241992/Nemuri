@@ -601,7 +601,7 @@ fun ExploreScreen(
 							}
 						}
 					}
-					items(uiState.languages, key = { it.code }) { lang ->
+					items(uiState.languages, key = { it.code }, contentType = { "language_row" }) { lang ->
 						Surface(
 							color = NemuriTheme.colors.surfaceElevated,
 							shape = sheetCardShape,
@@ -755,7 +755,7 @@ fun ExploreScreen(
 				verticalArrangement = Arrangement.spacedBy(8.dp),
 				contentPadding = PaddingValues(bottom = 12.dp),
 			) {
-				items(variants, key = { it.languageCode }) { variant ->
+				items(variants, key = { it.languageCode }, contentType = { "language_variant_row" }) { variant ->
 					val langShape = NemuriTheme.shapes.tileShape
 					Surface(
 						color = if (variant.isActive) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,

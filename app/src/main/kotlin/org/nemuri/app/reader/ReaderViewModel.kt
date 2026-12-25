@@ -742,7 +742,13 @@ class ReaderViewModel @Inject constructor(
 		}
 		val toPersist = normalized.takeUnless { it.isEmpty }
 		settings.readerColorFilter = toPersist
-		_uiState.update { it.copy(colorFilter = normalized, colorWarmth = nextWarmth) }
+		_uiState.update {
+			it.copy(
+				colorFilter = normalized,
+				hasPerMangaColorFilter = toPersist != null,
+				colorWarmth = nextWarmth,
+			)
+		}
 		val manga = _uiState.value.manga ?: return
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatching { mangaDataRepository.saveColorFilter(manga, toPersist) }
@@ -759,7 +765,13 @@ class ReaderViewModel @Inject constructor(
 		val updated = current.copy(isBookBackground = isWarm)
 		val toPersist = updated.takeUnless { it.isEmpty }
 		settings.readerColorFilter = toPersist
-		_uiState.update { it.copy(colorFilter = updated, colorWarmth = clamped) }
+		_uiState.update {
+			it.copy(
+				colorFilter = updated,
+				hasPerMangaColorFilter = toPersist != null,
+				colorWarmth = clamped,
+			)
+		}
 		val manga = _uiState.value.manga ?: return
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatching { mangaDataRepository.saveColorFilter(manga, toPersist) }
@@ -768,7 +780,13 @@ class ReaderViewModel @Inject constructor(
 
 	fun resetColorFilter() {
 		settings.readerColorFilter = null
-		_uiState.update { it.copy(colorFilter = ReaderColorFilter.EMPTY, colorWarmth = 0f) }
+		_uiState.update {
+			it.copy(
+				colorFilter = ReaderColorFilter.EMPTY,
+				hasPerMangaColorFilter = false,
+				colorWarmth = 0f,
+			)
+		}
 		val manga = _uiState.value.manga ?: return
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatching { mangaDataRepository.saveColorFilter(manga, null) }
@@ -2259,7 +2277,8 @@ class ReaderViewModel @Inject constructor(
 					activeMangaFlow.value = manga
 					MangaTransferCache.put(manga)
 					effectiveIncognito = extraIncognito || settings.isIncognitoModeEnabled(manga.isNsfw())
-					val savedColorFilter = runCatchingCancellable { mangaDataRepository.getColorFilter(manga.id) }.getOrNull()
+					val perMangaColorFilter = runCatchingCancellable { mangaDataRepository.getColorFilter(manga.id) }.getOrNull()
+					val savedColorFilter = perMangaColorFilter
 						?: settings.readerColorFilter
 						?: ReaderColorFilter.EMPTY
 					val restoredWarmth = when {
@@ -2284,6 +2303,7 @@ class ReaderViewModel @Inject constructor(
 					_uiState.update {
 						it.copy(
 							colorFilter = savedColorFilter,
+							hasPerMangaColorFilter = perMangaColorFilter != null,
 							colorWarmth = restoredWarmth,
 							chapterSortMode = effectiveSortMode,
 							coverGradientColors = coverGradient,

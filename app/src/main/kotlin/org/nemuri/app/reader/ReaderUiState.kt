@@ -84,6 +84,7 @@ data class ReaderUiState(
 	val chapterSortMode: ReaderChapterSortMode = ReaderChapterSortMode.SOURCE,
 	val pagesGridColumns: Int = 3,
 	val colorFilter: ReaderColorFilter = ReaderColorFilter.EMPTY,
+	val hasPerMangaColorFilter: Boolean = false,
 	val colorWarmth: Float = 0f,
 	val isAutoScrollEnabled: Boolean = false,
 	val isAutoScrollPaused: Boolean = false,

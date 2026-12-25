@@ -507,11 +507,20 @@ fun ReaderEnhanceSheet(
 								horizontalArrangement = Arrangement.spacedBy(8.dp),
 							) {
 								Icon(Icons.Default.Palette, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
-								Text(
-									text = "Color Correction & Image Filter",
-									style = MaterialTheme.typography.labelLarge,
-									color = NemuriTheme.colors.textPrimary,
-								)
+								Column {
+									Text(
+										text = "Color Correction & Image Filter",
+										style = MaterialTheme.typography.labelLarge,
+										color = NemuriTheme.colors.textPrimary,
+									)
+									if (uiState.hasPerMangaColorFilter || isColorCorrectionActive) {
+										Text(
+											text = if (uiState.hasPerMangaColorFilter) "Saved for this title" else "Global default",
+											style = MaterialTheme.typography.labelSmall,
+											color = if (uiState.hasPerMangaColorFilter) primary else NemuriTheme.colors.textMuted,
+										)
+									}
+								}
 							}
 							Icon(
 								imageVector = if (showColorFilterControls) Icons.Default.ExpandLess else Icons.Default.ExpandMore,

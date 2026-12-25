@@ -42,13 +42,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +77,7 @@ import org.nemuri.app.ui.components.NemuriListNavigationOverlay
 import org.nemuri.app.ui.components.NemuriListSkeleton
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.NemuriTopSearchHeader
+import org.nemuri.app.ui.components.SnappingSwipeRow
 import org.nemuri.app.ui.components.listDragRangeSelect
 import org.nemuri.app.ui.components.rememberNemuriScrollAdapter
 import org.nemuri.app.ui.components.rememberRootTabBottomPadding
@@ -315,77 +313,15 @@ fun HistoryScreen(
 											modifier = Modifier.fillMaxWidth(),
 										)
 									}
-									if (!layoutPrefs.isSwipeActionsEnabled || isSelectionMode) {
-										Box(modifier = Modifier.animateItem()) {
-											rowContent()
-										}
-									} else {
-										val dismissState = remember(item.manga.id, item.history.updatedAt) {
-											androidx.compose.material3.SwipeToDismissBoxState(
-												initialValue = SwipeToDismissBoxValue.Settled,
-												positionalThreshold = { it * 0.5f },
-											)
-										}
-										SwipeToDismissBox(
-											state = dismissState,
-											modifier = Modifier.animateItem(),
-											enableDismissFromStartToEnd = false,
-											enableDismissFromEndToStart = true,
-											onDismiss = { target ->
-												if (target == SwipeToDismissBoxValue.EndToStart) {
-													viewModel.removeEntry(item.manga)
-												}
-											},
-											backgroundContent = {
-												val isActiveSwipe = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart ||
-													dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
-												Box(
-													modifier = Modifier
-														.fillMaxSize()
-														.clip(NemuriTheme.shape(safeRowCorner.dp))
-														.background(
-															if (isActiveSwipe) {
-																NemuriTheme.colors.danger.copy(alpha = 0.24f)
-															} else {
-																Color.Transparent
-															},
-														)
-														.border(
-															width = 1.dp,
-															color = if (isActiveSwipe) {
-																NemuriTheme.colors.danger.copy(alpha = 0.55f)
-															} else {
-																Color.Transparent
-															},
-															shape = NemuriTheme.shape(safeRowCorner.dp),
-														)
-														.padding(horizontal = 20.dp),
-													contentAlignment = Alignment.CenterEnd,
-												) {
-													if (isActiveSwipe) {
-														Row(
-															verticalAlignment = Alignment.CenterVertically,
-															horizontalArrangement = Arrangement.spacedBy(6.dp),
-														) {
-															Text(
-																text = "Remove",
-																style = MaterialTheme.typography.labelMedium,
-																fontWeight = FontWeight.Bold,
-																color = NemuriTheme.colors.danger,
-															)
-															Icon(
-																imageVector = Icons.Default.DeleteOutline,
-																contentDescription = "Remove from history",
-																tint = NemuriTheme.colors.danger,
-																modifier = Modifier.size(20.dp),
-															)
-														}
-													}
-												}
-											},
-										) {
-											rowContent()
-										}
+									SnappingSwipeRow(
+										modifier = Modifier.animateItem(),
+										enabled = layoutPrefs.isSwipeActionsEnabled && !isSelectionMode,
+										leftLabel = "Remove",
+										leftIcon = Icons.Default.DeleteOutline,
+										leftTint = NemuriTheme.colors.danger,
+										onSwipeLeft = { viewModel.removeEntry(item.manga) },
+									) {
+										rowContent()
 									}
 								}
 							}

@@ -15,6 +15,7 @@ import androidx.compose.material3.SliderDefaults
 import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -185,6 +186,21 @@ internal fun LazyListScope.shadersAndPageTabContent(
 				checked = uiState.isReaderAmbientGlowEnabled,
 				onCheckedChange = viewModel::setReaderAmbientGlowEnabled,
 			)
+			SettingsRowDivider()
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.clickable(onClick = viewModel::resetVisualDefaults)
+					.padding(horizontal = 14.dp, vertical = 12.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.Center,
+			) {
+				Text(
+					text = "Reset Visual Defaults",
+					style = MaterialTheme.typography.labelLarge,
+					color = NemuriTheme.colors.cyan,
+				)
+			}
 		}
 	}
 
