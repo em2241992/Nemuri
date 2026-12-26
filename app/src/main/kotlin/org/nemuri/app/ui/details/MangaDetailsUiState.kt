@@ -147,4 +147,16 @@ data class MangaDetailsUiState(
 	val unreadChaptersCount: Int = 0,
 	val primaryChapterShortLabel: String? = null,
 	val hasCustomCoverOverride: Boolean = false,
+	val altTitleEntries: List<MangaAltTitleItem> = emptyList(),
+	val hasCustomTitleOverride: Boolean = false,
+	val originalSourceTitle: String = "",
+	val isFetchingAliases: Boolean = false,
+)
+
+@Immutable
+data class MangaAltTitleItem(
+	val title: String,
+	val normalizedSlug: String,
+	val language: String,
+	val origin: String,
 )

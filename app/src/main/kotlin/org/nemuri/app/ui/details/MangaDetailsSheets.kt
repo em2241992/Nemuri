@@ -162,6 +162,9 @@ internal fun MangaDetailsModalsAndSheets(
 	onDismissResonanceDialog: () -> Unit,
 	showTitleActionsDialog: Boolean,
 	onDismissTitleActionsDialog: () -> Unit,
+	showAltTitlesSheet: Boolean,
+	onShowAltTitlesSheet: () -> Unit,
+	onDismissAltTitlesSheet: () -> Unit,
 	showWhereWasIDialog: Boolean,
 	onDismissWhereWasIDialog: () -> Unit,
 	showDownloadSheet: Boolean,
@@ -463,6 +466,37 @@ internal fun MangaDetailsModalsAndSheets(
 						.fillMaxWidth()
 						.clip(rowShape)
 						.clickable {
+							NemuriHaptics.click(context)
+							onDismissTitleActionsDialog()
+							onShowAltTitlesSheet()
+						},
+				) {
+					Row(
+						modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(12.dp),
+					) {
+						Icon(
+							imageVector = Icons.Default.SwapVert,
+							contentDescription = null,
+							tint = NemuriTheme.colors.healthy,
+							modifier = Modifier.size(18.dp),
+						)
+						Text(
+							text = "Alternative Titles & Display Name",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = NemuriTheme.colors.textPrimary,
+						)
+					}
+				}
+				Surface(
+					color = NemuriTheme.colors.surfaceElevated,
+					shape = rowShape,
+					modifier = Modifier
+						.fillMaxWidth()
+						.clip(rowShape)
+						.clickable {
 							onDismissTitleActionsDialog()
 							onCopyTextWithFeedback("Manga title", uiState.title, "Copied title to clipboard")
 						},
@@ -521,6 +555,18 @@ internal fun MangaDetailsModalsAndSheets(
 				}
 			}
 		}
+	}
+
+	if (showAltTitlesSheet) {
+		ManageAltTitlesSheet(
+			uiState = uiState,
+			onDismiss = onDismissAltTitlesSheet,
+			onFetchSmartAliases = viewModel::fetchSmartAliasesNow,
+			onAddCustomAltTitle = viewModel::addCustomAltTitle,
+			onRemoveAltTitle = viewModel::removeAltTitle,
+			onSetPreferredTitle = viewModel::setPreferredDisplayTitle,
+			onSearchAlias = onOpenGlobalSearch,
+		)
 	}
 
 	if (showWhereWasIDialog) {

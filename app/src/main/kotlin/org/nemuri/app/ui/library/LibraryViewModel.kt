@@ -54,6 +54,8 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaState
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.koitharu.kotatsu.tracker.work.TrackWorker
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.crosswalk.SmartAliasHelper
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 
@@ -129,6 +131,7 @@ private data class LibrarySupplementary(
 	val newChaptersByManga: Map<Long, Int>,
 	val downloadedIds: Set<Long>,
 	val isTrackerRunning: Boolean,
+	val aliasesByManga: Map<Long, List<String>> = emptyMap(),
 )
 
 private data class LibraryCategoryCache(
@@ -148,6 +151,7 @@ class LibraryViewModel @Inject constructor(
 	private val trackScheduler: TrackWorker.Scheduler,
 	private val appUpdateRepository: AppUpdateRepository,
 	private val storyResonanceUseCase: StoryResonanceUseCase,
+	private val crosswalkResolver: CrosswalkResolver,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -237,8 +241,11 @@ class LibraryViewModel @Inject constructor(
 			.map { rows -> rows.associate { it.mangaId to it.chaptersNew } },
 		db.getLocalMangaIndexDao().observeAllMangaIds()
 			.map { ids -> ids.toHashSet() },
-		trackScheduler.observeIsRunning(),
-	) { (categories, totalCount, catCounts), progress, newChapters, downloaded, running ->
+		combine(
+			trackScheduler.observeIsRunning(),
+			crosswalkResolver.observeLibrarySearchAliasMap(),
+		) { running, aliases -> running to aliases },
+	) { (categories, totalCount, catCounts), progress, newChapters, downloaded, (running, aliases) ->
 		LibrarySupplementary(
 			categories = categories,
 			categoryCounts = catCounts,
@@ -247,6 +254,7 @@ class LibraryViewModel @Inject constructor(
 			newChaptersByManga = newChapters,
 			downloadedIds = downloaded,
 			isTrackerRunning = running,
+			aliasesByManga = aliases,
 		)
 	}.shareIn(
 		scope = viewModelScope,
@@ -267,6 +275,7 @@ class LibraryViewModel @Inject constructor(
 		result = 31 * result + supp.progressByManga.hashCode()
 		result = 31 * result + supp.newChaptersByManga.hashCode()
 		result = 31 * result + supp.downloadedIds.hashCode()
+		result = 31 * result + supp.aliasesByManga.hashCode()
 		result = 31 * result + resonanceHits.hashCode()
 		return result
 	}
@@ -279,9 +288,12 @@ class LibraryViewModel @Inject constructor(
 	): Pair<List<LibraryMangaItem>, Boolean> {
 		val hasResonanceMatches = queryTrimmed.isNotEmpty() && resonanceHits.isNotEmpty()
 		val filtered = list.filter { manga ->
-			queryTrimmed.isEmpty() ||
-				manga.title.contains(queryTrimmed, ignoreCase = true) ||
-				manga.altTitles.any { it.contains(queryTrimmed, ignoreCase = true) } ||
+			SmartAliasHelper.matchesQueryLocally(
+				query = queryTrimmed,
+				title = manga.title,
+				altTitles = manga.altTitles,
+				extraAliases = supp.aliasesByManga[manga.id].orEmpty(),
+			) ||
 				manga.authors.any { it.contains(queryTrimmed, ignoreCase = true) } ||
 				manga.tags.any { it.title.contains(queryTrimmed, ignoreCase = true) } ||
 				manga.id in resonanceHits

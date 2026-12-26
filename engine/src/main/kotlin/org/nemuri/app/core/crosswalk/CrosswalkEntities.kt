@@ -95,3 +95,71 @@ data class BridgeSourceMangaEntity(
 	@ColumnInfo(name = "linked_at")
 	val linkedAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(
+	tableName = "manga_alt_titles",
+	primaryKeys = ["manga_id", "normalized_slug"],
+	foreignKeys = [
+		ForeignKey(
+			entity = MangaEntity::class,
+			parentColumns = ["manga_id"],
+			childColumns = ["manga_id"],
+			onDelete = ForeignKey.CASCADE,
+		),
+	],
+	indices = [
+		Index(value = ["manga_id"]),
+		Index(value = ["normalized_slug"]),
+	],
+)
+data class MangaAltTitleEntity(
+	@ColumnInfo(name = "manga_id")
+	val mangaId: Long,
+	@ColumnInfo(name = "normalized_slug")
+	val normalizedSlug: String,
+	@ColumnInfo(name = "title")
+	val title: String,
+	@ColumnInfo(name = "language")
+	val language: String = "und",
+	@ColumnInfo(name = "origin")
+	val origin: String = ORIGIN_SOURCE,
+	@ColumnInfo(name = "created_at")
+	val createdAt: Long = System.currentTimeMillis(),
+) {
+	companion object {
+		const val ORIGIN_SOURCE = "source"
+		const val ORIGIN_CROSSWALK = "crosswalk"
+		const val ORIGIN_USER = "user"
+	}
+}
+
+@Entity(
+	tableName = "title_alias_cache",
+	indices = [
+		Index(value = ["query_slug"], unique = true),
+		Index(value = ["updated_at"]),
+	],
+)
+data class TitleAliasCacheEntity(
+	@PrimaryKey(autoGenerate = true)
+	@ColumnInfo(name = "cache_id")
+	val cacheId: Long = 0L,
+	@ColumnInfo(name = "query_slug")
+	val querySlug: String,
+	@ColumnInfo(name = "title_english")
+	val titleEnglish: String? = null,
+	@ColumnInfo(name = "title_romaji")
+	val titleRomaji: String? = null,
+	@ColumnInfo(name = "title_native")
+	val titleNative: String? = null,
+	@ColumnInfo(name = "aliases_joined")
+	val aliasesJoined: String = "",
+	@ColumnInfo(name = "anilist_id")
+	val anilistId: Long? = null,
+	@ColumnInfo(name = "mal_id")
+	val malId: Long? = null,
+	@ColumnInfo(name = "mangadex_uuid")
+	val mangadexUuid: String? = null,
+	@ColumnInfo(name = "updated_at")
+	val updatedAt: Long = System.currentTimeMillis(),
+)

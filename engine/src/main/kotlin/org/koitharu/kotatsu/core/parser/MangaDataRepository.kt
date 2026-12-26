@@ -260,7 +260,12 @@ class MangaDataRepository @Inject constructor(
 		val sourceManga = manga.withoutAppliedOverride(existing, override)
 		val tags = sourceManga.tags.toEntities()
 		db.getTagsDao().upsert(tags)
-		val entity = sourceManga.toEntity().copy(
+		val incomingEntity = sourceManga.toEntity()
+		val entity = incomingEntity.copy(
+			altTitles = org.nemuri.app.core.crosswalk.SmartAliasHelper.mergeAltTitleStrings(
+				existing?.altTitles,
+				incomingEntity.altTitles,
+			),
 			detailsUpdatedAt = if (detailsFetched) System.currentTimeMillis() else existing?.detailsUpdatedAt ?: 0L,
 		)
 		mangaDao.upsert(entity, tags)

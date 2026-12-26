@@ -154,7 +154,7 @@ fun EnhanceHubScreen(
 		listOf(
 			EnhanceHubJumpEntry("ReSource • Mass Source Swap", "Care • Batch swap dead or slow sources", EnhanceHubTab.LIBRARY_CARE, onOpenBrokenSources),
 			EnhanceHubJumpEntry("Duplicate Scanner", "Care • Merge exact duplicates & editions", EnhanceHubTab.LIBRARY_CARE, onOpenDuplicates),
-			EnhanceHubJumpEntry("Crosswalk Indexer", "Care • Canonical title normalization & links", EnhanceHubTab.LIBRARY_CARE),
+			EnhanceHubJumpEntry("Crosswalk & Smart Aliases", "Care • Title normalization, alias capture & enrichment", EnhanceHubTab.LIBRARY_CARE),
 			EnhanceHubJumpEntry("Hiatus Monitor", "Care • Dormant series & return alerts", EnhanceHubTab.LIBRARY_CARE),
 			EnhanceHubJumpEntry("Storage & Cache Quota", "Care • Trim NPU, Page & Cover caches", EnhanceHubTab.LIBRARY_CARE),
 			EnhanceHubJumpEntry("Reading Stats & Streaks", "Overview • Session history & page telemetry", EnhanceHubTab.OVERVIEW, onOpenStats),

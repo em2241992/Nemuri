@@ -67,6 +67,7 @@ import org.koitharu.kotatsu.core.db.migrations.Migration40To41
 import org.koitharu.kotatsu.core.db.migrations.Migration41To42
 import org.koitharu.kotatsu.core.db.migrations.Migration42To43
 import org.koitharu.kotatsu.core.db.migrations.Migration43To44
+import org.koitharu.kotatsu.core.db.migrations.Migration44To45
 import org.koitharu.kotatsu.core.db.migrations.Migration2To3
 import org.koitharu.kotatsu.core.db.migrations.Migration3To4
 import org.koitharu.kotatsu.core.db.migrations.Migration4To5
@@ -100,10 +101,12 @@ import org.koitharu.kotatsu.tracker.data.TracksDao
 import org.nemuri.app.core.config.NemuriTuningDefaults
 import org.nemuri.app.core.crosswalk.BridgeSourceMangaEntity
 import org.nemuri.app.core.crosswalk.CrosswalkDao
+import org.nemuri.app.core.crosswalk.MangaAltTitleEntity
 import org.nemuri.app.core.crosswalk.MasterCrosswalkEntity
 import org.nemuri.app.core.crosswalk.MasterCrosswalkFtsEntity
+import org.nemuri.app.core.crosswalk.TitleAliasCacheEntity
 
-const val DATABASE_VERSION = 44
+const val DATABASE_VERSION = 45
 
 @Database(
 	entities = [
@@ -113,7 +116,7 @@ const val DATABASE_VERSION = 44
 		MangaSourceEntity::class, StatsEntity::class, LocalMangaIndexEntity::class,
 		SyncRowEntity::class, SyncPrefEntity::class, SyncRemoteEntity::class, MangaAiRecapEntity::class,
 		MasterCrosswalkEntity::class, MasterCrosswalkFtsEntity::class, BridgeSourceMangaEntity::class,
-		MihonChapterMemoEntity::class,
+		MihonChapterMemoEntity::class, MangaAltTitleEntity::class, TitleAliasCacheEntity::class,
 	],
 	version = DATABASE_VERSION,
 )
@@ -202,6 +205,7 @@ fun getDatabaseMigrations(context: Context): Array<Migration> = arrayOf(
 	Migration41To42(),
 	Migration42To43(),
 	Migration43To44(),
+	Migration44To45(),
 )
 
 fun MangaDatabase(context: Context): MangaDatabase = Room

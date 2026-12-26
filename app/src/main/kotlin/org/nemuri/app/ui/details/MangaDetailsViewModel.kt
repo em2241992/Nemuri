@@ -65,7 +65,9 @@ import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.network.BaseHttpClient
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
+import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ChaptersSortOrder
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
@@ -110,6 +112,7 @@ import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.nemuri.app.core.cover.CoverRestoreResult
 import org.nemuri.app.core.cover.CoverVaultManager
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.NemuriToastManager
 import java.io.File
@@ -151,6 +154,8 @@ class MangaDetailsViewModel @Inject constructor(
 	private val downloadScheduler: DownloadWorker.Scheduler,
 	private val localMangaRepository: LocalMangaRepository,
 	private val mangaRepositoryFactory: MangaRepository.Factory,
+	private val mangaDataRepository: MangaDataRepository,
+	private val crosswalkResolver: CrosswalkResolver,
 	private val bookmarksRepository: BookmarksRepository,
 	private val duplicatesUseCaseProvider: Provider<DuplicatesUseCase>,
 	private val migrateUseCaseProvider: Provider<MigrateUseCase>,
@@ -201,6 +206,7 @@ class MangaDetailsViewModel @Inject constructor(
 	private val translationStateFlow = MutableStateFlow(SynopsisTranslationState())
 	private val sessionIncognitoFlow = MutableStateFlow(false)
 	private val syncingTrackersFlow = MutableStateFlow(false)
+	private val fetchingAliasesFlow = MutableStateFlow(false)
 	private var recapJob: Job? = null
 	private var smartPrefetchJob: Job? = null
 	private var recapPrefetchObserverJob: Job? = null
@@ -713,6 +719,7 @@ class MangaDetailsViewModel @Inject constructor(
 				addWithDuplicateCheck(manga, category)
 			} else {
 				favouritesRepository.addToCategory(category.id, listOf(manga))
+				captureAliasesAsync(manga)
 				toastManager.show("Added to ${category.title}")
 			}
 		}
@@ -738,6 +745,7 @@ class MangaDetailsViewModel @Inject constructor(
 			}
 		}
 		favouritesRepository.addToCategory(category.id, listOf(manga))
+		captureAliasesAsync(manga)
 		toastManager.show("Added to ${category.title}")
 	}
 
@@ -750,6 +758,7 @@ class MangaDetailsViewModel @Inject constructor(
 		duplicatePromptFlow.value = null
 		viewModelScope.launch(Dispatchers.IO) {
 			favouritesRepository.addToCategory(prompt.targetCategory.id, listOf(prompt.incoming))
+			captureAliasesAsync(prompt.incoming)
 			toastManager.show("Added to ${prompt.targetCategory.title}")
 		}
 	}
@@ -762,7 +771,16 @@ class MangaDetailsViewModel @Inject constructor(
 				settings.ignoreDuplicatePair(prompt.incoming.id, dup.manga.id)
 			}
 			favouritesRepository.addToCategory(prompt.targetCategory.id, listOf(prompt.incoming))
+			captureAliasesAsync(prompt.incoming)
 			toastManager.show("Kept both & ignored duplicate pair")
+		}
+	}
+
+	private fun captureAliasesAsync(manga: Manga) {
+		viewModelScope.launch(Dispatchers.IO) {
+			runCatchingCancellable {
+				crosswalkResolver.captureAliasesForManga(manga)
+			}
 		}
 	}
 
@@ -1109,6 +1127,7 @@ class MangaDetailsViewModel @Inject constructor(
 					addWithDuplicateCheck(manga, created)
 				} else {
 					favouritesRepository.addToCategory(created.id, listOf(manga))
+					captureAliasesAsync(manga)
 					toastManager.show("Added to \"${created.title}\"")
 				}
 			} else {
@@ -1581,12 +1600,35 @@ class MangaDetailsViewModel @Inject constructor(
 				isFavouritesQuickAddEnabled = settings.isFavouritesQuickAddEnabled,
 			)
 		}.combine(
-			databaseProvider.get().getPreferencesDao().observe(mangaId)
-				.map { !it?.coverUrlOverride.isNullOrEmpty() }
-				.catch { emit(false) }
-				.distinctUntilChanged(),
-		) { meta, hasCustomCover ->
-			meta.copy(hasCustomCoverOverride = hasCustomCover)
+			combine(
+				databaseProvider.get().getPreferencesDao().observe(mangaId)
+					.map { (!it?.coverUrlOverride.isNullOrEmpty()) to (!it?.titleOverride.isNullOrEmpty()) }
+					.catch { emit(false to false) }
+					.distinctUntilChanged(),
+				crosswalkResolver.observeAltTitlesForManga(mangaId)
+					.map { entities ->
+						entities.map { entity ->
+							MangaAltTitleItem(
+								title = entity.title,
+								normalizedSlug = entity.normalizedSlug,
+								language = entity.language,
+								origin = entity.origin,
+							)
+						}
+					}
+					.catch { emit(emptyList()) }
+					.distinctUntilChanged(),
+				fetchingAliasesFlow,
+			) { overrideFlags, altEntries, isFetching ->
+				Triple(overrideFlags, altEntries, isFetching)
+			},
+		) { meta, (overrideFlags, altEntries, isFetching) ->
+			meta.copy(
+				hasCustomCoverOverride = overrideFlags.first,
+				hasCustomTitleOverride = overrideFlags.second,
+				altTitleEntries = altEntries,
+				isFetchingAliases = isFetching,
+			)
 		}
 
 		auxiliaryJob = viewModelScope.launch {
@@ -1752,7 +1794,8 @@ class MangaDetailsViewModel @Inject constructor(
 					manga = manga,
 					details = details,
 					title = manga?.title.orEmpty(),
-					altTitle = manga?.altTitles?.firstOrNull { it.isNotBlank() && it != manga.title },
+					altTitle = meta.altTitleEntries.firstOrNull { it.title.isNotBlank() && it.title != manga?.title }?.title
+						?: manga?.altTitles?.firstOrNull { it.isNotBlank() && it != manga.title },
 					coverUrl = details?.coverUrl(preferLarge = !settings.isBackdropEnabled) ?: manga?.coverUrl,
 					backdropUrl = details?.backdropUrl ?: manga?.largeCoverUrl ?: manga?.coverUrl,
 					sourceTitle = manga?.source?.getTitle(context).orEmpty(),
@@ -1820,6 +1863,10 @@ class MangaDetailsViewModel @Inject constructor(
 					unreadChaptersCount = unreadChaptersCount,
 					primaryChapterShortLabel = primaryChapterShortLabel,
 					hasCustomCoverOverride = meta.hasCustomCoverOverride,
+					altTitleEntries = meta.altTitleEntries,
+					hasCustomTitleOverride = meta.hasCustomTitleOverride,
+					originalSourceTitle = details?.sourceManga?.title.orEmpty(),
+					isFetchingAliases = meta.isFetchingAliases,
 				)
 			}.flowOn(Dispatchers.Default)
 
@@ -1924,6 +1971,79 @@ class MangaDetailsViewModel @Inject constructor(
 				retry(force = false)
 			}.onFailure { err ->
 				toastManager.show(err.localizedMessage ?: "Failed to reset custom cover")
+			}
+		}
+	}
+
+	fun addCustomAltTitle(alias: String) {
+		val mangaId = boundMangaId
+		if (mangaId == 0L) return
+		viewModelScope.launch(Dispatchers.IO) {
+			val saved = runCatchingCancellable {
+				crosswalkResolver.addCustomAltTitle(mangaId, alias)
+			}.getOrDefault(false)
+			toastManager.show(if (saved) "Added alternative title" else "Already saved")
+		}
+	}
+
+	fun removeAltTitle(normalizedSlug: String) {
+		val mangaId = boundMangaId
+		if (mangaId == 0L) return
+		viewModelScope.launch(Dispatchers.IO) {
+			val removed = runCatchingCancellable {
+				crosswalkResolver.removeAltTitle(mangaId, normalizedSlug)
+			}.getOrDefault(false)
+			if (removed) {
+				toastManager.show("Removed alternative title")
+			}
+		}
+	}
+
+	fun fetchSmartAliasesNow() {
+		if (fetchingAliasesFlow.value) return
+		val manga = rawDetailsFlow.value?.sourceManga ?: _uiState.value.manga ?: return
+		viewModelScope.launch(Dispatchers.IO) {
+			fetchingAliasesFlow.value = true
+			try {
+				val added = runCatchingCancellable {
+					crosswalkResolver.captureAliasesForManga(
+						manga = manga,
+						allowRemote = true,
+						forceRemote = true,
+					)
+				}.getOrDefault(0)
+				toastManager.show(
+					if (added > 0) {
+						"Added $added alternative title(s)"
+					} else {
+						"All known aliases already saved"
+					},
+				)
+			} finally {
+				fetchingAliasesFlow.value = false
+			}
+		}
+	}
+
+	fun setPreferredDisplayTitle(newTitle: String?) {
+		val sourceManga = rawDetailsFlow.value?.sourceManga ?: _uiState.value.manga ?: return
+		viewModelScope.launch(Dispatchers.IO) {
+			runCatchingCancellable {
+				val currentOverride = mangaDataRepository.getOverride(sourceManga.id)
+				val cleaned = newTitle?.trim()?.takeIf(String::isNotEmpty)
+				val nextOverride = (currentOverride ?: MangaOverride(
+					coverUrl = null,
+					title = null,
+					description = null,
+					contentRating = null,
+				)).copy(title = cleaned)
+				val applied = mangaDataRepository.setOverride(sourceManga, nextOverride)
+				rawDetailsFlow.update { it?.withOverride(applied) }
+				cleaned
+			}.onSuccess { cleaned ->
+				toastManager.show(if (cleaned != null) "Updated display title" else "Reset to default title")
+			}.onFailure { err ->
+				toastManager.show(err.localizedMessage ?: "Failed to update display title")
 			}
 		}
 	}
@@ -2070,6 +2190,9 @@ class MangaDetailsViewModel @Inject constructor(
 		val linkedTrackers: List<ScrobblingInfo> = emptyList(),
 		val isSyncingTrackers: Boolean = false,
 		val hasCustomCoverOverride: Boolean = false,
+		val altTitleEntries: List<MangaAltTitleItem> = emptyList(),
+		val hasCustomTitleOverride: Boolean = false,
+		val isFetchingAliases: Boolean = false,
 	)
 
 	private data class RecapMetaBundle(

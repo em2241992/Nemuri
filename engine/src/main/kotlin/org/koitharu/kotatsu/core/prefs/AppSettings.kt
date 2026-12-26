@@ -1977,6 +1977,14 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getLong(KEY_CROSSWALK_LAST_SYNC_MS, 0L)
 		set(value) = prefs.edit { putLong(KEY_CROSSWALK_LAST_SYNC_MS, value) }
 
+	var isSmartSearchAliasesEnabled: Boolean
+		get() = prefs.getBoolean(KEY_SMART_SEARCH_ALIASES_ENABLED, true)
+		set(value) = prefs.edit { putBoolean(KEY_SMART_SEARCH_ALIASES_ENABLED, value) }
+
+	var isAutoCaptureAliasesOnAddEnabled: Boolean
+		get() = prefs.getBoolean(KEY_AUTO_CAPTURE_ALIASES_ON_ADD, true)
+		set(value) = prefs.edit { putBoolean(KEY_AUTO_CAPTURE_ALIASES_ON_ADD, value) }
+
 	fun getMangaListBadges(): Int {
 		val raw = prefs.getStringSet(KEY_MANGA_LIST_BADGES, mangaListBadgesDefault).orEmpty()
 		var result = 0
@@ -2379,6 +2387,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_LOCAL_LLM_RAM_RESIDENCY = "local_llm_ram_residency"
 		const val KEY_WHERE_WAS_I_PREFETCH_MODE = "where_was_i_prefetch_mode"
 		const val KEY_CROSSWALK_LAST_SYNC_MS = "crosswalk_last_sync_ms"
+		const val KEY_SMART_SEARCH_ALIASES_ENABLED = "smart_search_aliases_enabled"
+		const val KEY_AUTO_CAPTURE_ALIASES_ON_ADD = "auto_capture_aliases_on_add"
 		const val KEY_MIGRATION_TARGET_ORDER = "nemuri_migration_target_order"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")

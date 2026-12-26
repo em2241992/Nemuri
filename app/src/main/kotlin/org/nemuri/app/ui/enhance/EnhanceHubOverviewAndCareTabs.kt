@@ -400,21 +400,36 @@ internal fun LazyListScope.libraryCareTabContent(
 				val diagnosticsLine = if (uiState.libraryCount == 0) {
 					"Your library is currently empty — add manga to link titles"
 				} else {
-					"Linked ${uiState.crosswalkLinkedMangaCount} of ${uiState.libraryCount} library titles • ${uiState.crosswalkCrossSourceGroups} cross-source duplicate groups"
+					"Linked ${uiState.crosswalkLinkedMangaCount} of ${uiState.libraryCount} titles • ${uiState.crosswalkCrossSourceGroups} cross-source groups • ${uiState.crosswalkStoredAliasesCount} saved aliases"
 				}
 				Text(
-					text = if (uiState.isSyncingCrosswalk && uiState.crosswalkStatusMessage.isNotBlank()) {
+					text = if ((uiState.isSyncingCrosswalk || uiState.isEnrichingCrosswalkAliases) && uiState.crosswalkStatusMessage.isNotBlank()) {
 						uiState.crosswalkStatusMessage
 					} else {
 						diagnosticsLine
 					},
 					style = MaterialTheme.typography.bodySmall,
-					color = if (uiState.isSyncingCrosswalk) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+					color = if (uiState.isSyncingCrosswalk || uiState.isEnrichingCrosswalkAliases) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+				)
+
+				SettingsRowDivider()
+				SettingsToggleRow(
+					title = "Smart Cross-Language Search",
+					subtitle = "Auto-resolve English, Romaji, Japanese & (Webcomic) aliases via AniList & MangaDex on search",
+					checked = uiState.isSmartSearchAliasesEnabled,
+					onCheckedChange = viewModel::setSmartSearchAliasesEnabled,
+				)
+				SettingsRowDivider()
+				SettingsToggleRow(
+					title = "Capture Aliases on Add to Library",
+					subtitle = "Save source & cross-language titles permanently when adding manga to your library",
+					checked = uiState.isAutoCaptureAliasesOnAddEnabled,
+					onCheckedChange = viewModel::setAutoCaptureAliasesOnAddEnabled,
 				)
 
 				Button(
 					onClick = { viewModel.matchAndLinkCrosswalkTitles() },
-					enabled = !uiState.isSyncingCrosswalk,
+					enabled = !uiState.isSyncingCrosswalk && !uiState.isEnrichingCrosswalkAliases,
 					colors = ButtonDefaults.buttonColors(
 						containerColor = NemuriTheme.colors.cyan,
 						contentColor = NemuriTheme.colors.onCyan,
@@ -436,6 +451,30 @@ internal fun LazyListScope.libraryCareTabContent(
 						Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
 						Spacer(Modifier.width(8.dp))
 						Text("Match & Link Library Titles", fontWeight = FontWeight.Bold)
+					}
+				}
+
+				OutlinedButton(
+					onClick = { viewModel.enrichLibraryCrosswalkAliases() },
+					enabled = !uiState.isSyncingCrosswalk && !uiState.isEnrichingCrosswalkAliases && uiState.libraryCount > 0,
+					border = BorderStroke(1.dp, NemuriTheme.colors.cyan.copy(alpha = 0.55f)),
+					shape = NemuriTheme.shape(12.dp),
+					modifier = Modifier
+						.fillMaxWidth()
+						.height(42.dp),
+				) {
+					if (uiState.isEnrichingCrosswalkAliases) {
+						CircularProgressIndicator(
+							color = NemuriTheme.colors.cyan,
+							strokeWidth = 2.dp,
+							modifier = Modifier.size(16.dp),
+						)
+						Spacer(Modifier.width(8.dp))
+						Text("Enriching Missing Aliases…", color = NemuriTheme.colors.cyan, fontWeight = FontWeight.SemiBold)
+					} else {
+						Icon(Icons.Default.Hub, contentDescription = null, tint = NemuriTheme.colors.cyan, modifier = Modifier.size(17.dp))
+						Spacer(Modifier.width(8.dp))
+						Text("Enrich Missing Library Aliases", color = NemuriTheme.colors.cyan, fontWeight = FontWeight.SemiBold)
 					}
 				}
 			}

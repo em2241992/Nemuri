@@ -1,4 +1,4 @@
-﻿package org.nemuri.app.ui.explore
+package org.nemuri.app.ui.explore
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -294,7 +294,7 @@ fun GlobalSearchScreen(
 				horizontalArrangement = Arrangement.spacedBy(6.dp),
 			) {
 				Text(
-					text = "Aliases:",
+					text = "Smart Aliases:",
 					style = MaterialTheme.typography.labelSmall,
 					color = NemuriTheme.colors.textMuted,
 				)
@@ -597,6 +597,21 @@ fun GlobalSearchScreen(
 										color = NemuriTheme.colors.cyan,
 										fontSizeSp = 8.5f,
 										modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+									)
+								}
+							}
+							if (section.matchedAlias != null) {
+								Surface(
+									color = NemuriTheme.colors.tealContainer,
+									shape = NemuriTheme.shape(5.dp),
+								) {
+									Text(
+										text = "via ${section.matchedAlias}",
+										style = MaterialTheme.typography.labelSmall,
+										color = NemuriTheme.colors.cyan,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+										modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
 									)
 								}
 							}

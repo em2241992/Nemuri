@@ -160,10 +160,11 @@ class SearchV2Helper @AssistedInject constructor(
 			SearchKind.SIMPLE,
 			SearchKind.TITLE -> {
 				val scored = map { m ->
-					val score = minOf(
-						m.title.levenshteinDistance(query),
-						m.altTitles.firstOrNull()?.levenshteinDistance(query) ?: Int.MAX_VALUE,
-					)
+					var score = m.title.levenshteinDistance(query)
+					for (alt in m.altTitles) {
+						val altScore = alt.levenshteinDistance(query)
+						if (altScore < score) score = altScore
+					}
 					m to score
 				}.sortedBy { it.second }
 				clear()
@@ -203,7 +204,7 @@ class SearchV2Helper @AssistedInject constructor(
 
 
 	private fun Manga.matches(query: String, threshold: Float): Boolean {
-		return matchesTitles(title, query, threshold) || matchesTitles(altTitles.firstOrNull(), query, threshold)
+		return matchesTitles(title, query, threshold) || altTitles.any { matchesTitles(it, query, threshold) }
 	}
 
 	private fun matchesTitles(a: String?, b: String?, threshold: Float): Boolean {

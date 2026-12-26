@@ -31,6 +31,8 @@ import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.ReadingProgress
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.crosswalk.SmartAliasHelper
 import org.nemuri.app.ui.components.NemuriToastManager
 import java.time.LocalDate
 import java.time.ZoneId
@@ -72,6 +74,7 @@ data class HistoryUiState(
 class HistoryViewModel @Inject constructor(
 	@ApplicationContext private val context: Context,
 	private val historyRepository: HistoryRepository,
+	private val crosswalkResolver: CrosswalkResolver,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -101,12 +104,15 @@ class HistoryViewModel @Inject constructor(
 		historyRepository.observeAllWithHistory(sortOrder, options, Int.MAX_VALUE)
 	}
 
+	private val aliasMapFlow = crosswalkResolver.observeLibrarySearchAliasMap()
+
 	private val mappedHistoryFlow = combine(
 		rawHistoryFlow,
 		queryFlow,
 		quickFilterFlow,
 		prefStateFlow,
-	) { items, query, filter, _ ->
+		aliasMapFlow,
+	) { items, query, filter, _, aliasesByManga ->
 		val sortOrder = settings.historySortOrder
 		val groupEnabled = settings.isHistoryGroupingEnabled &&
 			(sortOrder.type == ListSortOrder.Type.LAST_READ || sortOrder.type == ListSortOrder.Type.DATE_ADDED || sortOrder.type == ListSortOrder.Type.PROGRESS)
@@ -118,9 +124,12 @@ class HistoryViewModel @Inject constructor(
 
 		val filtered = items
 			.filter { entry ->
-				q.isEmpty() ||
-					entry.manga.title.contains(q, ignoreCase = true) ||
-					entry.manga.altTitles.any { it.contains(q, ignoreCase = true) }
+				SmartAliasHelper.matchesQueryLocally(
+					query = q,
+					title = entry.manga.title,
+					altTitles = entry.manga.altTitles,
+					extraAliases = aliasesByManga[entry.manga.id].orEmpty(),
+				)
 			}
 			.map { entry ->
 				val updatedDate = entry.history.updatedAt.atZone(zone).toLocalDate()

@@ -406,6 +406,60 @@ fun SourceBrowseScreen(
 			}
 		}
 
+		if (uiState.query.isNotBlank() && (uiState.expandedAliases.isNotEmpty() || uiState.matchedAliasQuery != null)) {
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.horizontalScroll(rememberScrollState())
+					.padding(horizontal = 12.dp, vertical = 2.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(6.dp),
+			) {
+				if (uiState.matchedAliasQuery != null) {
+					Surface(
+						color = NemuriTheme.colors.tealContainer,
+						shape = NemuriTheme.pillShape(),
+					) {
+						Text(
+							text = "Matched via ${uiState.matchedAliasQuery}",
+							style = MaterialTheme.typography.labelSmall,
+							color = NemuriTheme.colors.cyan,
+							modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+							maxLines = 1,
+						)
+					}
+				}
+				if (uiState.expandedAliases.isNotEmpty()) {
+					Text(
+						text = "Aliases:",
+						style = MaterialTheme.typography.labelSmall,
+						color = NemuriTheme.colors.textMuted,
+					)
+					uiState.expandedAliases.forEach { alias ->
+						Surface(
+							color = NemuriTheme.colors.surfaceElevated,
+							shape = NemuriTheme.pillShape(),
+							modifier = Modifier
+								.border(1.dp, NemuriTheme.colors.border, NemuriTheme.pillShape())
+								.clip(NemuriTheme.pillShape())
+								.clickable {
+									NemuriHaptics.click(context)
+									viewModel.searchWithAlias(alias)
+								},
+						) {
+							Text(
+								text = alias,
+								style = MaterialTheme.typography.labelSmall,
+								color = NemuriTheme.colors.textSecondary,
+								modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+								maxLines = 1,
+							)
+						}
+					}
+				}
+			}
+		}
+
 		// Sort Order Chips + Grid/List View Toggle Pill (always expose Grid/List toggle)
 		Row(
 			modifier = Modifier

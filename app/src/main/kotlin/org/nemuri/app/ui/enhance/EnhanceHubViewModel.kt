@@ -120,7 +120,11 @@ data class EnhanceHubUiState(
 	val crosswalkMasterCount: Int = 0,
 	val crosswalkLinkedMangaCount: Int = 0,
 	val crosswalkCrossSourceGroups: Int = 0,
+	val crosswalkStoredAliasesCount: Int = 0,
 	val isSyncingCrosswalk: Boolean = false,
+	val isEnrichingCrosswalkAliases: Boolean = false,
+	val isSmartSearchAliasesEnabled: Boolean = true,
+	val isAutoCaptureAliasesOnAddEnabled: Boolean = true,
 	val crosswalkLastSyncMs: Long = 0L,
 	val crosswalkStatusMessage: String = "",
 	val isHiatusMonitorEnabled: Boolean = true,
@@ -239,7 +243,9 @@ private data class EnhanceCrosswalkLiveState(
 	val masterCount: Int = 0,
 	val linkedMangaCount: Int = 0,
 	val crossSourceGroups: Int = 0,
+	val storedAliasesCount: Int = 0,
 	val isSyncing: Boolean = false,
+	val isEnrichingAliases: Boolean = false,
 	val statusMessage: String = "",
 )
 
@@ -249,7 +255,9 @@ private data class EnhanceVaultAndCrosswalkState(
 	val masterCount: Int = 0,
 	val linkedMangaCount: Int = 0,
 	val crossSourceGroups: Int = 0,
+	val storedAliasesCount: Int = 0,
 	val isSyncingCrosswalk: Boolean = false,
+	val isEnrichingCrosswalkAliases: Boolean = false,
 	val crosswalkStatusMessage: String = "",
 	val dormantCount: Int = 0,
 	val pausedCount: Int = 0,
@@ -296,6 +304,7 @@ class EnhanceHubViewModel @Inject constructor(
 	private val activeAiEngineLabelFlow = MutableStateFlow("Auto")
 	private val isOptimizingCoversFlow = MutableStateFlow(false)
 	private val isSyncingCrosswalkFlow = MutableStateFlow(false)
+	private val isEnrichingAliasesFlow = MutableStateFlow(false)
 	private val crosswalkStatusMessageFlow = MutableStateFlow("")
 	private val dormantCountsFlow = MutableStateFlow(0 to 0)
 	private val hasHfTokenFlow = MutableStateFlow(secretStore.hasHuggingFaceToken())
@@ -387,17 +396,25 @@ class EnhanceHubViewModel @Inject constructor(
 	private val vaultAndCrosswalkFlow = combine(
 		combine(coverVaultManager.stats, isOptimizingCoversFlow) { s, opt -> s to opt },
 		combine(
-			crosswalkResolver.observeMasterCount(),
-			crosswalkResolver.observeLinkedMangaCount(),
-			crosswalkResolver.observeCrossSourceGroupCount(),
+			combine(
+				crosswalkResolver.observeMasterCount(),
+				crosswalkResolver.observeLinkedMangaCount(),
+				crosswalkResolver.observeCrossSourceGroupCount(),
+				crosswalkResolver.observeStoredAltTitleCount(),
+			) { m, linked, crossGroups, storedAliases ->
+				intArrayOf(m, linked, crossGroups, storedAliases)
+			},
 			isSyncingCrosswalkFlow,
+			isEnrichingAliasesFlow,
 			crosswalkStatusMessageFlow,
-		) { m, linked, crossGroups, syncing, status ->
+		) { counts, syncing, enriching, status ->
 			EnhanceCrosswalkLiveState(
-				masterCount = m,
-				linkedMangaCount = linked,
-				crossSourceGroups = crossGroups,
+				masterCount = counts[0],
+				linkedMangaCount = counts[1],
+				crossSourceGroups = counts[2],
+				storedAliasesCount = counts[3],
 				isSyncing = syncing,
+				isEnrichingAliases = enriching,
 				statusMessage = status,
 			)
 		},
@@ -411,7 +428,9 @@ class EnhanceHubViewModel @Inject constructor(
 			masterCount = cwState.masterCount,
 			linkedMangaCount = cwState.linkedMangaCount,
 			crossSourceGroups = cwState.crossSourceGroups,
+			storedAliasesCount = cwState.storedAliasesCount,
 			isSyncingCrosswalk = cwState.isSyncing,
+			isEnrichingCrosswalkAliases = cwState.isEnrichingAliases,
 			crosswalkStatusMessage = cwState.statusMessage,
 			dormantCount = hiatusPair.first.first,
 			pausedCount = hiatusPair.first.second,
@@ -532,7 +551,11 @@ class EnhanceHubViewModel @Inject constructor(
 			crosswalkMasterCount = vaultCw.masterCount,
 			crosswalkLinkedMangaCount = vaultCw.linkedMangaCount,
 			crosswalkCrossSourceGroups = vaultCw.crossSourceGroups,
+			crosswalkStoredAliasesCount = vaultCw.storedAliasesCount,
 			isSyncingCrosswalk = vaultCw.isSyncingCrosswalk,
+			isEnrichingCrosswalkAliases = vaultCw.isEnrichingCrosswalkAliases,
+			isSmartSearchAliasesEnabled = settings.isSmartSearchAliasesEnabled,
+			isAutoCaptureAliasesOnAddEnabled = settings.isAutoCaptureAliasesOnAddEnabled,
 			crosswalkLastSyncMs = settings.crosswalkLastSyncMs,
 			crosswalkStatusMessage = vaultCw.crosswalkStatusMessage,
 			isHiatusMonitorEnabled = settings.isHiatusMonitorEnabled,
@@ -752,6 +775,47 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	fun syncAndNormalizeCrosswalk() = matchAndLinkCrosswalkTitles(silent = false)
+
+	fun setSmartSearchAliasesEnabled(enabled: Boolean) {
+		settings.isSmartSearchAliasesEnabled = enabled
+	}
+
+	fun setAutoCaptureAliasesOnAddEnabled(enabled: Boolean) {
+		settings.isAutoCaptureAliasesOnAddEnabled = enabled
+	}
+
+	fun enrichLibraryCrosswalkAliases() {
+		if (isSyncingCrosswalkFlow.value || isEnrichingAliasesFlow.value) return
+		hasAutoMatchedCrosswalk = true
+		viewModelScope.launch(Dispatchers.IO) {
+			isEnrichingAliasesFlow.value = true
+			crosswalkStatusMessageFlow.value = "Preparing library alias enrichment…"
+			try {
+				val summary = runCatchingCancellable {
+					crosswalkResolver.enrichLibraryAliases { done, total, enriched ->
+						crosswalkStatusMessageFlow.value = "Enriching aliases ($done/$total • $enriched updated)…"
+					}
+				}.getOrElse { err ->
+					val msg = err.localizedMessage ?: "Alias enrichment failed"
+					crosswalkStatusMessageFlow.value = msg
+					toastManager.show(msg)
+					return@launch
+				}
+				settings.crosswalkLastSyncMs = System.currentTimeMillis()
+				duplicateCache.ensureScanned(forceRefresh = true)
+				crosswalkStatusMessageFlow.value = ""
+				toastManager.show(
+					if (summary.enrichedMangaCount > 0) {
+						"Added ${summary.aliasesAddedCount} aliases across ${summary.enrichedMangaCount} titles"
+					} else {
+						"All ${summary.totalProcessed} library titles checked — no new aliases found"
+					},
+				)
+			} finally {
+				isEnrichingAliasesFlow.value = false
+			}
+		}
+	}
 
 	fun setHiatusMonitorEnabled(enabled: Boolean) {
 		settings.isHiatusMonitorEnabled = enabled
@@ -1292,6 +1356,8 @@ class EnhanceHubViewModel @Inject constructor(
 		val ENHANCE_HUB_PREF_KEYS: Set<String> = setOf(
 			AppSettings.KEY_AI_AUTO_UNLOAD_ON_READER,
 			AppSettings.KEY_CROSSWALK_LAST_SYNC_MS,
+			AppSettings.KEY_SMART_SEARCH_ALIASES_ENABLED,
+			AppSettings.KEY_AUTO_CAPTURE_ALIASES_ON_ADD,
 			AppSettings.KEY_HIATUS_MONITOR_ENABLED,
 			AppSettings.KEY_CHECK_DUPLICATES,
 			AppSettings.KEY_MIGRATE_DUPLICATE_PROGRESS,

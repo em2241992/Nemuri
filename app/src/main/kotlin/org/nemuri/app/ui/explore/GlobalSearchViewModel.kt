@@ -45,6 +45,7 @@ import org.koitharu.kotatsu.search.domain.SearchKind
 import org.koitharu.kotatsu.search.domain.SearchResults
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
 import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.crosswalk.SmartAliasHelper
 import org.nemuri.app.ui.components.NemuriToastManager
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -65,6 +66,7 @@ data class GlobalSearchSourceSection(
 	val sourceTitle: String,
 	val isNovel: Boolean,
 	val items: List<Manga>,
+	val matchedAlias: String? = null,
 )
 
 @Immutable
@@ -145,12 +147,30 @@ class GlobalSearchViewModel @Inject constructor(
 	fun batchAddToLibrary(mangas: Collection<Manga>, categoryIds: Set<Long>) {
 		val list = mangas.toList()
 		if (list.isEmpty()) return
+		val activeQuery = _uiState.value.activeQuery
+		val activeAliases = _uiState.value.expandedAliases
 		viewModelScope.launch(Dispatchers.IO) {
 			val addedCount = runCatchingCancellable {
 				favouritesRepository.batchAddToCategories(list, categoryIds)
 			}.getOrDefault(0)
 			viewModelScope.launch(Dispatchers.IO) {
 				runCatchingCancellable { crosswalkResolver.matchLibraryTitlesInMemory() }
+				val queryPool = (listOfNotNull(activeQuery.takeIf(String::isNotBlank)) + activeAliases).distinct()
+				for (manga in list) {
+					val matchingPreResolved = if (queryPool.isNotEmpty() &&
+						SmartAliasHelper.matchesQueryLocally(activeQuery, manga.title, manga.altTitles, activeAliases)
+					) {
+						queryPool
+					} else {
+						emptyList()
+					}
+					runCatchingCancellable {
+						crosswalkResolver.captureAliasesForManga(
+							manga = manga,
+							preResolvedAliases = matchingPreResolved,
+						)
+					}
+				}
 			}
 			toastManager.show(
 				if (addedCount > 0) {
@@ -313,13 +333,13 @@ class GlobalSearchViewModel @Inject constructor(
 				}
 
 				val aliasesDeferred = async {
-					val aliases = runCatchingCancellable {
-						crosswalkResolver.expandSearchAliases(trimmed, maxAliases = 3)
-					}.getOrDefault(emptyList())
+					val plan = runCatchingCancellable {
+						crosswalkResolver.resolveSmartSearchAliases(trimmed)
+					}.getOrDefault(org.nemuri.app.core.crosswalk.SmartSearchAliasPlan())
 					_uiState.update { state ->
-						if (searchGeneration.get() != generation) state else state.copy(expandedAliases = aliases)
+						if (searchGeneration.get() != generation) state else state.copy(expandedAliases = plan.displayChips)
 					}
-					aliases
+					plan
 				}
 
 				val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
@@ -337,13 +357,11 @@ class GlobalSearchViewModel @Inject constructor(
 					}
 				}.awaitAll()
 
-				val aliases = aliasesDeferred.await()
-				val primaryFallbackAlias = aliases.firstOrNull()
+				val aliasPlan = aliasesDeferred.await()
+				val fallbackQueries = aliasPlan.autoFallbackQueries
 				if (
-					uncachedCandidates.isNotEmpty() &&
-					primaryFallbackAlias != null &&
+					fallbackQueries.isNotEmpty() &&
 					searchGeneration.get() == generation &&
-					_uiState.value.sections.size < ALIAS_FALLBACK_MIN_SECTIONS &&
 					emptySources.isNotEmpty()
 				) {
 					emptySources.take(ALIAS_FALLBACK_MAX_SOURCES).map { source ->
@@ -353,7 +371,7 @@ class GlobalSearchViewModel @Inject constructor(
 									generation = generation,
 									source = source,
 									primaryQuery = trimmed,
-									aliasQuery = primaryFallbackAlias,
+									fallbackQueries = fallbackQueries,
 									kind = kind,
 								)
 							}
@@ -612,26 +630,31 @@ class GlobalSearchViewModel @Inject constructor(
 		generation: Long,
 		source: MangaSource,
 		primaryQuery: String,
-		aliasQuery: String,
+		fallbackQueries: List<String>,
 		kind: SearchKind,
 	) {
-		val fallbackResult = executeSourceSearch(source, aliasQuery, kind, ALIAS_FALLBACK_TIMEOUT_MS)
-		val items = fallbackResult.getOrNull()?.manga.orEmpty().distinctBy { it.id }
-		if (items.isEmpty()) return
-		searchCache.put(source.name, primaryQuery, kind, items)
-		val section = GlobalSearchSourceSection(
-			source = source,
-			sourceName = source.name,
-			sourceTitle = source.getTitle(context),
-			isNovel = source.isNovelSource,
-			items = items,
-		)
-		_uiState.update { state ->
-			if (searchGeneration.get() != generation || state.sections.any { it.sourceName == section.sourceName }) {
-				state
-			} else {
-				state.copy(sections = state.sections + section)
+		for (aliasQuery in fallbackQueries) {
+			if (searchGeneration.get() != generation) return
+			val fallbackResult = executeSourceSearch(source, aliasQuery, kind, ALIAS_FALLBACK_TIMEOUT_MS)
+			val items = fallbackResult.getOrNull()?.manga.orEmpty().distinctBy { it.id }
+			if (items.isEmpty()) continue
+			searchCache.put(source.name, primaryQuery, kind, items)
+			val section = GlobalSearchSourceSection(
+				source = source,
+				sourceName = source.name,
+				sourceTitle = source.getTitle(context),
+				isNovel = source.isNovelSource,
+				items = items,
+				matchedAlias = aliasQuery,
+			)
+			_uiState.update { state ->
+				if (searchGeneration.get() != generation || state.sections.any { it.sourceName == section.sourceName }) {
+					state
+				} else {
+					state.copy(sections = state.sections + section)
+				}
 			}
+			return
 		}
 	}
 
@@ -696,7 +719,6 @@ class GlobalSearchViewModel @Inject constructor(
 		const val SOURCE_SEARCH_TIMEOUT_MS = 12_000L
 		const val ALIAS_FALLBACK_TIMEOUT_MS = 8_000L
 		const val RETRY_TIMEOUT_MS = 25_000L
-		const val ALIAS_FALLBACK_MIN_SECTIONS = 3
-		const val ALIAS_FALLBACK_MAX_SOURCES = 8
+		const val ALIAS_FALLBACK_MAX_SOURCES = 20
 	}
 }

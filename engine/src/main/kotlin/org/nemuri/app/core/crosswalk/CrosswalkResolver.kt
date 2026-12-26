@@ -3,11 +3,17 @@ package org.nemuri.app.core.crosswalk
 import android.util.Log
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,10 +22,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.network.BaseHttpClient
+import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.favourites.data.FavouritesDao
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
+import java.net.URLEncoder
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -39,6 +48,12 @@ data class CrosswalkSyncResult(
 	val crossSourceGroups: Int = 0,
 )
 
+data class LibraryAliasEnrichSummary(
+	val totalProcessed: Int = 0,
+	val enrichedMangaCount: Int = 0,
+	val aliasesAddedCount: Int = 0,
+)
+
 /**
  * Crash-proof, pure-Kotlin Master ID & Title Crosswalk Resolver operating strictly through Room
  * `@Dao` queries with zero external SQLite `ATTACH DATABASE` or raw FTS trigger manipulation.
@@ -50,6 +65,7 @@ data class CrosswalkSyncResult(
 class CrosswalkResolver @Inject constructor(
 	private val databaseProvider: Provider<MangaDatabase>,
 	@BaseHttpClient private val okHttpClientProvider: Provider<OkHttpClient>,
+	private val settings: AppSettings,
 ) {
 
 	private val syncMutex = Mutex()
@@ -308,6 +324,388 @@ class CrosswalkResolver @Inject constructor(
 				Log.w(TAG, "expandSearchAliases failed cleanly", err)
 			}.getOrDefault(emptyList())
 		}
+
+	fun observeAltTitlesForManga(mangaId: Long): Flow<List<MangaAltTitleEntity>> =
+		databaseProvider.get().getCrosswalkDao().observeAltTitlesForManga(mangaId)
+			.catch { err ->
+				Log.w(TAG, "observeAltTitlesForManga failed cleanly", err)
+				emit(emptyList())
+			}
+
+	fun observeStoredAltTitleCount(): Flow<Int> =
+		databaseProvider.get().getCrosswalkDao().observeAllAltTitleCount()
+			.catch { err ->
+				Log.w(TAG, "observeStoredAltTitleCount failed cleanly", err)
+				emit(0)
+			}
+
+	fun observeLibrarySearchAliasMap(): Flow<Map<Long, List<String>>> {
+		val dao = databaseProvider.get().getCrosswalkDao()
+		return combine(
+			dao.observeAllAltTitlePairs().catch { emit(emptyList()) },
+			dao.observeBridgeMasterAliases().catch { emit(emptyList()) },
+		) { altPairs, bridgeRows ->
+			val map = HashMap<Long, LinkedHashSet<String>>()
+			for (pair in altPairs) {
+				val trimmed = pair.title.trim()
+				if (trimmed.isNotEmpty()) {
+					map.getOrPut(pair.mangaId) { LinkedHashSet() }.add(trimmed)
+				}
+			}
+			for (row in bridgeRows) {
+				val bucket = map.getOrPut(row.mangaId) { LinkedHashSet() }
+				row.titleCanonical.trim().takeIf(String::isNotEmpty)?.let(bucket::add)
+				row.titleEnglish?.trim()?.takeIf(String::isNotEmpty)?.let(bucket::add)
+				row.titleRomaji?.trim()?.takeIf(String::isNotEmpty)?.let(bucket::add)
+				row.titleNative?.trim()?.takeIf(String::isNotEmpty)?.let(bucket::add)
+			}
+			map.mapValues { (_, set) -> set.toList() }
+		}.catch { err ->
+			Log.w(TAG, "observeLibrarySearchAliasMap failed cleanly", err)
+			emit(emptyMap())
+		}.flowOn(Dispatchers.IO)
+	}
+
+	/**
+	 * Resolves smart cross-language search fallback queries and display chips by combining local
+	 * Crosswalk masters, offline `title_alias_cache`, and (when missing & enabled) parallel
+	 * AniList + MangaDex lookups bounded by a strict timeout.
+	 */
+	suspend fun resolveSmartSearchAliases(
+		query: String,
+		allowRemote: Boolean = settings.isSmartSearchAliasesEnabled,
+	): SmartSearchAliasPlan = withContext(Dispatchers.IO) {
+		runCatchingCancellable {
+			val trimmed = query.trim()
+			if (trimmed.length < 2) return@runCatchingCancellable SmartSearchAliasPlan()
+			val db = databaseProvider.get()
+			val crosswalkDao = db.getCrosswalkDao()
+
+			val localAliases = expandSearchAliases(trimmed, maxAliases = 6)
+			val querySlug = TitleNormalizer.toCleanSlug(trimmed)
+			var cachedCandidate = loadCachedCandidate(crosswalkDao, trimmed, querySlug)
+
+			val hasCrossLangLatin = cachedCandidate != null &&
+				!cachedCandidate.titleEnglish.isNullOrBlank() &&
+				!cachedCandidate.titleRomaji.isNullOrBlank()
+
+			if (!hasCrossLangLatin && allowRemote) {
+				val remote = fetchAndCacheRemoteTitles(
+					query = trimmed,
+					preferEditionMatch = false,
+					timeoutMs = SEARCH_REMOTE_TIMEOUT_MS,
+				)
+				if (remote != null) {
+					cachedCandidate = SmartAliasHelper.mergeCandidates(listOfNotNull(cachedCandidate, remote))
+				}
+			}
+
+			SmartAliasHelper.buildSearchAliasPlan(
+				query = trimmed,
+				localAliases = localAliases,
+				remoteCandidate = cachedCandidate,
+				maxAutoFallbacks = 2,
+				maxChips = 5,
+			)
+		}.onFailure { err ->
+			Log.w(TAG, "resolveSmartSearchAliases failed cleanly", err)
+		}.getOrDefault(SmartSearchAliasPlan())
+	}
+
+	/**
+	 * Captures source-provided, pre-resolved search, cached, and (optionally) live AniList/MangaDex
+	 * alternative titles for [manga], saving them to `manga_alt_titles`, merging into
+	 * `manga.alt_title`, and updating `dim_master_crosswalk` / `bridge_source_manga`.
+	 */
+	suspend fun captureAliasesForManga(
+		manga: Manga,
+		preResolvedAliases: Collection<String> = emptyList(),
+		allowRemote: Boolean = settings.isAutoCaptureAliasesOnAddEnabled,
+		forceRemote: Boolean = false,
+	): Int = withContext(Dispatchers.IO) {
+		runCatchingCancellable {
+			val db = databaseProvider.get()
+			val crosswalkDao = db.getCrosswalkDao()
+			val mangaDao = db.getMangaDao()
+
+			val existingRow = mangaDao.find(manga.id)?.manga ?: return@runCatchingCancellable 0
+			val existingBridge = crosswalkDao.findBridgeByMangaId(manga.id)
+			val existingMaster = existingBridge?.let { crosswalkDao.findByMasterId(it.masterWorkId) }
+				?: TitleNormalizer.toCleanSlug(manga.title).takeIf(String::isNotEmpty)?.let { crosswalkDao.findBySlug(it) }
+
+			val existingAltRows = crosswalkDao.findAltTitlesForManga(manga.id)
+			val sourceTitlePool = LinkedHashSet<String>().apply {
+				manga.altTitles.map(String::trim).filter(String::isNotEmpty).forEach(::add)
+				TitleNormalizer.extractAltTitles(existingRow.altTitles).forEach(::add)
+			}
+
+			val crosswalkTitlePool = LinkedHashSet<String>().apply {
+				preResolvedAliases.map(String::trim).filter(String::isNotEmpty).forEach(::add)
+				existingMaster?.titleEnglish?.takeIf(String::isNotBlank)?.let(::add)
+				existingMaster?.titleRomaji?.takeIf(String::isNotBlank)?.let(::add)
+				existingMaster?.titleNative?.takeIf(String::isNotBlank)?.let(::add)
+			}
+
+			val titleSlug = TitleNormalizer.toCleanSlug(manga.title)
+			var candidate = loadCachedCandidate(crosswalkDao, manga.title, titleSlug)
+			if (candidate == null) {
+				for (alt in sourceTitlePool) {
+					val altSlug = TitleNormalizer.toCleanSlug(alt)
+					candidate = loadCachedCandidate(crosswalkDao, alt, altSlug)
+					if (candidate != null) break
+				}
+			}
+
+			val latinSlugCount = buildSet {
+				(listOf(manga.title) + sourceTitlePool + crosswalkTitlePool +
+					listOfNotNull(candidate?.titleEnglish, candidate?.titleRomaji)).forEach { raw ->
+					if (!SmartAliasHelper.containsCjk(raw)) {
+						TitleNormalizer.toCleanSlug(raw).takeIf(String::isNotEmpty)?.let(::add)
+					}
+				}
+			}.size
+
+			val needsRemote = forceRemote || (allowRemote && latinSlugCount < 2)
+			if (needsRemote) {
+				val remote = fetchAndCacheRemoteTitles(
+					query = manga.title,
+					preferEditionMatch = true,
+					timeoutMs = CAPTURE_REMOTE_TIMEOUT_MS,
+				)
+				if (remote != null) {
+					candidate = SmartAliasHelper.mergeCandidates(listOfNotNull(candidate, remote))
+				}
+			}
+
+			candidate?.let { cand ->
+				cand.titleEnglish?.takeIf(String::isNotBlank)?.let(crosswalkTitlePool::add)
+				cand.titleRomaji?.takeIf(String::isNotBlank)?.let(crosswalkTitlePool::add)
+				cand.titleNative?.takeIf(String::isNotBlank)?.let(crosswalkTitlePool::add)
+				cand.synonyms.take(MAX_SYNONYMS_PER_MANGA).filter(String::isNotBlank).forEach(crosswalkTitlePool::add)
+			}
+
+			persistCapturedAliases(
+				db = db,
+				mangaId = manga.id,
+				mangaTitle = existingRow.title,
+				sourceName = existingRow.source,
+				sourceUrl = existingRow.url,
+				existingAltRowString = existingRow.altTitles,
+				existingAltRows = existingAltRows,
+				existingMaster = existingMaster,
+				sourceAliases = sourceTitlePool,
+				crosswalkAliases = crosswalkTitlePool,
+				candidate = candidate,
+			)
+		}.onFailure { err ->
+			Log.w(TAG, "captureAliasesForManga failed cleanly for mangaId=${manga.id}", err)
+		}.getOrDefault(0)
+	}
+
+	/**
+	 * Backfills missing English/Romaji/Japanese aliases for existing Library titles via local cache,
+	 * tracker batch endpoints, and polite rate-limited AniList + MangaDex title lookups.
+	 */
+	suspend fun enrichLibraryAliases(
+		onProgress: ((done: Int, total: Int, enrichedCount: Int) -> Unit)? = null,
+	): LibraryAliasEnrichSummary = syncMutex.withLock {
+		withContext(Dispatchers.IO) {
+			runCatchingCancellable {
+				val db = databaseProvider.get()
+				val crosswalkDao = db.getCrosswalkDao()
+				val mangaDao = db.getMangaDao()
+
+				// Ensure every library title is clustered and bridged locally first.
+				matchLibraryTitlesInMemoryLocked(db)
+
+				val libraryMasters = runCatching { crosswalkDao.findLibraryMasters() }.getOrDefault(emptyList())
+				if (libraryMasters.isNotEmpty()) {
+					enrichFromAnilistBatch(crosswalkDao, libraryMasters)
+					enrichFromMangaDexBatch(crosswalkDao, libraryMasters)
+				}
+
+				val seeds = runCatching { db.getFavouritesDao().findDuplicateSeeds() }.getOrDefault(emptyList())
+				if (seeds.isEmpty()) {
+					return@runCatchingCancellable LibraryAliasEnrichSummary()
+				}
+
+				var enrichedManga = 0
+				var aliasesAdded = 0
+				val total = seeds.size
+				for ((index, seed) in seeds.withIndex()) {
+					runCatchingCancellable {
+						val bridge = crosswalkDao.findBridgeByMangaId(seed.mangaId)
+						val master = bridge?.let { crosswalkDao.findByMasterId(it.masterWorkId) }
+						val existingAltRows = crosswalkDao.findAltTitlesForManga(seed.mangaId)
+						val sourceAliases = TitleNormalizer.extractAltTitles(seed.altTitle).toCollection(LinkedHashSet())
+						val crosswalkAliases = LinkedHashSet<String>().apply {
+							master?.titleEnglish?.takeIf(String::isNotBlank)?.let(::add)
+							master?.titleRomaji?.takeIf(String::isNotBlank)?.let(::add)
+							master?.titleNative?.takeIf(String::isNotBlank)?.let(::add)
+						}
+
+						val currentLatinSlugs = buildSet {
+							(listOf(seed.title) + sourceAliases + crosswalkAliases + existingAltRows.map { it.title }).forEach { raw ->
+								if (!SmartAliasHelper.containsCjk(raw)) {
+									TitleNormalizer.toCleanSlug(raw).takeIf(String::isNotEmpty)?.let(::add)
+								}
+							}
+						}
+
+						val missingPrimary = master == null ||
+							master.titleEnglish.isNullOrBlank() ||
+							master.titleRomaji.isNullOrBlank() ||
+							currentLatinSlugs.size < 2
+
+						var candidate: RemoteTitleCandidate? = null
+						var hitNetwork = false
+						if (missingPrimary) {
+							val slug = TitleNormalizer.toCleanSlug(seed.title)
+							candidate = loadCachedCandidate(crosswalkDao, seed.title, slug)
+							if (candidate == null || candidate.titleEnglish.isNullOrBlank() || candidate.titleRomaji.isNullOrBlank()) {
+								hitNetwork = true
+								val remote = fetchAndCacheRemoteTitles(
+									query = seed.title,
+									preferEditionMatch = true,
+									timeoutMs = CAPTURE_REMOTE_TIMEOUT_MS,
+								)
+								if (remote != null) {
+									candidate = SmartAliasHelper.mergeCandidates(listOfNotNull(candidate, remote))
+								}
+							}
+						}
+
+						candidate?.let { cand ->
+							cand.titleEnglish?.takeIf(String::isNotBlank)?.let(crosswalkAliases::add)
+							cand.titleRomaji?.takeIf(String::isNotBlank)?.let(crosswalkAliases::add)
+							cand.titleNative?.takeIf(String::isNotBlank)?.let(crosswalkAliases::add)
+							cand.synonyms.take(MAX_SYNONYMS_PER_MANGA).filter(String::isNotBlank).forEach(crosswalkAliases::add)
+						}
+
+						if (sourceAliases.isNotEmpty() || crosswalkAliases.isNotEmpty() || candidate != null) {
+							val existingRow = mangaDao.find(seed.mangaId)?.manga
+							if (existingRow != null) {
+								val added = persistCapturedAliases(
+									db = db,
+									mangaId = seed.mangaId,
+									mangaTitle = existingRow.title,
+									sourceName = existingRow.source,
+									sourceUrl = existingRow.url,
+									existingAltRowString = existingRow.altTitles,
+									existingAltRows = existingAltRows,
+									existingMaster = master,
+									sourceAliases = sourceAliases,
+									crosswalkAliases = crosswalkAliases,
+									candidate = candidate,
+								)
+								if (added > 0) {
+									enrichedManga++
+									aliasesAdded += added
+								}
+							}
+						}
+
+						if (hitNetwork && index < total - 1) {
+							delay(ENRICH_DELAY_MS)
+						}
+					}.onFailure { err ->
+						Log.w(TAG, "enrichLibraryAliases skipped mangaId=${seed.mangaId}", err)
+					}
+					onProgress?.invoke(index + 1, total, enrichedManga)
+				}
+
+				LibraryAliasEnrichSummary(
+					totalProcessed = total,
+					enrichedMangaCount = enrichedManga,
+					aliasesAddedCount = aliasesAdded,
+				)
+			}.onFailure { err ->
+				Log.w(TAG, "enrichLibraryAliases failed cleanly", err)
+			}.getOrDefault(LibraryAliasEnrichSummary())
+		}
+	}
+
+	suspend fun addCustomAltTitle(mangaId: Long, rawAlias: String): Boolean = withContext(Dispatchers.IO) {
+		val trimmed = rawAlias.trim()
+		if (trimmed.isEmpty() || mangaId == 0L) return@withContext false
+		val key = SmartAliasHelper.aliasStorageKey(trimmed)
+		if (key.isEmpty()) return@withContext false
+		runCatchingCancellable {
+			val db = databaseProvider.get()
+			val mangaDao = db.getMangaDao()
+			val crosswalkDao = db.getCrosswalkDao()
+			val mangaRow = mangaDao.find(mangaId)?.manga ?: return@runCatchingCancellable false
+			crosswalkDao.upsertAltTitles(
+				listOf(
+					MangaAltTitleEntity(
+						mangaId = mangaId,
+						normalizedSlug = key,
+						title = trimmed,
+						language = SmartAliasHelper.detectLanguageHint(trimmed),
+						origin = MangaAltTitleEntity.ORIGIN_USER,
+						createdAt = System.currentTimeMillis(),
+					),
+				),
+			)
+			val mergedAlt = SmartAliasHelper.mergeAltTitleStrings(mangaRow.altTitles, trimmed)
+			mangaDao.updateAltTitles(mangaId, mergedAlt)
+			val bridge = crosswalkDao.findBridgeByMangaId(mangaId)
+			val master = bridge?.let { crosswalkDao.findByMasterId(it.masterWorkId) }
+			if (master != null) {
+				val updatedFts = TitleNormalizer.toSearchableAliases(
+					listOfNotNull(
+						master.titleCanonical,
+						master.titleEnglish,
+						master.titleRomaji,
+						master.titleNative,
+						master.normalizedAliasesFts.takeIf(String::isNotBlank),
+						trimmed,
+					),
+				)
+				safeUpsertMaster(
+					db = db,
+					dao = crosswalkDao,
+					entity = master.copy(
+						normalizedAliasesFts = updatedFts,
+						updatedAt = System.currentTimeMillis(),
+					),
+				)
+			}
+			true
+		}.onFailure { err ->
+			Log.w(TAG, "addCustomAltTitle failed cleanly for mangaId=$mangaId", err)
+		}.getOrDefault(false)
+	}
+
+	suspend fun removeAltTitle(mangaId: Long, normalizedSlug: String): Boolean = withContext(Dispatchers.IO) {
+		if (mangaId == 0L || normalizedSlug.isBlank()) return@withContext false
+		runCatchingCancellable {
+			val db = databaseProvider.get()
+			val mangaDao = db.getMangaDao()
+			val crosswalkDao = db.getCrosswalkDao()
+			val existingRow = mangaDao.find(mangaId)?.manga
+			val toRemove = crosswalkDao.findAltTitlesForManga(mangaId).firstOrNull { it.normalizedSlug == normalizedSlug }
+			crosswalkDao.deleteAltTitle(mangaId, normalizedSlug)
+			val remaining = crosswalkDao.findAltTitlesForManga(mangaId)
+			val filteredExisting = existingRow?.altTitles
+				?.split('\n')
+				?.map(String::trim)
+				?.filter { raw ->
+					raw.isNotEmpty() &&
+						SmartAliasHelper.aliasStorageKey(raw) != normalizedSlug &&
+						(toRemove == null || !raw.equals(toRemove.title, ignoreCase = true))
+				}
+				.orEmpty()
+			val rebuilt = SmartAliasHelper.mergeAltTitleStrings(
+				filteredExisting.joinToString("\n").takeIf(String::isNotEmpty),
+				remaining.joinToString("\n") { it.title }.takeIf(String::isNotEmpty),
+			)
+			mangaDao.updateAltTitles(mangaId, rebuilt)
+			true
+		}.onFailure { err ->
+			Log.w(TAG, "removeAltTitle failed cleanly for mangaId=$mangaId", err)
+		}.getOrDefault(false)
+	}
 
 	private fun rebuildFtsSafely(db: MangaDatabase) {
 		runCatching {
@@ -822,6 +1220,405 @@ class CrosswalkResolver @Inject constructor(
 		return enriched
 	}
 
+	private suspend fun persistCapturedAliases(
+		db: MangaDatabase,
+		mangaId: Long,
+		mangaTitle: String,
+		sourceName: String,
+		sourceUrl: String,
+		existingAltRowString: String?,
+		existingAltRows: List<MangaAltTitleEntity>,
+		existingMaster: MasterCrosswalkEntity?,
+		sourceAliases: Set<String>,
+		crosswalkAliases: Set<String>,
+		candidate: RemoteTitleCandidate?,
+	): Int {
+		val crosswalkDao = db.getCrosswalkDao()
+		val mangaDao = db.getMangaDao()
+		val existingBySlug = existingAltRows.associateBy { it.normalizedSlug }
+		val titleKey = SmartAliasHelper.aliasStorageKey(mangaTitle)
+		val titleLower = mangaTitle.trim().lowercase(Locale.ROOT)
+		val now = System.currentTimeMillis()
+		val toUpsert = LinkedHashMap<String, MangaAltTitleEntity>()
+		var newCount = 0
+
+		fun rank(origin: String): Int = when (origin) {
+			MangaAltTitleEntity.ORIGIN_USER -> 3
+			MangaAltTitleEntity.ORIGIN_CROSSWALK -> 2
+			else -> 1
+		}
+
+		fun enqueue(rawTitle: String, origin: String) {
+			val trimmed = rawTitle.trim()
+			if (trimmed.isEmpty()) return
+			if (trimmed.lowercase(Locale.ROOT) == titleLower) return
+			val key = SmartAliasHelper.aliasStorageKey(trimmed)
+			if (key.isEmpty() || key == titleKey) return
+			val existing = existingBySlug[key]
+			val queued = toUpsert[key]
+			val winnerOrigin = listOfNotNull(existing?.origin, queued?.origin, origin)
+				.maxByOrNull(::rank) ?: origin
+			if (existing != null && rank(existing.origin) >= rank(origin) && existing.title == trimmed) {
+				return
+			}
+			if (existing == null && queued == null) {
+				newCount++
+			}
+			toUpsert[key] = MangaAltTitleEntity(
+				mangaId = mangaId,
+				normalizedSlug = key,
+				title = existing?.takeIf { rank(it.origin) > rank(origin) }?.title ?: trimmed,
+				language = SmartAliasHelper.detectLanguageHint(trimmed),
+				origin = winnerOrigin,
+				createdAt = existing?.createdAt ?: now,
+			)
+		}
+
+		sourceAliases.forEach { enqueue(it, MangaAltTitleEntity.ORIGIN_SOURCE) }
+		crosswalkAliases.forEach { enqueue(it, MangaAltTitleEntity.ORIGIN_CROSSWALK) }
+
+		if (toUpsert.isNotEmpty()) {
+			runCatchingCancellable {
+				crosswalkDao.upsertAltTitles(toUpsert.values.toList())
+			}.onFailure { err ->
+				Log.w(TAG, "upsertAltTitles failed cleanly for mangaId=$mangaId", err)
+			}
+		}
+
+		val allAliasTexts = (sourceAliases + crosswalkAliases + toUpsert.values.map { it.title }).distinct()
+		val mergedAltString = SmartAliasHelper.mergeAltTitleStrings(
+			existingAltRowString,
+			allAliasTexts.joinToString("\n").takeIf(String::isNotEmpty),
+		)
+		if (mergedAltString != existingAltRowString) {
+			runCatchingCancellable {
+				mangaDao.updateAltTitles(mangaId, mergedAltString)
+			}
+		}
+
+		// Update or create linked Crosswalk master + bridge so Library/History search sees aliases right away.
+		if (candidate != null || allAliasTexts.isNotEmpty()) {
+			val baseSlug = TitleNormalizer.toCleanSlug(mangaTitle).ifBlank { "manga_$mangaId" }
+			val updatedFts = TitleNormalizer.toSearchableAliases(
+				buildList {
+					add(mangaTitle)
+					existingMaster?.titleCanonical?.takeIf(String::isNotBlank)?.let(::add)
+					existingMaster?.titleEnglish?.takeIf(String::isNotBlank)?.let(::add)
+					existingMaster?.titleRomaji?.takeIf(String::isNotBlank)?.let(::add)
+					existingMaster?.titleNative?.takeIf(String::isNotBlank)?.let(::add)
+					existingMaster?.normalizedAliasesFts?.takeIf(String::isNotBlank)?.let(::add)
+					candidate?.titleEnglish?.takeIf(String::isNotBlank)?.let(::add)
+					candidate?.titleRomaji?.takeIf(String::isNotBlank)?.let(::add)
+					candidate?.titleNative?.takeIf(String::isNotBlank)?.let(::add)
+					addAll(allAliasTexts)
+				},
+			)
+			val masterEntity = (existingMaster ?: MasterCrosswalkEntity(
+				titleCanonical = mangaTitle,
+				titleSlug = baseSlug,
+			)).copy(
+				anilistId = existingMaster?.anilistId ?: candidate?.anilistId,
+				malId = existingMaster?.malId ?: candidate?.malId,
+				mangadexUuid = existingMaster?.mangadexUuid ?: candidate?.mangadexUuid
+					?: extractMangaDexUuid(sourceName, sourceUrl),
+				titleEnglish = existingMaster?.titleEnglish?.takeIf(String::isNotBlank) ?: candidate?.titleEnglish,
+				titleRomaji = existingMaster?.titleRomaji?.takeIf(String::isNotBlank) ?: candidate?.titleRomaji,
+				titleNative = existingMaster?.titleNative?.takeIf(String::isNotBlank) ?: candidate?.titleNative,
+				normalizedAliasesFts = updatedFts,
+				updatedAt = now,
+			)
+			val masterId = safeUpsertMaster(db, crosswalkDao, masterEntity)
+			if (masterId > 0L) {
+				val existingBridge = crosswalkDao.findBridgeByMangaId(mangaId)
+				if (existingBridge == null) {
+					runCatchingCancellable {
+						crosswalkDao.upsertBridge(
+							BridgeSourceMangaEntity(
+								masterWorkId = masterId,
+								mangaId = mangaId,
+								sourceName = sourceName,
+								sourceUrl = sourceUrl,
+								title = mangaTitle,
+								isPrimary = true,
+								isOrphaned = false,
+							),
+						)
+					}
+				}
+			}
+		}
+
+		return newCount
+	}
+
+	private suspend fun loadCachedCandidate(
+		dao: CrosswalkDao,
+		query: String,
+		querySlug: String,
+	): RemoteTitleCandidate? {
+		if (querySlug.isNotEmpty()) {
+			val direct = runCatching { dao.findAliasCacheBySlug(querySlug) }.getOrNull()
+			if (direct != null) {
+				return direct.toRemoteCandidate()
+			}
+		}
+		val cleanQuery = TitleNormalizer.toCleanQuery(query)
+		if (cleanQuery.length < 4) return null
+		val matches = runCatching { dao.searchAliasCacheLike("%$cleanQuery%", limit = 6) }
+			.getOrDefault(emptyList())
+		val best = matches
+			.map { row ->
+				val cand = row.toRemoteCandidate()
+				cand to SmartAliasHelper.scoreCandidateMatch(query, cand, preferEditionMatch = false)
+			}
+			.filter { it.second >= SmartAliasHelper.MIN_CANDIDATE_MATCH_SCORE }
+			.sortedByDescending { it.second }
+			.take(2)
+			.map { it.first }
+		return SmartAliasHelper.mergeCandidates(best)
+	}
+
+	private fun TitleAliasCacheEntity.toRemoteCandidate(): RemoteTitleCandidate = RemoteTitleCandidate(
+		titleEnglish = titleEnglish?.takeIf(String::isNotBlank),
+		titleRomaji = titleRomaji?.takeIf(String::isNotBlank),
+		titleNative = titleNative?.takeIf(String::isNotBlank),
+		synonyms = aliasesJoined.split('\n').map(String::trim).filter(String::isNotEmpty),
+		anilistId = anilistId,
+		malId = malId,
+		mangadexUuid = mangadexUuid,
+	)
+
+	private suspend fun fetchAndCacheRemoteTitles(
+		query: String,
+		preferEditionMatch: Boolean,
+		timeoutMs: Long,
+	): RemoteTitleCandidate? {
+		val cleanQuery = TitleNormalizer.toCleanQuery(query).ifBlank { query.trim() }
+		if (cleanQuery.length < 2) return null
+
+		val allFound = withTimeoutOrNull(timeoutMs) {
+			supervisorScope {
+				val anilistDeferred = async {
+					runCatchingCancellable { searchAnilistByTitle(cleanQuery) }.getOrDefault(emptyList())
+				}
+				val mangadexDeferred = async {
+					runCatchingCancellable { searchMangaDexByTitle(cleanQuery) }.getOrDefault(emptyList())
+				}
+				anilistDeferred.await() + mangadexDeferred.await()
+			}
+		} ?: return null
+
+		if (allFound.isEmpty()) return null
+
+		val scored = allFound
+			.map { cand -> cand to SmartAliasHelper.scoreCandidateMatch(query, cand, preferEditionMatch) }
+			.filter { it.second >= SmartAliasHelper.MIN_CANDIDATE_MATCH_SCORE }
+			.sortedByDescending { it.second }
+
+		if (scored.isEmpty()) return null
+
+		val primaryAnchor = scored.first().first
+		val anchorSlug = listOfNotNull(primaryAnchor.titleEnglish, primaryAnchor.titleRomaji)
+			.map { TitleNormalizer.toCleanSlug(it) }
+			.firstOrNull { it.isNotEmpty() }
+
+		val selected = if (preferEditionMatch) {
+			// Best edition match first, then siblings sharing the same clean base slug for cross-language aliases.
+			val siblings = if (anchorSlug != null) {
+				scored.drop(1).map { it.first }.filter { cand ->
+					listOfNotNull(cand.titleEnglish, cand.titleRomaji).any { TitleNormalizer.toCleanSlug(it) == anchorSlug }
+				}.take(2)
+			} else {
+				emptyList()
+			}
+			listOf(primaryAnchor) + siblings
+		} else {
+			scored.take(3).map { it.first }.filter { cand ->
+				if (anchorSlug == null) {
+					true
+				} else {
+					val candSlugs = listOfNotNull(cand.titleEnglish, cand.titleRomaji)
+						.map { TitleNormalizer.toCleanSlug(it) }
+						.filter(String::isNotEmpty)
+					candSlugs.isEmpty() || candSlugs.any { it == anchorSlug || it.contains(anchorSlug) || anchorSlug.contains(it) }
+				}
+			}
+		}
+
+		val merged = SmartAliasHelper.mergeCandidates(selected) ?: return null
+		cacheRemoteCandidate(query, merged)
+		return merged
+	}
+
+	private suspend fun cacheRemoteCandidate(query: String, candidate: RemoteTitleCandidate) {
+		runCatchingCancellable {
+			val dao = databaseProvider.get().getCrosswalkDao()
+			val now = System.currentTimeMillis()
+			val aliasesJoined = buildList {
+				candidate.titleEnglish?.takeIf(String::isNotBlank)?.let(::add)
+				candidate.titleRomaji?.takeIf(String::isNotBlank)?.let(::add)
+				candidate.titleNative?.takeIf(String::isNotBlank)?.let(::add)
+				addAll(candidate.synonyms)
+			}.distinctBy { it.lowercase(Locale.ROOT) }.joinToString("\n")
+
+			val keysToStore = LinkedHashSet<String>().apply {
+				TitleNormalizer.toCleanSlug(query).takeIf(String::isNotEmpty)?.let(::add)
+				candidate.titleEnglish?.let { TitleNormalizer.toCleanSlug(it).takeIf(String::isNotEmpty)?.let(::add) }
+				candidate.titleRomaji?.let { TitleNormalizer.toCleanSlug(it).takeIf(String::isNotEmpty)?.let(::add) }
+			}
+			for (slug in keysToStore) {
+				val existing = dao.findAliasCacheBySlug(slug)
+				val entity = TitleAliasCacheEntity(
+					cacheId = existing?.cacheId ?: 0L,
+					querySlug = slug,
+					titleEnglish = candidate.titleEnglish ?: existing?.titleEnglish,
+					titleRomaji = candidate.titleRomaji ?: existing?.titleRomaji,
+					titleNative = candidate.titleNative ?: existing?.titleNative,
+					aliasesJoined = SmartAliasHelper.mergeAltTitleStrings(existing?.aliasesJoined, aliasesJoined).orEmpty(),
+					anilistId = candidate.anilistId ?: existing?.anilistId,
+					malId = candidate.malId ?: existing?.malId,
+					mangadexUuid = candidate.mangadexUuid ?: existing?.mangadexUuid,
+					updatedAt = now,
+				)
+				dao.upsertAliasCache(entity)
+			}
+			dao.pruneOldAliasCache(keepCount = 2000)
+		}.onFailure { err ->
+			Log.w(TAG, "cacheRemoteCandidate failed cleanly", err)
+		}
+	}
+
+	private fun searchAnilistByTitle(searchQuery: String): List<RemoteTitleCandidate> {
+		val query = """
+			query (${'$'}search: String) {
+				Page(page: 1, perPage: 6) {
+					media(search: ${'$'}search, type: MANGA) {
+						id
+						idMal
+						title { romaji english native }
+						synonyms
+					}
+				}
+			}
+		""".trimIndent()
+		val payload = JSONObject().apply {
+			put("query", query)
+			put("variables", JSONObject().put("search", searchQuery))
+		}
+		val request = Request.Builder()
+			.url("https://graphql.anilist.co")
+			.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+			.build()
+		val bodyText = okHttpClientProvider.get().newCall(request).execute().use { resp ->
+			if (resp.isSuccessful) resp.body.string() else null
+		} ?: return emptyList()
+
+		val results = ArrayList<RemoteTitleCandidate>()
+		val media = JSONObject(bodyText)
+			.optJSONObject("data")
+			?.optJSONObject("Page")
+			?.optJSONArray("media") ?: return emptyList()
+		for (i in 0 until media.length()) {
+			val item = media.optJSONObject(i) ?: continue
+			val alId = item.optLong("id", -1L).takeIf { it > 0L }
+			val malId = item.optLong("idMal", -1L).takeIf { it > 0L }
+			val titleObj = item.optJSONObject("title")
+			val romaji = titleObj?.optString("romaji")?.takeIf { it.isNotBlank() && it != "null" }
+			val english = titleObj?.optString("english")?.takeIf { it.isNotBlank() && it != "null" }
+			val nativeTitle = titleObj?.optString("native")?.takeIf { it.isNotBlank() && it != "null" }
+			val synArray = item.optJSONArray("synonyms")
+			val synonyms = buildList {
+				if (synArray != null) {
+					for (j in 0 until synArray.length()) {
+						synArray.optString(j)?.takeIf { it.isNotBlank() && it != "null" }?.let(::add)
+					}
+				}
+			}
+			results += RemoteTitleCandidate(
+				titleEnglish = english,
+				titleRomaji = romaji,
+				titleNative = nativeTitle,
+				synonyms = synonyms,
+				anilistId = alId,
+				malId = malId,
+			)
+		}
+		return results
+	}
+
+	private fun searchMangaDexByTitle(searchQuery: String): List<RemoteTitleCandidate> {
+		val encoded = URLEncoder.encode(searchQuery, "UTF-8")
+		val ratings = buildString {
+			append("&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica")
+			if (!settings.isNsfwContentDisabled) {
+				append("&contentRating[]=pornographic")
+			}
+		}
+		val url = "https://api.mangadex.org/manga?title=$encoded&limit=6$ratings"
+		val request = Request.Builder().url(url).get().build()
+		val bodyText = okHttpClientProvider.get().newCall(request).execute().use { resp ->
+			if (resp.isSuccessful) resp.body.string() else null
+		} ?: return emptyList()
+
+		val results = ArrayList<RemoteTitleCandidate>()
+		val data = JSONObject(bodyText).optJSONArray("data") ?: return emptyList()
+		for (i in 0 until data.length()) {
+			val item = data.optJSONObject(i) ?: continue
+			val uuid = item.optString("id").takeIf(String::isNotBlank)?.lowercase(Locale.ROOT)
+			val attrs = item.optJSONObject("attributes") ?: continue
+			val links = attrs.optJSONObject("links")
+			val alId = links?.optString("al")?.toLongOrNull()
+			val malId = links?.optString("mal")?.toLongOrNull()
+			val mainTitleObj = attrs.optJSONObject("title")
+			var enTitle = mainTitleObj?.optString("en")?.takeIf { it.isNotBlank() && it != "null" }
+			var jaRoTitle = mainTitleObj?.optString("ja-ro")?.takeIf { it.isNotBlank() && it != "null" }
+			var jaTitle = mainTitleObj?.optString("ja")?.takeIf { it.isNotBlank() && it != "null" }
+
+			val altTitlesList = ArrayList<String>(8)
+			val altArr = attrs.optJSONArray("altTitles")
+			if (altArr != null) {
+				for (j in 0 until altArr.length()) {
+					val obj = altArr.optJSONObject(j) ?: continue
+					val keys = obj.keys()
+					while (keys.hasNext()) {
+						val k = keys.next()
+						val value = obj.optString(k).takeIf { it.isNotBlank() && it != "null" } ?: continue
+						when (k) {
+							"en" -> {
+								if (enTitle == null) enTitle = value
+								altTitlesList += value
+							}
+							"ja-ro" -> {
+								if (jaRoTitle == null) jaRoTitle = value
+								altTitlesList += value
+							}
+							"ja" -> {
+								if (jaTitle == null) jaTitle = value
+								altTitlesList += value
+							}
+							else -> {
+								if (k.startsWith("en") || k.startsWith("ja") || k.startsWith("ko") || k.startsWith("zh")) {
+									altTitlesList += value
+								}
+							}
+						}
+					}
+				}
+			}
+
+			results += RemoteTitleCandidate(
+				titleEnglish = enTitle,
+				titleRomaji = jaRoTitle,
+				titleNative = jaTitle,
+				synonyms = altTitlesList,
+				anilistId = alId,
+				malId = malId,
+				mangadexUuid = uuid,
+			)
+		}
+		return results
+	}
+
 	private fun extractMangaDexUuid(sourceName: String, url: String): String? {
 		if (!sourceName.contains("MANGADEX", ignoreCase = true) && !url.contains("mangadex", ignoreCase = true)) {
 			return null
@@ -837,6 +1634,10 @@ class CrosswalkResolver @Inject constructor(
 	internal companion object {
 		private const val TAG = "CrosswalkResolver"
 		private const val BATCH_LIMIT = 50
+		private const val MAX_SYNONYMS_PER_MANGA = 10
+		private const val SEARCH_REMOTE_TIMEOUT_MS = 3_000L
+		private const val CAPTURE_REMOTE_TIMEOUT_MS = 6_000L
+		private const val ENRICH_DELAY_MS = 180L
 		private const val JACCARD_MATCH_THRESHOLD = 0.88f
 		private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 		private val UUID_REGEX = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")

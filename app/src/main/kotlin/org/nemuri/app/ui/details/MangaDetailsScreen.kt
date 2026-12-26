@@ -178,6 +178,7 @@ fun MangaDetailsScreen(
 	var showResonanceDialog by remember { mutableStateOf(false) }
 	var showWhereWasIDialog by rememberSaveable { mutableStateOf(false) }
 	var showTitleActionsDialog by rememberSaveable { mutableStateOf(false) }
+	var showAltTitlesSheet by rememberSaveable { mutableStateOf(false) }
 	var showDownloadSheet by remember { mutableStateOf(false) }
 	var showConfirmDeleteAllDownloads by remember { mutableStateOf(false) }
 	var showChaptersFilterSheet by remember { mutableStateOf(false) }
@@ -1170,6 +1171,9 @@ fun MangaDetailsScreen(
 		onDismissResonanceDialog = { showResonanceDialog = false },
 		showTitleActionsDialog = showTitleActionsDialog,
 		onDismissTitleActionsDialog = { showTitleActionsDialog = false },
+		showAltTitlesSheet = showAltTitlesSheet,
+		onShowAltTitlesSheet = { showAltTitlesSheet = true },
+		onDismissAltTitlesSheet = { showAltTitlesSheet = false },
 		showWhereWasIDialog = showWhereWasIDialog,
 		onDismissWhereWasIDialog = { showWhereWasIDialog = false },
 		showDownloadSheet = showDownloadSheet,

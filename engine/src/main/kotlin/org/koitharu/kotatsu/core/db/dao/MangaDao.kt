@@ -196,6 +196,9 @@ abstract class MangaDao {
 	@Update(onConflict = OnConflictStrategy.IGNORE)
 	abstract suspend fun update(manga: MangaEntity): Int
 
+	@Query("UPDATE manga SET alt_title = :altTitles WHERE manga_id = :mangaId")
+	abstract suspend fun updateAltTitles(mangaId: Long, altTitles: String?)
+
 	@Insert(onConflict = OnConflictStrategy.IGNORE)
 	abstract suspend fun insertTagRelation(tag: MangaTagsEntity): Long
 

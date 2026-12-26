@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.core.model.FavouriteCategory
@@ -50,6 +52,8 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.browser.WebViewChallengeAction
 import org.nemuri.app.browser.toWebViewChallengeAction
 import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.crosswalk.SmartAliasHelper
+import org.nemuri.app.core.crosswalk.SmartSearchAliasPlan
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 
@@ -133,6 +137,8 @@ data class SourceBrowseUiState(
 	val homeUrl: String? = null,
 	val resolvedSource: MangaSource = UnknownMangaSource,
 	val query: String = "",
+	val expandedAliases: List<String> = emptyList(),
+	val matchedAliasQuery: String? = null,
 	val isGridMode: Boolean = true,
 	val availableSortOrders: List<SortOrder> = emptyList(),
 	val selectedSortOrder: SortOrder = SortOrder.POPULARITY,
@@ -228,12 +234,30 @@ class SourceBrowseViewModel @Inject constructor(
 	fun batchAddToLibrary(mangas: Collection<Manga>, categoryIds: Set<Long>) {
 		val list = mangas.toList()
 		if (list.isEmpty()) return
+		val activeQuery = _uiState.value.query.trim()
+		val activeAliases = _uiState.value.expandedAliases
 		viewModelScope.launch(Dispatchers.IO) {
 			val addedCount = runCatchingCancellable {
 				favouritesRepository.batchAddToCategories(list, categoryIds)
 			}.getOrDefault(0)
 			viewModelScope.launch(Dispatchers.IO) {
 				runCatchingCancellable { crosswalkResolver.matchLibraryTitlesInMemory() }
+				val queryPool = (listOfNotNull(activeQuery.takeIf(String::isNotBlank)) + activeAliases).distinct()
+				for (manga in list) {
+					val matchingPreResolved = if (queryPool.isNotEmpty() &&
+						SmartAliasHelper.matchesQueryLocally(activeQuery, manga.title, manga.altTitles, activeAliases)
+					) {
+						queryPool
+					} else {
+						emptyList()
+					}
+					runCatchingCancellable {
+						crosswalkResolver.captureAliasesForManga(
+							manga = manga,
+							preResolvedAliases = matchingPreResolved,
+						)
+					}
+				}
 			}
 			toastManager.show(
 				if (addedCount > 0) {
@@ -370,11 +394,25 @@ class SourceBrowseViewModel @Inject constructor(
 	}
 
 	fun submitSearch() {
+		_uiState.update { it.copy(matchedAliasQuery = null) }
+		loadPage(reset = true)
+	}
+
+	fun searchWithAlias(alias: String) {
+		val trimmed = alias.trim()
+		if (trimmed.isEmpty()) return
+		_uiState.update { it.copy(query = trimmed, matchedAliasQuery = null) }
 		loadPage(reset = true)
 	}
 
 	fun clearSearch() {
-		_uiState.update { it.copy(query = "") }
+		_uiState.update {
+			it.copy(
+				query = "",
+				expandedAliases = emptyList(),
+				matchedAliasQuery = null,
+			)
+		}
 		loadPage(reset = true)
 	}
 
@@ -608,9 +646,55 @@ class SourceBrowseViewModel @Inject constructor(
 			}
 
 			val state = _uiState.value
+			val baseQuery = state.query.trim()
 			val filter = buildListFilter(state)
-			val result = runCatchingCancellable {
-				repo.getList(offset = offset, order = state.selectedSortOrder, filter = filter)
+			val result: Result<List<Manga>>
+			var matchedAlias: String? = state.matchedAliasQuery
+			if (reset && baseQuery.isNotEmpty() && state.isSearchSupported) {
+				supervisorScope {
+					val aliasDeferred = async {
+						val plan = runCatchingCancellable {
+							crosswalkResolver.resolveSmartSearchAliases(baseQuery)
+						}.getOrDefault(SmartSearchAliasPlan())
+						_uiState.update { it.copy(expandedAliases = plan.displayChips) }
+						plan
+					}
+					val primaryRes = runCatchingCancellable {
+						repo.getList(offset = offset, order = state.selectedSortOrder, filter = filter)
+					}
+					val primaryItems = primaryRes.getOrNull().orEmpty()
+					if (primaryRes.isSuccess && primaryItems.isEmpty()) {
+						val aliasPlan = aliasDeferred.await()
+						var fallbackResult: Result<List<Manga>>? = null
+						for (aliasQuery in aliasPlan.autoFallbackQueries) {
+							val extraTerms = extractExtraCustomTerms(state)
+							val fallbackQueryText = (listOf(aliasQuery) + extraTerms).joinToString(" ").trim()
+							val retryRes = runCatchingCancellable {
+								repo.getList(
+									offset = 0,
+									order = state.selectedSortOrder,
+									filter = filter.copy(query = fallbackQueryText),
+								)
+							}
+							if (retryRes.getOrNull().orEmpty().isNotEmpty()) {
+								matchedAlias = aliasQuery
+								fallbackResult = retryRes
+								break
+							}
+						}
+						result = fallbackResult ?: primaryRes
+					} else {
+						result = primaryRes
+					}
+				}
+			} else {
+				if (reset && baseQuery.isEmpty()) {
+					_uiState.update { it.copy(expandedAliases = emptyList(), matchedAliasQuery = null) }
+					matchedAlias = null
+				}
+				result = runCatchingCancellable {
+					repo.getList(offset = offset, order = state.selectedSortOrder, filter = filter)
+				}
 			}
 
 			result.fold(
@@ -620,6 +704,7 @@ class SourceBrowseViewModel @Inject constructor(
 					_uiState.update {
 						it.copy(
 							items = combined,
+							matchedAliasQuery = matchedAlias,
 							isInitialLoading = false,
 							isLoadingMore = false,
 							hasMorePages = fetched.isNotEmpty() && uniqueNew.isNotEmpty(),
@@ -649,6 +734,17 @@ class SourceBrowseViewModel @Inject constructor(
 		}
 	}
 
+	private fun extractExtraCustomTerms(state: SourceBrowseUiState): List<String> {
+		val sf = state.staticFilters
+		val extraTerms = mutableListOf<String>()
+		for (genre in state.selectedCustomGenres) {
+			if (sf.availableTags.none { it.title.equals(genre, ignoreCase = true) }) {
+				extraTerms += genre
+			}
+		}
+		return extraTerms
+	}
+
 	private fun buildListFilter(state: SourceBrowseUiState): MangaListFilter {
 		val sf = state.staticFilters
 		val matchedCustomTags = mutableListOf<MangaTag>()
@@ -661,7 +757,7 @@ class SourceBrowseViewModel @Inject constructor(
 				extraTerms += genre
 			}
 		}
-		val baseQuery = state.query.trim()
+		val baseQuery = state.matchedAliasQuery?.trim().takeUnless { it.isNullOrEmpty() } ?: state.query.trim()
 		val queryText = (listOfNotNull(baseQuery.takeIf { it.isNotEmpty() }) + extraTerms)
 			.joinToString(" ")
 			.trim()
