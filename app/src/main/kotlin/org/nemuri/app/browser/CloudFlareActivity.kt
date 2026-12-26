@@ -36,6 +36,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +61,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceManager
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.resolve.CaptchaAutoResolveCoordinator
 import org.koitharu.kotatsu.core.exceptions.resolve.CaptchaHandler
@@ -79,6 +82,7 @@ import org.koitharu.kotatsu.parsers.network.CloudFlareHelper
 import org.koitharu.kotatsu.parsers.util.ifNullOrEmpty
 import org.koitharu.kotatsu.parsers.util.nullIfEmpty
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import org.nemuri.app.ui.components.DatabaseMaintenanceLockOverlay
 import org.nemuri.app.ui.theme.NemuriTheme
 import javax.inject.Inject
 import javax.inject.Provider
@@ -119,6 +123,9 @@ class CloudFlareActivity : ComponentActivity() {
 	@Inject
 	lateinit var captchaAutoResolveCoordinator: CaptchaAutoResolveCoordinator
 
+	@Inject
+	lateinit var databaseMaintenanceManager: DatabaseMaintenanceManager
+
 	private var webView: WebView? = null
 	private var cfClient: CloudFlareClient? = null
 
@@ -156,7 +163,21 @@ class CloudFlareActivity : ComponentActivity() {
 		}
 
 		setContent {
-			BackHandler(enabled = !isHidden && canGoBack) {
+			val dbMaintenanceRunState by databaseMaintenanceManager.runState.collectAsStateWithLifecycle()
+			if (!isHidden) {
+				DisposableEffect(dbMaintenanceRunState.isRunning) {
+					if (dbMaintenanceRunState.isRunning) {
+						window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+					}
+					onDispose {
+						if (dbMaintenanceRunState.isRunning) {
+							window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+						}
+					}
+				}
+			}
+
+			BackHandler(enabled = !isHidden && !dbMaintenanceRunState.isRunning && canGoBack) {
 				webView?.goBack()
 			}
 
@@ -346,6 +367,9 @@ class CloudFlareActivity : ComponentActivity() {
 							)
 						}
 					}
+				}
+				if (!isHidden) {
+					DatabaseMaintenanceLockOverlay(runState = dbMaintenanceRunState)
 				}
 			}
 		}

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -37,6 +38,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,10 +49,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceManager
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.network.proxy.ProxyProvider
@@ -59,6 +63,7 @@ import org.koitharu.kotatsu.core.util.ext.configureForParser
 import org.koitharu.kotatsu.core.util.ext.printStackTraceDebug
 import org.koitharu.kotatsu.parsers.util.nullIfEmpty
 import org.nemuri.app.security.ObserveWindowSecurity
+import org.nemuri.app.ui.components.DatabaseMaintenanceLockOverlay
 import org.nemuri.app.ui.theme.NemuriTheme
 import javax.inject.Inject
 
@@ -70,6 +75,9 @@ class NemuriBrowserActivity : ComponentActivity() {
 
 	@Inject
 	lateinit var adBlock: AdBlock
+
+	@Inject
+	lateinit var databaseMaintenanceManager: DatabaseMaintenanceManager
 
 	private var webView: WebView? = null
 	private var successCookieUrl: String? = null
@@ -98,7 +106,19 @@ class NemuriBrowserActivity : ComponentActivity() {
 		val userAgent = intent?.getStringExtra(AppRouter.KEY_USER_AGENT)?.nullIfEmpty()
 
 		setContent {
-			BackHandler(enabled = canGoBack) {
+			val dbMaintenanceRunState by databaseMaintenanceManager.runState.collectAsStateWithLifecycle()
+			DisposableEffect(dbMaintenanceRunState.isRunning) {
+				if (dbMaintenanceRunState.isRunning) {
+					window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+				}
+				onDispose {
+					if (dbMaintenanceRunState.isRunning) {
+						window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+					}
+				}
+			}
+
+			BackHandler(enabled = !dbMaintenanceRunState.isRunning && canGoBack) {
 				webView?.goBack()
 			}
 
@@ -259,6 +279,7 @@ class NemuriBrowserActivity : ComponentActivity() {
 						}
 					}
 				}
+				DatabaseMaintenanceLockOverlay(runState = dbMaintenanceRunState)
 			}
 		}
 	}

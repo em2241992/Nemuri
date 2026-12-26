@@ -612,6 +612,15 @@ internal fun LazyListScope.libraryCareTabContent(
 		)
 	}
 
+	// 7. Pre-Release QA Self-Check
+	item(key = "eh_main_13c", contentType = "hub_section") {
+		ReleaseQaSelfCheckCard(
+			uiState = uiState,
+			onRunQaCheck = viewModel::runReleaseQaCheck,
+			onReportCopied = viewModel::onQaReportCopied,
+		)
+	}
+
 	item(key = "eh_main_14", contentType = "hub_section") {
 		EnhanceToolCard(
 			icon = Icons.Default.BarChart,
@@ -1291,6 +1300,149 @@ private fun DatabaseHealthCompactCard(
 					!hasEnoughStorage -> Text("Insufficient Storage to Compact", fontWeight = FontWeight.Bold)
 					hasConflictingTask -> Text("Wait for Active Tasks…", fontWeight = FontWeight.Bold)
 					else -> Text("Check Integrity & Compact DB", fontWeight = FontWeight.Bold)
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun ReleaseQaSelfCheckCard(
+	uiState: EnhanceHubUiState,
+	onRunQaCheck: () -> Unit,
+	onReportCopied: () -> Unit,
+) {
+	val context = LocalContext.current
+	val report = uiState.qaReport
+	Surface(
+		color = NemuriTheme.colors.card,
+		shape = NemuriTheme.shapes.cardShape,
+		border = BorderStroke(1.dp, NemuriTheme.colors.border),
+		modifier = Modifier.fillMaxWidth(),
+	) {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(14.dp),
+			verticalArrangement = Arrangement.spacedBy(10.dp),
+		) {
+			Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+				Text(
+					text = "Pre-Release QA Self-Check",
+					style = MaterialTheme.typography.titleSmall,
+					fontWeight = FontWeight.SemiBold,
+					color = NemuriTheme.colors.textPrimary,
+				)
+				Text(
+					text = if (report != null) {
+						"${report.passCount} pass • ${report.warnCount} warn • ${report.failCount} fail"
+					} else {
+						"Verify signing key, DB storage headroom, backup vault, sources & crash logs on-device"
+					},
+					style = MaterialTheme.typography.bodySmall,
+					color = if (report != null && report.failCount > 0) {
+						MaterialTheme.colorScheme.error
+					} else {
+						NemuriTheme.colors.textMuted
+					},
+				)
+			}
+
+			if (report != null) {
+				Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+					report.items.forEach { item ->
+						val badgeColor = when (item.status) {
+							org.nemuri.app.core.diagnostics.QaCheckStatus.PASS -> NemuriTheme.colors.healthy
+							org.nemuri.app.core.diagnostics.QaCheckStatus.WARN -> NemuriTheme.colors.amber
+							org.nemuri.app.core.diagnostics.QaCheckStatus.FAIL -> MaterialTheme.colorScheme.error
+						}
+						Surface(
+							color = badgeColor.copy(alpha = 0.08f),
+							shape = NemuriTheme.shape(10.dp),
+							border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
+							modifier = Modifier.fillMaxWidth(),
+						) {
+							Column(
+								modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+								verticalArrangement = Arrangement.spacedBy(2.dp),
+							) {
+								Row(
+									modifier = Modifier.fillMaxWidth(),
+									horizontalArrangement = Arrangement.SpaceBetween,
+									verticalAlignment = Alignment.CenterVertically,
+								) {
+									Text(
+										text = item.label,
+										style = MaterialTheme.typography.labelMedium,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.textPrimary,
+										modifier = Modifier.weight(1f),
+									)
+									Text(
+										text = item.status.name,
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.Bold,
+										color = badgeColor,
+									)
+								}
+								Text(
+									text = item.detail,
+									style = MaterialTheme.typography.bodySmall,
+									color = NemuriTheme.colors.textSecondary,
+								)
+							}
+						}
+					}
+				}
+			}
+
+			Row(
+				modifier = Modifier.fillMaxWidth(),
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				Button(
+					onClick = {
+						NemuriHaptics.click(context, uiState.hapticStrength)
+						onRunQaCheck()
+					},
+					enabled = !uiState.isRunningQaCheck && !uiState.isCompactingDb,
+					colors = ButtonDefaults.buttonColors(
+						containerColor = NemuriTheme.colors.cyan,
+						contentColor = NemuriTheme.colors.onCyan,
+					),
+					shape = NemuriTheme.shape(10.dp),
+					modifier = Modifier.weight(1f),
+				) {
+					if (uiState.isRunningQaCheck) {
+						CircularProgressIndicator(
+							color = NemuriTheme.colors.onCyan,
+							strokeWidth = 2.dp,
+							modifier = Modifier.size(16.dp),
+						)
+						Spacer(Modifier.width(8.dp))
+						Text("Checking…", fontWeight = FontWeight.Bold)
+					} else {
+						Text(if (report == null) "Run QA Check" else "Re-Run QA Check", fontWeight = FontWeight.Bold)
+					}
+				}
+				if (report != null) {
+					OutlinedButton(
+						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
+							val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+							clipboard?.setPrimaryClip(ClipData.newPlainText("Nemuri QA Report", report.toCopyableText()))
+							onReportCopied()
+						},
+						shape = NemuriTheme.shape(10.dp),
+					) {
+						Icon(
+							imageVector = Icons.Default.ContentCopy,
+							contentDescription = "Copy QA report",
+							modifier = Modifier.size(16.dp),
+						)
+						Spacer(Modifier.width(6.dp))
+						Text("Copy")
+					}
 				}
 			}
 		}

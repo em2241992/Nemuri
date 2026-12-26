@@ -209,6 +209,8 @@ data class EnhanceHubUiState(
 	val isStatsEnabled: Boolean = true,
 	val isScanningHealth: Boolean = true,
 	val lastCrashReport: NemuriCrashLogger.CrashReportSummary? = null,
+	val qaReport: org.nemuri.app.core.diagnostics.ReleaseQaReport? = null,
+	val isRunningQaCheck: Boolean = false,
 )
 
 private data class EnhanceStatsResult(
@@ -328,6 +330,7 @@ class EnhanceHubViewModel @Inject constructor(
 	private val cacheQuotaStateFlow = MutableStateFlow(CacheUsageReport() to false)
 	private val dbHealthStateFlow = MutableStateFlow(EnhanceDbHealthState())
 	private val lastCrashReportFlow = MutableStateFlow<NemuriCrashLogger.CrashReportSummary?>(null)
+	private val qaStateFlow = MutableStateFlow<Pair<org.nemuri.app.core.diagnostics.ReleaseQaReport?, Boolean>>(null to false)
 	@Volatile
 	private var hasAutoMatchedCrosswalk = false
 	private var activeAiTestJob: Job? = null
@@ -470,11 +473,12 @@ class EnhanceHubViewModel @Inject constructor(
 		combine(
 			dbHealthStateFlow,
 			databaseMaintenanceManager.runState,
+			qaStateFlow,
 			settings.observeChanges()
 				.filter { it == null || it in ENHANCE_HUB_PREF_KEYS }
 				.onStart { emit(null) },
-		) { dbHealth, runState, _ ->
-			if (runState.isRunning) {
+		) { dbHealth, runState, qaState, _ ->
+			val effectiveDb = if (runState.isRunning) {
 				dbHealth.copy(
 					isCompacting = true,
 					statusMessage = runState.statusMessage.ifBlank { dbHealth.statusMessage },
@@ -483,6 +487,7 @@ class EnhanceHubViewModel @Inject constructor(
 			} else {
 				dbHealth
 			}
+			effectiveDb to qaState
 		},
 	) { values ->
 		@Suppress("UNCHECKED_CAST")
@@ -496,7 +501,10 @@ class EnhanceHubViewModel @Inject constructor(
 		val neural = values[5] as EnhanceNeuralState
 		val extra = values[6] as EnhanceExtraRuntimeState
 		val vaultCw = values[7] as EnhanceVaultAndCrosswalkState
-		val dbHealth = values[8] as EnhanceDbHealthState
+		@Suppress("UNCHECKED_CAST")
+		val dbAndQa = values[8] as Pair<EnhanceDbHealthState, Pair<org.nemuri.app.core.diagnostics.ReleaseQaReport?, Boolean>>
+		val dbHealth = dbAndQa.first
+		val qaState = dbAndQa.second
 
 		val enabledNames = enabledSources.mapTo(HashSet(enabledSources.size)) { it.name }
 		val broken = usages.filter { it.source !in enabledNames }
@@ -667,6 +675,8 @@ class EnhanceHubViewModel @Inject constructor(
 			isStatsEnabled = settings.isStatsEnabled,
 			isScanningHealth = stats.isScanning || dupSnap.isScanningTier1,
 			lastCrashReport = vaultCw.lastCrashReport,
+			qaReport = qaState.first,
+			isRunningQaCheck = qaState.second,
 		)
 	}.flowOn(Dispatchers.IO).stateIn(
 		scope = viewModelScope,
@@ -675,6 +685,32 @@ class EnhanceHubViewModel @Inject constructor(
 	)
 
 	fun refreshDiagnostics() = refreshDiagnosticsInternal(forceDuplicateRescan = true)
+
+	fun runReleaseQaCheck() {
+		if (qaStateFlow.value.second) return
+		viewModelScope.launch(Dispatchers.IO) {
+			qaStateFlow.value = qaStateFlow.value.first to true
+			try {
+				val current = uiState.value
+				val report = org.nemuri.app.core.diagnostics.ReleaseQaSelfCheck.run(
+					context = appContext,
+					settings = settings,
+					maintenanceManager = databaseMaintenanceManager,
+					brokenSourcesCount = current.brokenSourcesCount,
+					libraryCount = current.libraryCount,
+					hasLastCrashReport = current.lastCrashReport != null,
+				)
+				qaStateFlow.value = report to false
+				toastManager.show("QA check: ${report.passCount} pass • ${report.warnCount} warn • ${report.failCount} fail")
+			} finally {
+				qaStateFlow.update { it.first to false }
+			}
+		}
+	}
+
+	fun onQaReportCopied() {
+		toastManager.show("QA report copied to clipboard")
+	}
 
 	private fun refreshDiagnosticsInternal(forceDuplicateRescan: Boolean) {
 		duplicateCache.ensureScanned(forceRefresh = forceDuplicateRescan)
