@@ -183,6 +183,7 @@ internal fun ShaderSplitSampleCanvas(
 		val baseDotRadius = 1.28.dp.toPx() * when (activePreset) {
 			ReaderShaderPreset.ARTCNN -> 0.90f
 			ReaderShaderPreset.FSR_1 -> 1.06f
+			ReaderShaderPreset.SGSR_1 -> 1.02f
 			else -> 1.0f
 		}
 		val dotRadius = baseDotRadius * (1f - 0.35f * descreenFactor)
@@ -214,6 +215,7 @@ internal fun ShaderSplitSampleCanvas(
 			ReaderShaderPreset.ANIME4K -> 1f - 0.22f * shaderFactor
 			ReaderShaderPreset.ARTCNN -> 1f - 0.32f * shaderFactor
 			ReaderShaderPreset.FSR_1 -> 1f - 0.18f * shaderFactor
+			ReaderShaderPreset.SGSR_1 -> 1f - 0.20f * shaderFactor
 			ReaderShaderPreset.OFF -> if (isNeuralUpscaleEnabled && isEnhanced) 1f - 0.24f * shaderFactor else 1f
 		}
 
@@ -224,6 +226,7 @@ internal fun ShaderSplitSampleCanvas(
 		val speedLineAlpha = when (activePreset) {
 			ReaderShaderPreset.ARTCNN -> 0.44f
 			ReaderShaderPreset.FSR_1 -> 0.40f
+			ReaderShaderPreset.SGSR_1 -> 0.41f
 			ReaderShaderPreset.ANIME4K -> 0.36f
 			ReaderShaderPreset.OFF -> 0.24f
 		} + (0.14f * levelsFactor)

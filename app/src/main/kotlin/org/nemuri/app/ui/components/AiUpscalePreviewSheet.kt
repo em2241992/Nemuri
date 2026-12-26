@@ -1145,6 +1145,7 @@ private fun buildRightBadgeLabel(
 			if (isNeuralUpscaleEnabled) "ArtCNN • $delegateBadge" else "ArtCNN"
 		}
 		shaderConfig.preset == ReaderShaderPreset.FSR_1 -> "FSR 1.0"
+		shaderConfig.preset == ReaderShaderPreset.SGSR_1 -> "SGSR 1.0"
 		isNeuralUpscaleEnabled -> "Neural 2x • $delegateBadge"
 		else -> null
 	}

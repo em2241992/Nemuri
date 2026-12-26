@@ -90,42 +90,52 @@ internal fun LazyListScope.shadersAndPageTabContent(
 					style = MaterialTheme.typography.bodySmall,
 					color = NemuriTheme.colors.textMuted,
 				)
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(6.dp),
-				) {
+				Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
 					val presetShape = NemuriTheme.shape(10.dp)
-					listOf(
-						ReaderShaderPreset.OFF to "Off",
-						ReaderShaderPreset.ANIME4K to "Anime4K",
-						ReaderShaderPreset.ARTCNN to "ArtCNN",
-						ReaderShaderPreset.FSR_1 to "FSR 1.0",
-					).forEach { (preset, shortLabel) ->
-						val selected = uiState.readerShaderPreset == preset
-						Surface(
-							color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-							shape = presetShape,
-							border = BorderStroke(
-								1.dp,
-								if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-							),
-							modifier = Modifier
-								.weight(1f)
-								.clip(presetShape)
-								.clickable(enabled = UpscaleEffect.isSupported || preset == ReaderShaderPreset.OFF) {
-									viewModel.setReaderShaderPreset(preset)
-								},
+					val presetRows = listOf(
+						listOf(
+							ReaderShaderPreset.OFF to "Off",
+							ReaderShaderPreset.ANIME4K to "Anime4K",
+							ReaderShaderPreset.ARTCNN to "ArtCNN",
+						),
+						listOf(
+							ReaderShaderPreset.FSR_1 to "AMD FSR 1.0",
+							ReaderShaderPreset.SGSR_1 to "Qualcomm SGSR 1.0",
+						),
+					)
+					presetRows.forEach { rowItems ->
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(6.dp),
 						) {
-							Text(
-								text = shortLabel,
-								style = MaterialTheme.typography.labelMedium,
-								fontSize = 11.5.sp,
-								color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-								maxLines = 1,
-								overflow = TextOverflow.Ellipsis,
-								textAlign = TextAlign.Center,
-								modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-							)
+							rowItems.forEach { (preset, shortLabel) ->
+								val selected = uiState.readerShaderPreset == preset
+								Surface(
+									color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+									shape = presetShape,
+									border = BorderStroke(
+										1.dp,
+										if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+									),
+									modifier = Modifier
+										.weight(1f)
+										.clip(presetShape)
+										.clickable(enabled = UpscaleEffect.isSupported || preset == ReaderShaderPreset.OFF) {
+											viewModel.setReaderShaderPreset(preset)
+										},
+								) {
+									Text(
+										text = shortLabel,
+										style = MaterialTheme.typography.labelMedium,
+										fontSize = 11.5.sp,
+										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+										textAlign = TextAlign.Center,
+										modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+									)
+								}
+							}
 						}
 					}
 				}

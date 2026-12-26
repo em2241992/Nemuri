@@ -164,7 +164,7 @@ fun EnhanceHubScreen(
 			EnhanceHubJumpEntry("Pre-Release QA Self-Check", "Care • Signing key, storage, backup & crash checks", EnhanceHubTab.LIBRARY_CARE),
 			EnhanceHubJumpEntry("Reading Stats & Streaks", "Overview • Session history & page telemetry", EnhanceHubTab.OVERVIEW, onOpenStats),
 			EnhanceHubJumpEntry("Cover Vault", "Overview • Optimize & dedupe shelf thumbnails", EnhanceHubTab.OVERVIEW),
-			EnhanceHubJumpEntry("GPU Shaders & Descreen", "Shaders • Anime4K, ArtCNN, FSR & Crisp Ink", EnhanceHubTab.SHADERS_AND_PAGE),
+			EnhanceHubJumpEntry("GPU Shaders & Descreen", "Shaders • Anime4K, ArtCNN, FSR, SGSR & Crisp Ink", EnhanceHubTab.SHADERS_AND_PAGE),
 			EnhanceHubJumpEntry("Smart Swap & Page Layout", "Shaders • Auto-Webtoon & Wide Split", EnhanceHubTab.SHADERS_AND_PAGE),
 			EnhanceHubJumpEntry("AMOLED Night & Ambient Glow", "Shaders • Pure black backdrop & edge halo", EnhanceHubTab.SHADERS_AND_PAGE),
 			EnhanceHubJumpEntry("Haptic Strength", "Shaders • Hardware vibration intensity", EnhanceHubTab.SHADERS_AND_PAGE),

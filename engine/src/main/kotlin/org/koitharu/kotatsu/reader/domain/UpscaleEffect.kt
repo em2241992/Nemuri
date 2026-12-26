@@ -16,6 +16,7 @@ enum class ReaderShaderPreset(val key: String, val label: String) {
 	ANIME4K("ANIME4K", "Anime4K"),
 	ARTCNN("ARTCNN", "ArtCNN"),
 	FSR_1("FSR_1", "AMD FSR 1.0"),
+	SGSR_1("SGSR_1", "Qualcomm SGSR 1.0"),
 	;
 
 	companion object {
@@ -44,8 +45,9 @@ data class ReaderShaderConfig(
 }
 
 /**
- * Universal GPU AGSL shader suite (Anime4K v0.9, AMD FSR 1.0 EASU+RCAS, Screentone Descreen,
- * and Crisp Ink & Paper Levels), chained as screen-space RenderEffects on Android 13+.
+ * Universal GPU AGSL shader suite (Anime4K v0.9, ArtCNN, AMD FSR 1.0 EASU+RCAS,
+ * Qualcomm SGSR 1.0 single-pass, Screentone Descreen, and Crisp Ink & Paper Levels),
+ * chained as screen-space RenderEffects on Android 13+.
  */
 object UpscaleEffect {
 
@@ -240,6 +242,14 @@ object UpscaleEffect {
 					appendPass(FSR_RCAS_AGSL) {
 						setFloatUniform("sharpness", strength)
 						setFloatUniform("px", 1.0f)
+					}
+				}
+
+				ReaderShaderPreset.SGSR_1 -> {
+					// Single-pass Qualcomm SGSR 1.0 inspired edge-aware spatial upscaler + sharpening
+					appendPass(SGSR_1_AGSL) {
+						setFloatUniform("sharpness", strength)
+						setFloatUniform("px", px)
 					}
 				}
 			}
@@ -449,6 +459,87 @@ object UpscaleEffect {
 			float rcpWeight = 1.0 / (1.0 + 4.0 * weight);
 			float3 outColor = clamp(((b + d + f + h) * weight + e) * rcpWeight, 0.0, 1.0);
 			return half4(outColor, 1.0);
+		}
+	""".trimIndent()
+
+	// Qualcomm SGSR 1.0 (Snapdragon Game Super Resolution) inspired single-pass AGSL shader:
+	// Combines fast directional edge-aware smoothing and clamped contrast-adaptive sharpening in
+	// a single 9-tap pass to cut GPU memory bandwidth on mobile tile-based GPUs (e.g. Adreno).
+	private val SGSR_1_AGSL = """
+		uniform shader src;
+		uniform float sharpness;
+		uniform float px;
+
+		float lumaFast(float3 c) {
+			return dot(c, float3(0.25, 0.5, 0.25));
+		}
+
+		half4 main(float2 fc) {
+			float3 c  = float4(src.eval(fc)).rgb;
+			float3 n  = float4(src.eval(fc + float2(0.0, -px))).rgb;
+			float3 s  = float4(src.eval(fc + float2(0.0, px))).rgb;
+			float3 w  = float4(src.eval(fc + float2(-px, 0.0))).rgb;
+			float3 e  = float4(src.eval(fc + float2(px, 0.0))).rgb;
+			float3 nw = float4(src.eval(fc + float2(-px, -px))).rgb;
+			float3 ne = float4(src.eval(fc + float2(px, -px))).rgb;
+			float3 sw = float4(src.eval(fc + float2(-px, px))).rgb;
+			float3 se = float4(src.eval(fc + float2(px, px))).rgb;
+
+			float lc = lumaFast(c);
+			float ln = lumaFast(n);
+			float ls = lumaFast(s);
+			float lw = lumaFast(w);
+			float le = lumaFast(e);
+			float lnw = lumaFast(nw);
+			float lne = lumaFast(ne);
+			float lsw = lumaFast(sw);
+			float lse = lumaFast(se);
+
+			// Fast directional contrast (horizontal, vertical, and diagonals)
+			float gradH = abs(le - lw);
+			float gradV = abs(ls - ln);
+			float gradD1 = abs(lse - lnw);
+			float gradD2 = abs(lsw - lne);
+
+			float edgeCross = gradH + gradV;
+			float edgeDiag = gradD1 + gradD2;
+			float edgeTotal = max(edgeCross + edgeDiag * 0.5, 0.0001);
+
+			// Anisotropic blend along the lowest-contrast axis (anti-aliases jagged diagonals/edges)
+			float wH = clamp(1.0 - gradH / edgeTotal, 0.0, 1.0);
+			float wV = clamp(1.0 - gradV / edgeTotal, 0.0, 1.0);
+			float wD1 = clamp(1.0 - gradD1 / edgeTotal, 0.0, 1.0) * 0.5;
+			float wD2 = clamp(1.0 - gradD2 / edgeTotal, 0.0, 1.0) * 0.5;
+
+			float3 dirSmooth = (
+				(w + e) * wH +
+				(n + s) * wV +
+				(nw + se) * wD1 +
+				(ne + sw) * wD2
+			) / max(2.0 * (wH + wV + wD1 + wD2), 0.0001);
+
+			float edgeMask = clamp(edgeTotal * 1.6, 0.0, 1.0);
+			float3 aaBase = mix(c, dirSmooth, edgeMask * 0.28);
+
+			// Single-pass edge-locked contrast-adaptive sharpening with screentone damping
+			float crossAvgL = (ln + ls + lw + le) * 0.25;
+			float detailL = lc - crossAvgL;
+			float minCrossL = min(min(ln, ls), min(lw, le));
+			float maxCrossL = max(max(ln, ls), max(lw, le));
+			float localSpan = max(maxCrossL - minCrossL, 0.0001);
+
+			// Suppress sparkle/ringing on flat areas & fine screentone dot noise
+			float noiseDamp = 1.0 - clamp(abs(detailL) / localSpan * 0.65, 0.0, 0.55);
+			float k = clamp(sharpness, 0.0, 1.0) * 1.35 * noiseDamp;
+
+			float3 crossAvg = (n + s + w + e) * 0.25;
+			float3 sharpened = aaBase + (c - crossAvg) * k;
+
+			// Strict halo-free clamp to local 5-tap cross bounds
+			float3 minCross = min(min(min(n, s), min(w, e)), c);
+			float3 maxCross = max(max(max(n, s), max(w, e)), c);
+			float3 outColor = clamp(sharpened, minCross, maxCross);
+			return half4(clamp(outColor, 0.0, 1.0), 1.0);
 		}
 	""".trimIndent()
 

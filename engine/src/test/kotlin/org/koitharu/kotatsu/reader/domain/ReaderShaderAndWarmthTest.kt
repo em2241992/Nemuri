@@ -45,6 +45,9 @@ class ReaderShaderAndWarmthTest {
 		assertEquals(ReaderShaderPreset.ANIME4K, ReaderShaderPreset.fromKey("ANIME4K"))
 		assertEquals(ReaderShaderPreset.ARTCNN, ReaderShaderPreset.fromKey("ARTCNN"))
 		assertEquals(ReaderShaderPreset.FSR_1, ReaderShaderPreset.fromKey("FSR_1"))
+		assertEquals(ReaderShaderPreset.SGSR_1, ReaderShaderPreset.fromKey("SGSR_1"))
+		assertEquals("AMD FSR 1.0", ReaderShaderConfig(preset = ReaderShaderPreset.FSR_1).summaryLabel())
+		assertEquals("Qualcomm SGSR 1.0", ReaderShaderConfig(preset = ReaderShaderPreset.SGSR_1).summaryLabel())
 	}
 
 	@Test
