@@ -35,9 +35,6 @@ abstract class CrosswalkDao {
 	@Query("SELECT COUNT(*) FROM dim_master_crosswalk")
 	abstract fun observeMasterCount(): Flow<Int>
 
-	@Query("SELECT COUNT(*) FROM bridge_source_manga")
-	abstract fun observeBridgeCount(): Flow<Int>
-
 	@Query("SELECT COUNT(DISTINCT manga_id) FROM bridge_source_manga")
 	abstract fun observeLinkedMangaCount(): Flow<Int>
 
@@ -46,9 +43,6 @@ abstract class CrosswalkDao {
 
 	@Query("SELECT COUNT(*) FROM dim_master_crosswalk")
 	abstract suspend fun countMasters(): Int
-
-	@Query("SELECT COUNT(*) FROM bridge_source_manga")
-	abstract suspend fun countBridges(): Int
 
 	@Query("SELECT COUNT(DISTINCT manga_id) FROM bridge_source_manga")
 	abstract suspend fun countLinkedManga(): Int

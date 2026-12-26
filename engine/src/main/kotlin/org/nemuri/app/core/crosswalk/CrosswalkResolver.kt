@@ -33,13 +33,6 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 
-data class CrosswalkSyncSummary(
-	val masterCount: Int = 0,
-	val bridgeCount: Int = 0,
-	val trackerSeededCount: Int = 0,
-	val remoteEnrichedCount: Int = 0,
-)
-
 data class CrosswalkSyncResult(
 	val totalIndexedSeries: Int = 0,
 	val linkedLibraryManga: Int = 0,
@@ -74,13 +67,6 @@ class CrosswalkResolver @Inject constructor(
 		databaseProvider.get().getCrosswalkDao().observeMasterCount()
 			.catch { err ->
 				Log.w(TAG, "observeMasterCount failed cleanly", err)
-				emit(0)
-			}
-
-	fun observeBridgeCount(): Flow<Int> =
-		databaseProvider.get().getCrosswalkDao().observeBridgeCount()
-			.catch { err ->
-				Log.w(TAG, "observeBridgeCount failed cleanly", err)
 				emit(0)
 			}
 
@@ -122,32 +108,6 @@ class CrosswalkResolver @Inject constructor(
 			}.getOrDefault(CrosswalkSyncResult())
 		}
 	}
-
-	suspend fun syncAndNormalizeLibrary(fetchRemoteMetadata: Boolean = true): CrosswalkSyncSummary =
-		syncMutex.withLock {
-			withContext(Dispatchers.IO) {
-				runCatchingCancellable {
-					val db = databaseProvider.get()
-					val crosswalkDao = db.getCrosswalkDao()
-					val (syncResult, trackerSeeded) = matchLibraryTitlesInMemoryLocked(db)
-					var remoteEnriched = 0
-					if (fetchRemoteMetadata && syncResult.linkedLibraryManga > 0) {
-						val libraryMasters = runCatching { crosswalkDao.findLibraryMasters() }
-							.getOrDefault(emptyList())
-						remoteEnriched += enrichFromAnilistBatch(crosswalkDao, libraryMasters)
-						remoteEnriched += enrichFromMangaDexBatch(crosswalkDao, libraryMasters)
-					}
-					CrosswalkSyncSummary(
-						masterCount = runCatching { crosswalkDao.countMasters() }.getOrDefault(syncResult.totalIndexedSeries),
-						bridgeCount = runCatching { crosswalkDao.countBridges() }.getOrDefault(syncResult.linkedLibraryManga),
-						trackerSeededCount = trackerSeeded,
-						remoteEnrichedCount = remoteEnriched,
-					)
-				}.onFailure { err ->
-					Log.w(TAG, "syncAndNormalizeLibrary failed cleanly", err)
-				}.getOrDefault(CrosswalkSyncSummary())
-			}
-		}
 
 	/**
 	 * Links both the winning [keep] manga (`isPrimary = true`) and [discard] (`isPrimary = false`,

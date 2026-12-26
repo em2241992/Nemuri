@@ -8,6 +8,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -21,7 +22,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.core.model.FavouriteCategory
@@ -188,6 +188,7 @@ class SourceBrowseViewModel @Inject constructor(
 	private var appliedTags: Set<MangaTag> = emptySet()
 
 	private var loadJob: Job? = null
+	private var aliasJob: Deferred<SmartSearchAliasPlan>? = null
 	private val seenIds = HashSet<Long>()
 
 	init {
@@ -651,44 +652,48 @@ class SourceBrowseViewModel @Inject constructor(
 			val result: Result<List<Manga>>
 			var matchedAlias: String? = state.matchedAliasQuery
 			if (reset && baseQuery.isNotEmpty() && state.isSearchSupported) {
-				supervisorScope {
-					val aliasDeferred = async {
-						val plan = runCatchingCancellable {
-							crosswalkResolver.resolveSmartSearchAliases(baseQuery)
-						}.getOrDefault(SmartSearchAliasPlan())
+				aliasJob?.cancel()
+				val deferredAlias = viewModelScope.async(Dispatchers.IO) {
+					val plan = runCatchingCancellable {
+						crosswalkResolver.resolveSmartSearchAliases(baseQuery)
+					}.getOrDefault(SmartSearchAliasPlan())
+					if (_uiState.value.query.trim() == baseQuery) {
 						_uiState.update { it.copy(expandedAliases = plan.displayChips) }
-						plan
 					}
-					val primaryRes = runCatchingCancellable {
-						repo.getList(offset = offset, order = state.selectedSortOrder, filter = filter)
-					}
-					val primaryItems = primaryRes.getOrNull().orEmpty()
-					if (primaryRes.isSuccess && primaryItems.isEmpty()) {
-						val aliasPlan = aliasDeferred.await()
-						var fallbackResult: Result<List<Manga>>? = null
-						for (aliasQuery in aliasPlan.autoFallbackQueries) {
-							val extraTerms = extractExtraCustomTerms(state)
-							val fallbackQueryText = (listOf(aliasQuery) + extraTerms).joinToString(" ").trim()
-							val retryRes = runCatchingCancellable {
-								repo.getList(
-									offset = 0,
-									order = state.selectedSortOrder,
-									filter = filter.copy(query = fallbackQueryText),
-								)
-							}
-							if (retryRes.getOrNull().orEmpty().isNotEmpty()) {
-								matchedAlias = aliasQuery
-								fallbackResult = retryRes
-								break
-							}
+					plan
+				}
+				aliasJob = deferredAlias
+
+				val primaryRes = runCatchingCancellable {
+					repo.getList(offset = offset, order = state.selectedSortOrder, filter = filter)
+				}
+				val primaryItems = primaryRes.getOrNull().orEmpty()
+				if (primaryRes.isSuccess && primaryItems.isEmpty()) {
+					val aliasPlan = deferredAlias.await()
+					var fallbackResult: Result<List<Manga>>? = null
+					for (aliasQuery in aliasPlan.autoFallbackQueries) {
+						val extraTerms = extractExtraCustomTerms(state)
+						val fallbackQueryText = (listOf(aliasQuery) + extraTerms).joinToString(" ").trim()
+						val retryRes = runCatchingCancellable {
+							repo.getList(
+								offset = 0,
+								order = state.selectedSortOrder,
+								filter = filter.copy(query = fallbackQueryText),
+							)
 						}
-						result = fallbackResult ?: primaryRes
-					} else {
-						result = primaryRes
+						if (retryRes.getOrNull().orEmpty().isNotEmpty()) {
+							matchedAlias = aliasQuery
+							fallbackResult = retryRes
+							break
+						}
 					}
+					result = fallbackResult ?: primaryRes
+				} else {
+					result = primaryRes
 				}
 			} else {
 				if (reset && baseQuery.isEmpty()) {
+					aliasJob?.cancel()
 					_uiState.update { it.copy(expandedAliases = emptyList(), matchedAliasQuery = null) }
 					matchedAlias = null
 				}
