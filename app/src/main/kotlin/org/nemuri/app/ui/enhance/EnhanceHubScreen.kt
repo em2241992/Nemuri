@@ -157,6 +157,7 @@ fun EnhanceHubScreen(
 			EnhanceHubJumpEntry("Crosswalk & Smart Aliases", "Care • Title normalization, alias capture & enrichment", EnhanceHubTab.LIBRARY_CARE),
 			EnhanceHubJumpEntry("Hiatus Monitor", "Care • Dormant series & return alerts", EnhanceHubTab.LIBRARY_CARE),
 			EnhanceHubJumpEntry("Storage & Cache Quota", "Care • Trim NPU, Page & Cover caches", EnhanceHubTab.LIBRARY_CARE),
+			EnhanceHubJumpEntry("Database Health & Compact", "Care • Integrity check, safety backup & VACUUM", EnhanceHubTab.LIBRARY_CARE),
 			EnhanceHubJumpEntry("Reading Stats & Streaks", "Overview • Session history & page telemetry", EnhanceHubTab.OVERVIEW, onOpenStats),
 			EnhanceHubJumpEntry("Cover Vault", "Overview • Optimize & dedupe shelf thumbnails", EnhanceHubTab.OVERVIEW),
 			EnhanceHubJumpEntry("GPU Shaders & Descreen", "Shaders • Anime4K, ArtCNN, FSR & Crisp Ink", EnhanceHubTab.SHADERS_AND_PAGE),

@@ -1985,6 +1985,10 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_AUTO_CAPTURE_ALIASES_ON_ADD, true)
 		set(value) = prefs.edit { putBoolean(KEY_AUTO_CAPTURE_ALIASES_ON_ADD, value) }
 
+	var isDbBackupBeforeCompactEnabled: Boolean
+		get() = prefs.getBoolean(KEY_DB_BACKUP_BEFORE_COMPACT, true)
+		set(value) = prefs.edit { putBoolean(KEY_DB_BACKUP_BEFORE_COMPACT, value) }
+
 	fun getMangaListBadges(): Int {
 		val raw = prefs.getStringSet(KEY_MANGA_LIST_BADGES, mangaListBadgesDefault).orEmpty()
 		var result = 0
@@ -2389,6 +2393,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_CROSSWALK_LAST_SYNC_MS = "crosswalk_last_sync_ms"
 		const val KEY_SMART_SEARCH_ALIASES_ENABLED = "smart_search_aliases_enabled"
 		const val KEY_AUTO_CAPTURE_ALIASES_ON_ADD = "auto_capture_aliases_on_add"
+		const val KEY_DB_BACKUP_BEFORE_COMPACT = "db_backup_before_compact"
 		const val KEY_MIGRATION_TARGET_ORDER = "nemuri_migration_target_order"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")

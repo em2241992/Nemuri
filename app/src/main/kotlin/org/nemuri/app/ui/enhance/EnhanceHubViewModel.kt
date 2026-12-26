@@ -33,6 +33,8 @@ import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.RecapDepth
 import org.koitharu.kotatsu.ai.domain.WhereWasIPrefetchMode
 import org.koitharu.kotatsu.ai.domain.WhereWasIRecapUseCase
+import org.koitharu.kotatsu.core.db.DatabaseHealthSnapshot
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceManager
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
@@ -114,6 +116,10 @@ data class EnhanceHubUiState(
 	val isOptimizingCovers: Boolean = false,
 	val cacheUsage: CacheUsageReport = CacheUsageReport(),
 	val isTrimmingCaches: Boolean = false,
+	val dbHealth: DatabaseHealthSnapshot = DatabaseHealthSnapshot(),
+	val isCompactingDb: Boolean = false,
+	val dbStatusMessage: String = "",
+	val isDbBackupBeforeCompactEnabled: Boolean = true,
 	val isLocalModelLoadedInRam: Boolean = false,
 	val isAutoUnloadLlmOnReaderLaunch: Boolean = true,
 	// Library Care: Crosswalk & Hiatus
@@ -274,12 +280,19 @@ private data class EnhanceNeuralState(
 	val inventoryVersion: Int = 0,
 )
 
+private data class EnhanceDbHealthState(
+	val snapshot: DatabaseHealthSnapshot = DatabaseHealthSnapshot(),
+	val isCompacting: Boolean = false,
+	val statusMessage: String = "",
+)
+
 @HiltViewModel
 class EnhanceHubViewModel @Inject constructor(
 	@ApplicationContext private val appContext: Context,
 	private val favouritesRepository: FavouritesRepository,
 	private val historyRepository: HistoryRepository,
 	private val databaseProvider: Provider<MangaDatabase>,
+	private val databaseMaintenanceManager: DatabaseMaintenanceManager,
 	private val sourcesRepository: MangaSourcesRepository,
 	private val statsRepository: StatsRepository,
 	private val duplicateCache: LibraryDuplicateCache,
@@ -311,6 +324,7 @@ class EnhanceHubViewModel @Inject constructor(
 	private val cloudKeysVersionFlow = MutableStateFlow(0)
 	private val nanoStateFlow = MutableStateFlow(EnhanceNanoState())
 	private val cacheQuotaStateFlow = MutableStateFlow(CacheUsageReport() to false)
+	private val dbHealthStateFlow = MutableStateFlow(EnhanceDbHealthState())
 	private val lastCrashReportFlow = MutableStateFlow<NemuriCrashLogger.CrashReportSummary?>(null)
 	@Volatile
 	private var hasAutoMatchedCrosswalk = false
@@ -319,6 +333,7 @@ class EnhanceHubViewModel @Inject constructor(
 	init {
 		refreshDiagnosticsInternal(forceDuplicateRescan = false)
 		refreshNanoStatus(forceRefresh = false)
+		refreshDbHealth()
 		viewModelScope.launch(Dispatchers.IO) {
 			combine(
 				favouritesRepository.observeMangaCount(),
@@ -450,9 +465,12 @@ class EnhanceHubViewModel @Inject constructor(
 		neuralCombinedFlow,
 		extraRuntimeFlow,
 		vaultAndCrosswalkFlow,
-		settings.observeChanges()
-			.filter { it == null || it in ENHANCE_HUB_PREF_KEYS }
-			.onStart { emit(null) },
+		combine(
+			dbHealthStateFlow,
+			settings.observeChanges()
+				.filter { it == null || it in ENHANCE_HUB_PREF_KEYS }
+				.onStart { emit(null) },
+		) { dbHealth, _ -> dbHealth },
 	) { values ->
 		@Suppress("UNCHECKED_CAST")
 		val libraryCount = values[0] as Int
@@ -465,6 +483,7 @@ class EnhanceHubViewModel @Inject constructor(
 		val neural = values[5] as EnhanceNeuralState
 		val extra = values[6] as EnhanceExtraRuntimeState
 		val vaultCw = values[7] as EnhanceVaultAndCrosswalkState
+		val dbHealth = values[8] as EnhanceDbHealthState
 
 		val enabledNames = enabledSources.mapTo(HashSet(enabledSources.size)) { it.name }
 		val broken = usages.filter { it.source !in enabledNames }
@@ -546,6 +565,10 @@ class EnhanceHubViewModel @Inject constructor(
 			isOptimizingCovers = vaultCw.isOptimizingCovers,
 			cacheUsage = vaultCw.cacheUsage,
 			isTrimmingCaches = vaultCw.isTrimmingCaches,
+			dbHealth = dbHealth.snapshot,
+			isCompactingDb = dbHealth.isCompacting,
+			dbStatusMessage = dbHealth.statusMessage,
+			isDbBackupBeforeCompactEnabled = settings.isDbBackupBeforeCompactEnabled,
 			isLocalModelLoadedInRam = extra.localLlmState.isLoadedInRam,
 			isAutoUnloadLlmOnReaderLaunch = settings.isAutoUnloadLlmOnReaderLaunch,
 			crosswalkMasterCount = vaultCw.masterCount,
@@ -733,6 +756,63 @@ class EnhanceHubViewModel @Inject constructor(
 				toastManager.show("Cache trim complete • $label")
 			} finally {
 				cacheQuotaStateFlow.update { it.first to false }
+			}
+		}
+	}
+
+	private fun refreshDbHealth() {
+		viewModelScope.launch(Dispatchers.IO) {
+			val snap = databaseMaintenanceManager.inspectHealth()
+			dbHealthStateFlow.update { it.copy(snapshot = snap) }
+		}
+	}
+
+	fun setDbBackupBeforeCompactEnabled(enabled: Boolean) {
+		settings.isDbBackupBeforeCompactEnabled = enabled
+	}
+
+	fun checkAndCompactDatabase() {
+		if (dbHealthStateFlow.value.isCompacting) return
+		viewModelScope.launch(Dispatchers.IO) {
+			dbHealthStateFlow.update { it.copy(isCompacting = true, statusMessage = "Starting database check…") }
+			try {
+				val res = runCatchingCancellable {
+					databaseMaintenanceManager.runCheckAndCompact(
+						createSafetyBackup = settings.isDbBackupBeforeCompactEnabled,
+						onlyCompactIfFragmented = false,
+						onProgress = { msg ->
+							dbHealthStateFlow.update { it.copy(statusMessage = msg) }
+						},
+					)
+				}.getOrElse { err ->
+					val msg = err.localizedMessage ?: "Database check failed"
+					dbHealthStateFlow.update { it.copy(isCompacting = false, statusMessage = msg) }
+					toastManager.show(msg)
+					return@launch
+				}
+				val freshSnap = databaseMaintenanceManager.inspectHealth()
+				val summary = if (!res.integrityOk) {
+					"Integrity warning: ${res.integrityMessage}"
+				} else {
+					buildString {
+						append("Integrity OK")
+						if (res.ftsRebuilt) append(" • FTS rebuilt")
+						if (res.reclaimedBytes > 0L) {
+							append(" • ${formatStorageMb(res.reclaimedBytes)} reclaimed")
+						} else {
+							append(" • Already compact")
+						}
+						res.backupLabel?.let { append(" • Backup: $it") }
+					}
+				}
+				dbHealthStateFlow.value = EnhanceDbHealthState(
+					snapshot = freshSnap,
+					isCompacting = false,
+					statusMessage = summary,
+				)
+				toastManager.show(summary)
+			} finally {
+				dbHealthStateFlow.update { it.copy(isCompacting = false) }
 			}
 		}
 	}
@@ -1358,6 +1438,7 @@ class EnhanceHubViewModel @Inject constructor(
 			AppSettings.KEY_CROSSWALK_LAST_SYNC_MS,
 			AppSettings.KEY_SMART_SEARCH_ALIASES_ENABLED,
 			AppSettings.KEY_AUTO_CAPTURE_ALIASES_ON_ADD,
+			AppSettings.KEY_DB_BACKUP_BEFORE_COMPACT,
 			AppSettings.KEY_HIATUS_MONITOR_ENABLED,
 			AppSettings.KEY_CHECK_DUPLICATES,
 			AppSettings.KEY_MIGRATE_DUPLICATE_PROGRESS,

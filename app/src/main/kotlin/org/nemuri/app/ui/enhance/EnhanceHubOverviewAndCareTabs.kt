@@ -600,6 +600,15 @@ internal fun LazyListScope.libraryCareTabContent(
 		)
 	}
 
+	// 6. Database Health, Integrity & Compact (VACUUM)
+	item(key = "eh_main_13b", contentType = "hub_section") {
+		DatabaseHealthCompactCard(
+			uiState = uiState,
+			onToggleBackupBeforeCompact = viewModel::setDbBackupBeforeCompactEnabled,
+			onCheckAndCompact = viewModel::checkAndCompactDatabase,
+		)
+	}
+
 	item(key = "eh_main_14", contentType = "hub_section") {
 		EnhanceToolCard(
 			icon = Icons.Default.BarChart,
@@ -1113,6 +1122,84 @@ private fun StorageQuotaReaperCard(
 					Text("Trimming Caches…", fontWeight = FontWeight.Bold)
 				} else {
 					Text("Trim Caches Now", fontWeight = FontWeight.Bold)
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun DatabaseHealthCompactCard(
+	uiState: EnhanceHubUiState,
+	onToggleBackupBeforeCompact: (Boolean) -> Unit,
+	onCheckAndCompact: () -> Unit,
+) {
+	val context = LocalContext.current
+	val db = uiState.dbHealth
+	Surface(
+		color = NemuriTheme.colors.card,
+		shape = NemuriTheme.shapes.cardShape,
+		border = BorderStroke(1.dp, NemuriTheme.colors.border),
+		modifier = Modifier.fillMaxWidth(),
+	) {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(14.dp),
+			verticalArrangement = Arrangement.spacedBy(10.dp),
+		) {
+			Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+				Text(
+					text = "Database Health & Compact • ${formatStorageMb(db.totalBytes)}",
+					style = MaterialTheme.typography.titleSmall,
+					fontWeight = FontWeight.SemiBold,
+					color = NemuriTheme.colors.textPrimary,
+				)
+				Text(
+					text = "DB: ${formatStorageMb(db.dbFileBytes)} • WAL: ${formatStorageMb(db.walFileBytes)} • Reclaimable: ${formatStorageMb(db.reclaimableBytes)}",
+					style = MaterialTheme.typography.bodySmall,
+					color = NemuriTheme.colors.textMuted,
+				)
+				if (uiState.dbStatusMessage.isNotBlank()) {
+					Text(
+						text = uiState.dbStatusMessage,
+						style = MaterialTheme.typography.bodySmall,
+						color = if (uiState.isCompactingDb) NemuriTheme.colors.cyan else NemuriTheme.colors.healthy,
+					)
+				}
+			}
+			SettingsRowDivider()
+			SettingsToggleRow(
+				title = "Auto-Backup Before Compact",
+				subtitle = "Save a safety .bk.zip snapshot before running SQLite VACUUM",
+				checked = uiState.isDbBackupBeforeCompactEnabled,
+				onCheckedChange = onToggleBackupBeforeCompact,
+			)
+			Button(
+				onClick = {
+					NemuriHaptics.click(context, uiState.hapticStrength)
+					onCheckAndCompact()
+				},
+				enabled = !uiState.isCompactingDb,
+				colors = ButtonDefaults.buttonColors(
+					containerColor = NemuriTheme.colors.cyan,
+					contentColor = NemuriTheme.colors.onCyan,
+				),
+				shape = NemuriTheme.shape(12.dp),
+				modifier = Modifier
+					.fillMaxWidth()
+					.height(42.dp),
+			) {
+				if (uiState.isCompactingDb) {
+					CircularProgressIndicator(
+						color = NemuriTheme.colors.onCyan,
+						strokeWidth = 2.dp,
+						modifier = Modifier.size(16.dp),
+					)
+					Spacer(Modifier.width(8.dp))
+					Text("Checking & Compacting…", fontWeight = FontWeight.Bold)
+				} else {
+					Text("Check Integrity & Compact DB", fontWeight = FontWeight.Bold)
 				}
 			}
 		}
