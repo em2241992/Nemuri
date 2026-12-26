@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -101,6 +102,7 @@ import org.nemuri.app.security.AppLockShieldOverlay
 import org.nemuri.app.security.ObserveWindowSecurity
 import org.nemuri.app.ui.bookmarks.BookmarksScreen
 import org.nemuri.app.ui.components.CoverVaultEntryPoint
+import org.nemuri.app.ui.components.DatabaseMaintenanceLockOverlay
 import org.nemuri.app.ui.components.LocalCoverVaultManager
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.NemuriCapsuleToastHost
@@ -155,7 +157,19 @@ class MainActivity : FragmentActivity() {
 			val navController = shellViewModel.navController
 			val appLockManager = remember { AppLockManager.from(this@MainActivity) }
 			val isAppLocked by appLockManager.isLocked.collectAsStateWithLifecycle()
+			val dbMaintenanceRunState by shellViewModel.dbMaintenanceRunState.collectAsStateWithLifecycle()
 			var isResolvingExternalLink by remember { mutableStateOf(false) }
+
+			DisposableEffect(dbMaintenanceRunState.isRunning) {
+				if (dbMaintenanceRunState.isRunning) {
+					window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+				}
+				onDispose {
+					if (dbMaintenanceRunState.isRunning) {
+						window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+					}
+				}
+			}
 
 			LaunchedEffect(Unit) {
 				withFrameNanos { }
@@ -179,7 +193,8 @@ class MainActivity : FragmentActivity() {
 				}
 			}
 
-			LaunchedEffect(latestIntent) {
+			LaunchedEffect(latestIntent, dbMaintenanceRunState.isRunning) {
+				if (dbMaintenanceRunState.isRunning) return@LaunchedEffect
 				val incoming = latestIntent ?: return@LaunchedEffect
 				latestIntent = null
 				if (incoming.action == NemuriLauncherShortcuts.ACTION_OPEN_SHORTCUT) {
@@ -256,8 +271,9 @@ class MainActivity : FragmentActivity() {
 						shellState = shellState,
 						shellViewModel = shellViewModel,
 						isAppLocked = isAppLocked,
+						isDbMaintenanceRunning = dbMaintenanceRunState.isRunning,
 					)
-					if (isResolvingExternalLink && !isAppLocked) {
+					if (isResolvingExternalLink && !isAppLocked && !dbMaintenanceRunState.isRunning) {
 						Box(
 							modifier = Modifier
 								.fillMaxSize()
@@ -270,6 +286,9 @@ class MainActivity : FragmentActivity() {
 					AppLockShieldOverlay(
 						isLocked = isAppLocked,
 						onUnlocked = appLockManager::unlock,
+					)
+					DatabaseMaintenanceLockOverlay(
+						runState = dbMaintenanceRunState,
 					)
 				}
 			}
@@ -310,6 +329,7 @@ private fun NemuriAppRoot(
 	shellState: NemuriShellUiState,
 	shellViewModel: NemuriShellViewModel,
 	isAppLocked: Boolean,
+	isDbMaintenanceRunning: Boolean,
 ) {
 	val context = LocalContext.current
 	val isWideLayout = LocalConfiguration.current.screenWidthDp >= 700
@@ -449,7 +469,8 @@ private fun NemuriAppRoot(
 	}
 
 	PredictiveBackHandler(
-		enabled = !isOnboardingActive &&
+		enabled = !isDbMaintenanceRunning &&
+			!isOnboardingActive &&
 			(navController.backStack.size > 1 || navController.currentTab != AppTab.LIBRARY),
 	) { progressFlow ->
 		try {

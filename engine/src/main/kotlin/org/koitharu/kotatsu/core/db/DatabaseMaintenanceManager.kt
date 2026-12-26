@@ -1,10 +1,14 @@
 package org.koitharu.kotatsu.core.db
 
 import android.content.Context
+import android.os.StatFs
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,21 +25,41 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 
+data class DatabaseMaintenanceRunState(
+	val isRunning: Boolean = false,
+	val statusMessage: String = "",
+)
+
 data class DatabaseHealthSnapshot(
 	val dbFileBytes: Long = 0L,
 	val walFileBytes: Long = 0L,
 	val reclaimableBytes: Long = 0L,
 	val totalBytes: Long = 0L,
-)
+	val availableStorageBytes: Long = -1L,
+) {
+	val isStorageMeasured: Boolean
+		get() = availableStorageBytes >= 0L
+
+	fun requiredStorageBytes(includeBackup: Boolean): Long =
+		DatabaseMaintenanceManager.calculateRequiredStorageBytes(totalBytes, includeBackup)
+
+	fun hasEnoughStorage(includeBackup: Boolean): Boolean =
+		availableStorageBytes >= requiredStorageBytes(includeBackup)
+}
 
 data class DatabaseMaintenanceResult(
 	val integrityOk: Boolean = true,
 	val integrityMessage: String = "ok",
 	val ftsRebuilt: Boolean = false,
 	val compacted: Boolean = false,
+	val skippedInsufficientStorage: Boolean = false,
+	val backupFailed: Boolean = false,
 	val beforeBytes: Long = 0L,
 	val afterBytes: Long = 0L,
+	val availableStorageBytes: Long = 0L,
+	val requiredStorageBytes: Long = 0L,
 	val backupLabel: String? = null,
+	val errorMessage: String? = null,
 ) {
 	val reclaimedBytes: Long
 		get() = (beforeBytes - afterBytes).coerceAtLeast(0L)
@@ -52,6 +76,8 @@ class DatabaseMaintenanceManager @Inject constructor(
 ) {
 
 	private val mutex = Mutex()
+	private val _runState = MutableStateFlow(DatabaseMaintenanceRunState())
+	val runState: StateFlow<DatabaseMaintenanceRunState> = _runState.asStateFlow()
 
 	suspend fun inspectHealth(): DatabaseHealthSnapshot = withContext(Dispatchers.IO) {
 		runCatchingCancellable {
@@ -66,79 +92,176 @@ class DatabaseMaintenanceManager @Inject constructor(
 	suspend fun runCheckAndCompact(
 		createSafetyBackup: Boolean = settings.isDbBackupBeforeCompactEnabled,
 		onlyCompactIfFragmented: Boolean = false,
+		lockAppUi: Boolean = true,
 		onProgress: ((String) -> Unit)? = null,
 	): DatabaseMaintenanceResult = mutex.withLock {
 		withContext(Dispatchers.IO) {
 			val beforeSnap = readHealthSnapshotLocked()
-
-			onProgress?.invoke("Pruning orphaned records & expired tombstones…")
-			pruneExpiredRecords()
-
-			onProgress?.invoke("Checking database integrity (PRAGMA quick_check)…")
-			val db = database.openHelper.writableDatabase
-			val quickCheckMsg = runCatchingCancellable {
-				db.query("PRAGMA quick_check(1)").use { cursor ->
-					if (cursor.moveToFirst()) cursor.getString(0) else "unknown"
-				}
-			}.getOrElse { err -> err.localizedMessage ?: "quick_check failed" }
-
-			val integrityOk = quickCheckMsg.equals("ok", ignoreCase = true)
-			val ftsRebuilt = checkAndRepairFts(db)
-
-			if (!integrityOk) {
+			val initialRequired = calculateRequiredStorageBytes(beforeSnap.totalBytes, createSafetyBackup)
+			if (!onlyCompactIfFragmented && beforeSnap.availableStorageBytes < initialRequired) {
 				return@withContext DatabaseMaintenanceResult(
-					integrityOk = false,
-					integrityMessage = quickCheckMsg,
-					ftsRebuilt = ftsRebuilt,
+					integrityOk = true,
+					integrityMessage = "skipped",
 					compacted = false,
+					skippedInsufficientStorage = true,
 					beforeBytes = beforeSnap.totalBytes,
 					afterBytes = beforeSnap.totalBytes,
+					availableStorageBytes = beforeSnap.availableStorageBytes,
+					requiredStorageBytes = initialRequired,
 				)
 			}
 
-			val postPruneSnap = readHealthSnapshotLocked()
-			if (onlyCompactIfFragmented && !shouldAutoVacuum(postPruneSnap.totalBytes, postPruneSnap.reclaimableBytes)) {
-				runCatching {
-					db.query("PRAGMA optimize").use { it.moveToFirst() }
-					db.query("PRAGMA wal_checkpoint(PASSIVE)").use { it.moveToFirst() }
+			fun reportProgress(msg: String) {
+				if (_runState.value.isRunning) {
+					_runState.value = _runState.value.copy(statusMessage = msg)
 				}
-				val afterPassive = readHealthSnapshotLocked()
-				return@withContext DatabaseMaintenanceResult(
+				onProgress?.invoke(msg)
+			}
+
+			try {
+				if (lockAppUi) {
+					_runState.value = DatabaseMaintenanceRunState(
+						isRunning = true,
+						statusMessage = "Starting database check…",
+					)
+				}
+
+				reportProgress("Pruning orphaned records & expired tombstones…")
+				pruneExpiredRecords()
+
+				reportProgress("Checking database integrity (PRAGMA quick_check)…")
+				val db = database.openHelper.writableDatabase
+				val quickCheckMsg = runCatchingCancellable {
+					db.query("PRAGMA quick_check(1)").use { cursor ->
+						if (cursor.moveToFirst()) cursor.getString(0) else "unknown"
+					}
+				}.getOrElse { err -> err.localizedMessage ?: "quick_check failed" }
+
+				val integrityOk = quickCheckMsg.equals("ok", ignoreCase = true)
+				val ftsRebuilt = checkAndRepairFts(db)
+
+				if (!integrityOk) {
+					return@withContext DatabaseMaintenanceResult(
+						integrityOk = false,
+						integrityMessage = quickCheckMsg,
+						ftsRebuilt = ftsRebuilt,
+						compacted = false,
+						beforeBytes = beforeSnap.totalBytes,
+						afterBytes = beforeSnap.totalBytes,
+						availableStorageBytes = beforeSnap.availableStorageBytes,
+						requiredStorageBytes = initialRequired,
+					)
+				}
+
+				val postPruneSnap = readHealthSnapshotLocked()
+				if (onlyCompactIfFragmented && !shouldAutoVacuum(postPruneSnap.totalBytes, postPruneSnap.reclaimableBytes)) {
+					runCatching {
+						db.query("PRAGMA optimize").use { it.moveToFirst() }
+						db.query("PRAGMA wal_checkpoint(PASSIVE)").use { it.moveToFirst() }
+					}
+					val afterPassive = readHealthSnapshotLocked()
+					return@withContext DatabaseMaintenanceResult(
+						integrityOk = true,
+						integrityMessage = "ok",
+						ftsRebuilt = ftsRebuilt,
+						compacted = false,
+						beforeBytes = beforeSnap.totalBytes,
+						afterBytes = afterPassive.totalBytes,
+						availableStorageBytes = afterPassive.availableStorageBytes,
+						requiredStorageBytes = calculateRequiredStorageBytes(postPruneSnap.totalBytes, createSafetyBackup),
+					)
+				}
+
+				val requiredForCompact = calculateRequiredStorageBytes(postPruneSnap.totalBytes, createSafetyBackup)
+				if (postPruneSnap.availableStorageBytes < requiredForCompact) {
+					return@withContext DatabaseMaintenanceResult(
+						integrityOk = true,
+						integrityMessage = "ok",
+						ftsRebuilt = ftsRebuilt,
+						compacted = false,
+						skippedInsufficientStorage = true,
+						beforeBytes = beforeSnap.totalBytes,
+						afterBytes = postPruneSnap.totalBytes,
+						availableStorageBytes = postPruneSnap.availableStorageBytes,
+						requiredStorageBytes = requiredForCompact,
+					)
+				}
+
+				if (!_runState.value.isRunning) {
+					_runState.value = DatabaseMaintenanceRunState(
+						isRunning = true,
+						statusMessage = "Preparing database compaction…",
+					)
+				}
+
+				var backupLabel: String? = null
+				if (createSafetyBackup) {
+					reportProgress("Creating pre-compact safety backup…")
+					backupLabel = createSafetyBackupSnapshot()
+					if (backupLabel == null) {
+						return@withContext DatabaseMaintenanceResult(
+							integrityOk = true,
+							integrityMessage = "ok",
+							ftsRebuilt = ftsRebuilt,
+							compacted = false,
+							backupFailed = true,
+							beforeBytes = beforeSnap.totalBytes,
+							afterBytes = postPruneSnap.totalBytes,
+							availableStorageBytes = postPruneSnap.availableStorageBytes,
+							requiredStorageBytes = requiredForCompact,
+							errorMessage = "Pre-compact safety backup failed — compaction cancelled for safety",
+						)
+					}
+					val postBackupSnap = readHealthSnapshotLocked()
+					val vacuumRequired = calculateRequiredStorageBytes(postBackupSnap.totalBytes, includeBackup = false)
+					if (postBackupSnap.availableStorageBytes < vacuumRequired) {
+						return@withContext DatabaseMaintenanceResult(
+							integrityOk = true,
+							integrityMessage = "ok",
+							ftsRebuilt = ftsRebuilt,
+							compacted = false,
+							skippedInsufficientStorage = true,
+							beforeBytes = beforeSnap.totalBytes,
+							afterBytes = postBackupSnap.totalBytes,
+							availableStorageBytes = postBackupSnap.availableStorageBytes,
+							requiredStorageBytes = vacuumRequired,
+							backupLabel = backupLabel,
+						)
+					}
+				}
+
+				reportProgress("Compacting & defragmenting database (VACUUM)…")
+				var compacted = false
+				var vacuumError: String? = null
+				withContext(NonCancellable) {
+					runCatching {
+						db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+						db.execSQL("VACUUM")
+						db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+						db.query("PRAGMA optimize").use { it.moveToFirst() }
+						compacted = true
+					}.onFailure { err ->
+						vacuumError = err.localizedMessage ?: "Database VACUUM failed"
+						Log.w(TAG, "Database VACUUM failed cleanly", err)
+					}
+				}
+
+				val afterSnap = readHealthSnapshotLocked()
+				DatabaseMaintenanceResult(
 					integrityOk = true,
 					integrityMessage = "ok",
 					ftsRebuilt = ftsRebuilt,
-					compacted = false,
+					compacted = compacted,
 					beforeBytes = beforeSnap.totalBytes,
-					afterBytes = afterPassive.totalBytes,
+					afterBytes = afterSnap.totalBytes,
+					availableStorageBytes = afterSnap.availableStorageBytes,
+					requiredStorageBytes = requiredForCompact,
+					backupLabel = backupLabel,
+					errorMessage = vacuumError,
 				)
+			} finally {
+				_runState.value = DatabaseMaintenanceRunState()
 			}
-
-			var backupLabel: String? = null
-			if (createSafetyBackup) {
-				onProgress?.invoke("Creating pre-compact safety backup…")
-				backupLabel = createSafetyBackupSnapshot()
-			}
-
-			onProgress?.invoke("Compacting & defragmenting database (VACUUM)…")
-			runCatchingCancellable {
-				db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-				db.execSQL("VACUUM")
-				db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-				db.query("PRAGMA optimize").use { it.moveToFirst() }
-			}.onFailure { err ->
-				Log.w(TAG, "Database VACUUM failed cleanly", err)
-			}
-
-			val afterSnap = readHealthSnapshotLocked()
-			DatabaseMaintenanceResult(
-				integrityOk = true,
-				integrityMessage = "ok",
-				ftsRebuilt = ftsRebuilt,
-				compacted = true,
-				beforeBytes = beforeSnap.totalBytes,
-				afterBytes = afterSnap.totalBytes,
-				backupLabel = backupLabel,
-			)
 		}
 	}
 
@@ -226,11 +349,16 @@ class DatabaseMaintenanceManager @Inject constructor(
 			db.query("PRAGMA freelist_count").use { if (it.moveToFirst()) it.getLong(0) else 0L }
 		}.getOrDefault(0L)
 		val reclaimable = (freelistCount * pageSize).coerceAtLeast(0L)
+		val storageDir = dbFile.parentFile?.takeIf { it.exists() } ?: context.filesDir
+		val availableBytes = runCatching { StatFs(storageDir.path).availableBytes }
+			.getOrElse { storageDir.usableSpace }
+			.coerceAtLeast(0L)
 		return DatabaseHealthSnapshot(
 			dbFileBytes = dbBytes,
 			walFileBytes = walBytes,
 			reclaimableBytes = reclaimable,
 			totalBytes = dbBytes + walBytes,
+			availableStorageBytes = availableBytes,
 		)
 	}
 
@@ -245,6 +373,16 @@ class DatabaseMaintenanceManager @Inject constructor(
 		private const val MIHON_MEMO_TTL_MS = 90L * DAY_MS
 		private const val AUTO_VACUUM_MIN_BYTES = 4L * 1024L * 1024L
 		private const val AUTO_VACUUM_MIN_RATIO = 0.12f
+		private const val MB = 1024L * 1024L
+
+		fun calculateRequiredStorageBytes(totalBytes: Long, includeBackup: Boolean): Long {
+			val safeTotal = totalBytes.coerceAtLeast(0L)
+			return if (includeBackup) {
+				maxOf(safeTotal * 3L + 96L * MB, 160L * MB)
+			} else {
+				maxOf((safeTotal * 25L) / 10L + 64L * MB, 128L * MB)
+			}
+		}
 
 		fun shouldAutoVacuum(totalBytes: Long, reclaimableBytes: Long): Boolean {
 			if (reclaimableBytes >= AUTO_VACUUM_MIN_BYTES) return true

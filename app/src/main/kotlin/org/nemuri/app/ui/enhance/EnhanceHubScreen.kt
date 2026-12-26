@@ -82,6 +82,7 @@ import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.ui.components.AiUpscalePreviewSheet
 import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriSegmentedTabBar
 import org.nemuri.app.ui.components.NemuriSegmentedTabItem
 import org.nemuri.app.ui.components.NemuriTopSearchHeader
@@ -132,6 +133,7 @@ fun EnhanceHubScreen(
 	var showAiPreviewSheet by rememberSaveable { mutableStateOf(false) }
 	var showRecapDialog by rememberSaveable { mutableStateOf(false) }
 	var showCloudEndpointsDialog by rememberSaveable { mutableStateOf(false) }
+	var showCompactDbConfirmDialog by rememberSaveable { mutableStateOf(false) }
 	val tabListStates = remember { EnhanceHubTab.entries.associateWith { LazyListState() } }
 	val listState = tabListStates.getValue(selectedTab)
 	val keyboardController = LocalSoftwareKeyboardController.current
@@ -297,6 +299,10 @@ fun EnhanceHubScreen(
 					onOpenDuplicates = onOpenDuplicates,
 					onOpenBrokenSources = onOpenBrokenSources,
 					onOpenStats = onOpenStats,
+					onRequestCompactDb = {
+						viewModel.refreshDbHealth()
+						showCompactDbConfirmDialog = true
+					},
 				)
 
 				EnhanceHubTab.SHADERS_AND_PAGE -> shadersAndPageTabContent(
@@ -374,6 +380,124 @@ fun EnhanceHubScreen(
 			onClearOpenAiKey = viewModel::clearOpenAiApiKey,
 			onDismiss = { showCloudEndpointsDialog = false },
 		)
+	}
+
+	if (showCompactDbConfirmDialog && !uiState.isCompactingDb) {
+		val db = uiState.dbHealth
+		val requiredBytes = db.requiredStorageBytes(uiState.isDbBackupBeforeCompactEnabled)
+		val hasEnoughStorage = db.isStorageMeasured && db.hasEnoughStorage(uiState.isDbBackupBeforeCompactEnabled)
+		NemuriCenteredDialog(
+			title = "Compact Database?",
+			subtitle = "Locks app functions until complete",
+			onDismiss = { showCompactDbConfirmDialog = false },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(10.dp),
+				) {
+					OutlinedButton(
+						onClick = { showCompactDbConfirmDialog = false },
+						shape = NemuriTheme.shape(12.dp),
+						modifier = Modifier.weight(1f),
+					) {
+						Text("Cancel")
+					}
+					Button(
+						onClick = {
+							NemuriHaptics.click(context, uiState.hapticStrength)
+							showCompactDbConfirmDialog = false
+							viewModel.checkAndCompactDatabase()
+						},
+						enabled = hasEnoughStorage && !uiState.isCompactingDb,
+						colors = ButtonDefaults.buttonColors(
+							containerColor = MaterialTheme.colorScheme.error,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+						shape = NemuriTheme.shape(12.dp),
+						modifier = Modifier.weight(1.25f),
+					) {
+						Text("Lock App & Compact DB", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+					}
+				}
+			},
+		) {
+			Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+				Surface(
+					color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+					shape = NemuriTheme.shape(12.dp),
+					border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+					modifier = Modifier.fillMaxWidth(),
+				) {
+					Row(
+						modifier = Modifier.padding(12.dp),
+						horizontalArrangement = Arrangement.spacedBy(10.dp),
+						verticalAlignment = Alignment.Top,
+					) {
+						Icon(
+							imageVector = Icons.Default.Warning,
+							contentDescription = null,
+							tint = MaterialTheme.colorScheme.error,
+							modifier = Modifier.size(20.dp),
+						)
+						Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+							Text(
+								text = "App Lock Warning",
+								style = MaterialTheme.typography.labelLarge,
+								fontWeight = FontWeight.Bold,
+								color = MaterialTheme.colorScheme.error,
+							)
+							Text(
+								text = "All app functions, navigation, and back gestures will be completely locked while integrity check, safety backup, and compaction run.",
+								style = MaterialTheme.typography.bodySmall,
+								color = NemuriTheme.colors.textPrimary,
+							)
+							Text(
+								text = "Permanent Corruption Warning",
+								style = MaterialTheme.typography.labelLarge,
+								fontWeight = FontWeight.Bold,
+								color = MaterialTheme.colorScheme.error,
+							)
+							Text(
+								text = "Do NOT close, swipe away from Recents, restart your device, or force-stop Nemuri while this runs. Interrupting SQLite VACUUM could permanently corrupt your database.",
+								style = MaterialTheme.typography.bodySmall,
+								color = NemuriTheme.colors.textPrimary,
+							)
+						}
+					}
+				}
+
+				Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+					Text(
+						text = "Database size: ${formatStorageMb(db.totalBytes)} (${formatStorageMb(db.reclaimableBytes)} reclaimable)",
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textSecondary,
+					)
+					Text(
+						text = if (db.isStorageMeasured) {
+							"Free storage: ${formatStorageMb(db.availableStorageBytes)} • Required: ${formatStorageMb(requiredBytes)}"
+						} else {
+							"Checking available internal storage…"
+						},
+						style = MaterialTheme.typography.bodySmall,
+						color = if (db.isStorageMeasured && !hasEnoughStorage) MaterialTheme.colorScheme.error else NemuriTheme.colors.textSecondary,
+					)
+					Text(
+						text = "Pre-compact .bk.zip backup: ${if (uiState.isDbBackupBeforeCompactEnabled) "Enabled" else "Disabled (not recommended)"}",
+						style = MaterialTheme.typography.bodySmall,
+						color = if (uiState.isDbBackupBeforeCompactEnabled) NemuriTheme.colors.healthy else NemuriTheme.colors.amber,
+					)
+				}
+
+				if (db.isStorageMeasured && !hasEnoughStorage) {
+					Text(
+						text = "Insufficient free storage to run compaction safely. SQLite VACUUM temporarily duplicates the database while rebuilding.",
+						style = MaterialTheme.typography.bodySmall,
+						fontWeight = FontWeight.SemiBold,
+						color = MaterialTheme.colorScheme.error,
+					)
+				}
+			}
+		}
 	}
 }
 

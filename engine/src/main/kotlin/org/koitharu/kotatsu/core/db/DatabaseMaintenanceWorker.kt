@@ -37,6 +37,7 @@ class DatabaseMaintenanceWorker @AssistedInject constructor(
 		try {
 			maintenanceManager.runCheckAndCompact(
 				onlyCompactIfFragmented = true,
+				lockAppUi = false,
 			)
 			Result.success()
 		} catch (e: CancellationException) {
@@ -55,6 +56,7 @@ class DatabaseMaintenanceWorker @AssistedInject constructor(
 			val constraints = Constraints.Builder()
 				.setRequiresDeviceIdle(true)
 				.setRequiresBatteryNotLow(true)
+				.setRequiresStorageNotLow(true)
 				.build()
 			val request = PeriodicWorkRequestBuilder<DatabaseMaintenanceWorker>(7, TimeUnit.DAYS)
 				.setConstraints(constraints)

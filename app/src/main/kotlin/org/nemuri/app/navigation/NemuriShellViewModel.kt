@@ -24,6 +24,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceManager
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceRunState
 import org.koitharu.kotatsu.core.github.AppUpdateRepository
 import org.koitharu.kotatsu.core.github.AppVersion
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
@@ -72,9 +74,11 @@ class NemuriShellViewModel @Inject constructor(
 	historyRepository: HistoryRepository,
 	private val favouritesRepositoryProvider: Provider<FavouritesRepository>,
 	private val appUpdateRepository: AppUpdateRepository,
+	databaseMaintenanceManager: DatabaseMaintenanceManager,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
+	val dbMaintenanceRunState: StateFlow<DatabaseMaintenanceRunState> = databaseMaintenanceManager.runState
 	val navController = NemuriNavController()
 	private val destinationStores = HashMap<String, ViewModelStore>()
 	private val onboardingGuardResolved = MutableStateFlow(settings.hasOnboardingDecisionRecorded)

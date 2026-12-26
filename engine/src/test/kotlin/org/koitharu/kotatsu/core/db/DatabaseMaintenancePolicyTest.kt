@@ -26,4 +26,74 @@ class DatabaseMaintenancePolicyTest {
 		val unchanged = DatabaseMaintenanceResult(beforeBytes = 5_000_000L, afterBytes = 5_200_000L)
 		assertTrue(unchanged.reclaimedBytes == 0L)
 	}
+
+	@Test
+	fun `calculateRequiredStorageBytes enforces floors and scales with DB size`() {
+		val mb = 1024L * 1024L
+		// Small DB / zero / negative use minimum floors
+		assertTrue(DatabaseMaintenanceManager.calculateRequiredStorageBytes(0L, includeBackup = true) == 160L * mb)
+		assertTrue(DatabaseMaintenanceManager.calculateRequiredStorageBytes(0L, includeBackup = false) == 128L * mb)
+		assertTrue(DatabaseMaintenanceManager.calculateRequiredStorageBytes(-1024L, includeBackup = true) == 160L * mb)
+		assertTrue(DatabaseMaintenanceManager.calculateRequiredStorageBytes(10L * mb, includeBackup = true) == 160L * mb)
+		assertTrue(DatabaseMaintenanceManager.calculateRequiredStorageBytes(10L * mb, includeBackup = false) == 128L * mb)
+		// Large 300 MB DB scales above minimum floors:
+		// with backup: 3 * 300 + 96 = 996 MB
+		// without backup: 2.5 * 300 + 64 = 814 MB
+		assertTrue(DatabaseMaintenanceManager.calculateRequiredStorageBytes(300L * mb, includeBackup = true) == 996L * mb)
+		assertTrue(DatabaseMaintenanceManager.calculateRequiredStorageBytes(300L * mb, includeBackup = false) == 814L * mb)
+	}
+
+	@Test
+	fun `DatabaseHealthSnapshot distinguishes unmeasured sentinel and enforces exact storage boundary`() {
+		val mb = 1024L * 1024L
+		val unmeasured = DatabaseHealthSnapshot(totalBytes = 20L * mb)
+		assertFalse(unmeasured.isStorageMeasured)
+		assertFalse(unmeasured.hasEnoughStorage(includeBackup = false))
+		assertFalse(unmeasured.hasEnoughStorage(includeBackup = true))
+
+		val measuredZero = DatabaseHealthSnapshot(totalBytes = 20L * mb, availableStorageBytes = 0L)
+		assertTrue(measuredZero.isStorageMeasured)
+		assertFalse(measuredZero.hasEnoughStorage(includeBackup = false))
+
+		val needWithBackup = DatabaseMaintenanceManager.calculateRequiredStorageBytes(200L * mb, includeBackup = true)
+		val needWithoutBackup = DatabaseMaintenanceManager.calculateRequiredStorageBytes(200L * mb, includeBackup = false)
+
+		val shortByOneWithBackup = DatabaseHealthSnapshot(totalBytes = 200L * mb, availableStorageBytes = needWithBackup - 1L)
+		assertFalse(shortByOneWithBackup.hasEnoughStorage(includeBackup = true))
+		assertTrue(shortByOneWithBackup.hasEnoughStorage(includeBackup = false))
+
+		val exactWithBackup = DatabaseHealthSnapshot(totalBytes = 200L * mb, availableStorageBytes = needWithBackup)
+		assertTrue(exactWithBackup.hasEnoughStorage(includeBackup = true))
+
+		val shortByOneNoBackup = DatabaseHealthSnapshot(totalBytes = 200L * mb, availableStorageBytes = needWithoutBackup - 1L)
+		assertFalse(shortByOneNoBackup.hasEnoughStorage(includeBackup = false))
+
+		val exactNoBackup = DatabaseHealthSnapshot(totalBytes = 200L * mb, availableStorageBytes = needWithoutBackup)
+		assertTrue(exactNoBackup.hasEnoughStorage(includeBackup = false))
+	}
+
+	@Test
+	fun `DatabaseMaintenanceResult defaults failure flags to false and preserves explicit failures`() {
+		val ok = DatabaseMaintenanceResult(compacted = true)
+		assertFalse(ok.skippedInsufficientStorage)
+		assertFalse(ok.backupFailed)
+		assertTrue(ok.errorMessage == null)
+
+		val skipped = DatabaseMaintenanceResult(
+			compacted = false,
+			skippedInsufficientStorage = true,
+			availableStorageBytes = 50L,
+			requiredStorageBytes = 100L,
+		)
+		assertTrue(skipped.skippedInsufficientStorage)
+		assertFalse(skipped.compacted)
+
+		val backupFail = DatabaseMaintenanceResult(
+			compacted = false,
+			backupFailed = true,
+			errorMessage = "backup failed",
+		)
+		assertTrue(backupFail.backupFailed)
+		assertTrue(backupFail.errorMessage == "backup failed")
+	}
 }

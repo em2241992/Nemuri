@@ -323,6 +323,7 @@ internal fun LazyListScope.libraryCareTabContent(
 	onOpenDuplicates: () -> Unit,
 	onOpenBrokenSources: () -> Unit,
 	onOpenStats: () -> Unit,
+	onRequestCompactDb: () -> Unit,
 ) {
 	item(key = "eh_main_7", contentType = "hub_section") {
 		HubHealthHeaderRow(
@@ -605,7 +606,7 @@ internal fun LazyListScope.libraryCareTabContent(
 		DatabaseHealthCompactCard(
 			uiState = uiState,
 			onToggleBackupBeforeCompact = viewModel::setDbBackupBeforeCompactEnabled,
-			onCheckAndCompact = viewModel::checkAndCompactDatabase,
+			onCheckAndCompact = onRequestCompactDb,
 		)
 	}
 
@@ -1136,6 +1137,13 @@ private fun DatabaseHealthCompactCard(
 ) {
 	val context = LocalContext.current
 	val db = uiState.dbHealth
+	val requiredBytes = db.requiredStorageBytes(uiState.isDbBackupBeforeCompactEnabled)
+	val hasEnoughStorage = db.hasEnoughStorage(uiState.isDbBackupBeforeCompactEnabled)
+	val hasConflictingTask = uiState.isSyncingCrosswalk ||
+		uiState.isEnrichingCrosswalkAliases ||
+		uiState.isOptimizingCovers ||
+		uiState.isTrimmingCaches ||
+		uiState.isScanningDuplicates
 	Surface(
 		color = NemuriTheme.colors.card,
 		shape = NemuriTheme.shapes.cardShape,
@@ -1160,11 +1168,22 @@ private fun DatabaseHealthCompactCard(
 					style = MaterialTheme.typography.bodySmall,
 					color = NemuriTheme.colors.textMuted,
 				)
+				if (db.isStorageMeasured) {
+					Text(
+						text = "Free storage: ${formatStorageMb(db.availableStorageBytes)} • Needs: ${formatStorageMb(requiredBytes)}",
+						style = MaterialTheme.typography.bodySmall,
+						color = if (!hasEnoughStorage) MaterialTheme.colorScheme.error else NemuriTheme.colors.textMuted,
+					)
+				}
 				if (uiState.dbStatusMessage.isNotBlank()) {
 					Text(
 						text = uiState.dbStatusMessage,
 						style = MaterialTheme.typography.bodySmall,
-						color = if (uiState.isCompactingDb) NemuriTheme.colors.cyan else NemuriTheme.colors.healthy,
+						color = when {
+							uiState.dbStatusIsWarning -> MaterialTheme.colorScheme.error
+							uiState.isCompactingDb -> NemuriTheme.colors.cyan
+							else -> NemuriTheme.colors.healthy
+						},
 					)
 				}
 			}
@@ -1173,14 +1192,61 @@ private fun DatabaseHealthCompactCard(
 				title = "Auto-Backup Before Compact",
 				subtitle = "Save a safety .bk.zip snapshot before running SQLite VACUUM",
 				checked = uiState.isDbBackupBeforeCompactEnabled,
+				enabled = !uiState.isCompactingDb,
 				onCheckedChange = onToggleBackupBeforeCompact,
 			)
+			if (db.isStorageMeasured && !hasEnoughStorage) {
+				Surface(
+					color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f),
+					shape = NemuriTheme.shape(12.dp),
+					border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+					modifier = Modifier.fillMaxWidth(),
+				) {
+					Row(
+						modifier = Modifier.padding(12.dp),
+						horizontalArrangement = Arrangement.spacedBy(10.dp),
+						verticalAlignment = Alignment.Top,
+					) {
+						Icon(
+							imageVector = Icons.Default.Warning,
+							contentDescription = null,
+							tint = MaterialTheme.colorScheme.error,
+							modifier = Modifier.size(18.dp),
+						)
+						Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+							Text(
+								text = "Compaction Unavailable — Insufficient Free Storage",
+								style = MaterialTheme.typography.labelMedium,
+								fontWeight = FontWeight.Bold,
+								color = MaterialTheme.colorScheme.error,
+							)
+							Text(
+								text = "Requires at least ${formatStorageMb(requiredBytes)} free internal storage, but only ${formatStorageMb(db.availableStorageBytes)} is available. SQLite VACUUM temporarily duplicates the database while rebuilding (plus a safety backup if enabled). Free up space or trim caches above to enable compaction.",
+								style = MaterialTheme.typography.bodySmall,
+								color = NemuriTheme.colors.textPrimary,
+							)
+						}
+					}
+				}
+			} else if (hasConflictingTask) {
+				Text(
+					text = "Wait for active library/cache maintenance tasks to finish before compacting.",
+					style = MaterialTheme.typography.bodySmall,
+					color = NemuriTheme.colors.amber,
+				)
+			} else {
+				Text(
+					text = "Locks all app functions until complete. Do not close Nemuri while compaction runs.",
+					style = MaterialTheme.typography.bodySmall,
+					color = NemuriTheme.colors.textMuted,
+				)
+			}
 			Button(
 				onClick = {
 					NemuriHaptics.click(context, uiState.hapticStrength)
 					onCheckAndCompact()
 				},
-				enabled = !uiState.isCompactingDb,
+				enabled = !uiState.isCompactingDb && db.isStorageMeasured && hasEnoughStorage && !hasConflictingTask,
 				colors = ButtonDefaults.buttonColors(
 					containerColor = NemuriTheme.colors.cyan,
 					contentColor = NemuriTheme.colors.onCyan,
@@ -1190,16 +1256,20 @@ private fun DatabaseHealthCompactCard(
 					.fillMaxWidth()
 					.height(42.dp),
 			) {
-				if (uiState.isCompactingDb) {
-					CircularProgressIndicator(
-						color = NemuriTheme.colors.onCyan,
-						strokeWidth = 2.dp,
-						modifier = Modifier.size(16.dp),
-					)
-					Spacer(Modifier.width(8.dp))
-					Text("Checking & Compacting…", fontWeight = FontWeight.Bold)
-				} else {
-					Text("Check Integrity & Compact DB", fontWeight = FontWeight.Bold)
+				when {
+					uiState.isCompactingDb -> {
+						CircularProgressIndicator(
+							color = NemuriTheme.colors.onCyan,
+							strokeWidth = 2.dp,
+							modifier = Modifier.size(16.dp),
+						)
+						Spacer(Modifier.width(8.dp))
+						Text("Checking & Compacting…", fontWeight = FontWeight.Bold)
+					}
+					!db.isStorageMeasured -> Text("Checking Storage & Health…", fontWeight = FontWeight.Bold)
+					!hasEnoughStorage -> Text("Insufficient Storage to Compact", fontWeight = FontWeight.Bold)
+					hasConflictingTask -> Text("Wait for Active Tasks…", fontWeight = FontWeight.Bold)
+					else -> Text("Check Integrity & Compact DB", fontWeight = FontWeight.Bold)
 				}
 			}
 		}
@@ -1325,7 +1395,11 @@ private fun LastCrashDiagnosticBanner(
 internal fun formatStorageMb(bytes: Long): String {
 	if (bytes <= 0L) return "0 MB"
 	val mb = bytes.toFloat() / (1024f * 1024f)
-	return if (mb >= 10f) "${mb.toInt()} MB" else String.format(Locale.US, "%.1f MB", mb)
+	return when {
+		mb >= 1024f -> String.format(Locale.US, "%.1f GB", mb / 1024f)
+		mb >= 10f -> "${mb.toInt()} MB"
+		else -> String.format(Locale.US, "%.1f MB", mb)
+	}
 }
 
 @Composable

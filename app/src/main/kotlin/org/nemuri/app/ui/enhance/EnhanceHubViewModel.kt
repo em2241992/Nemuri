@@ -119,6 +119,7 @@ data class EnhanceHubUiState(
 	val dbHealth: DatabaseHealthSnapshot = DatabaseHealthSnapshot(),
 	val isCompactingDb: Boolean = false,
 	val dbStatusMessage: String = "",
+	val dbStatusIsWarning: Boolean = false,
 	val isDbBackupBeforeCompactEnabled: Boolean = true,
 	val isLocalModelLoadedInRam: Boolean = false,
 	val isAutoUnloadLlmOnReaderLaunch: Boolean = true,
@@ -284,6 +285,7 @@ private data class EnhanceDbHealthState(
 	val snapshot: DatabaseHealthSnapshot = DatabaseHealthSnapshot(),
 	val isCompacting: Boolean = false,
 	val statusMessage: String = "",
+	val isWarning: Boolean = false,
 )
 
 @HiltViewModel
@@ -467,10 +469,21 @@ class EnhanceHubViewModel @Inject constructor(
 		vaultAndCrosswalkFlow,
 		combine(
 			dbHealthStateFlow,
+			databaseMaintenanceManager.runState,
 			settings.observeChanges()
 				.filter { it == null || it in ENHANCE_HUB_PREF_KEYS }
 				.onStart { emit(null) },
-		) { dbHealth, _ -> dbHealth },
+		) { dbHealth, runState, _ ->
+			if (runState.isRunning) {
+				dbHealth.copy(
+					isCompacting = true,
+					statusMessage = runState.statusMessage.ifBlank { dbHealth.statusMessage },
+					isWarning = false,
+				)
+			} else {
+				dbHealth
+			}
+		},
 	) { values ->
 		@Suppress("UNCHECKED_CAST")
 		val libraryCount = values[0] as Int
@@ -568,6 +581,7 @@ class EnhanceHubViewModel @Inject constructor(
 			dbHealth = dbHealth.snapshot,
 			isCompactingDb = dbHealth.isCompacting,
 			dbStatusMessage = dbHealth.statusMessage,
+			dbStatusIsWarning = dbHealth.isWarning,
 			isDbBackupBeforeCompactEnabled = settings.isDbBackupBeforeCompactEnabled,
 			isLocalModelLoadedInRam = extra.localLlmState.isLoadedInRam,
 			isAutoUnloadLlmOnReaderLaunch = settings.isAutoUnloadLlmOnReaderLaunch,
@@ -684,6 +698,7 @@ class EnhanceHubViewModel @Inject constructor(
 				}
 				coverVaultManager.refreshStats()
 				cacheQuotaStateFlow.value = CacheQuotaTrimmer.inspectUsage(appContext) to false
+				refreshDbHealth()
 				lastCrashReportFlow.value = NemuriCrashLogger.readLastCrashReport(appContext)
 				statsResultFlow.value = EnhanceStatsResult(
 					isScanning = false,
@@ -745,6 +760,7 @@ class EnhanceHubViewModel @Inject constructor(
 				val res = CacheQuotaTrimmer.trimNow(appContext, force = true)
 				coverVaultManager.refreshStats()
 				cacheQuotaStateFlow.value = res.usageAfter to false
+				refreshDbHealth()
 				val freedMb = res.freedBytes / (1024f * 1024f)
 				val label = if (freedMb >= 1f) {
 					"${freedMb.toInt()} MB freed"
@@ -760,7 +776,7 @@ class EnhanceHubViewModel @Inject constructor(
 		}
 	}
 
-	private fun refreshDbHealth() {
+	fun refreshDbHealth() {
 		viewModelScope.launch(Dispatchers.IO) {
 			val snap = databaseMaintenanceManager.inspectHealth()
 			dbHealthStateFlow.update { it.copy(snapshot = snap) }
@@ -772,43 +788,90 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	fun checkAndCompactDatabase() {
-		if (dbHealthStateFlow.value.isCompacting) return
+		if (dbHealthStateFlow.value.isCompacting || databaseMaintenanceManager.runState.value.isRunning) return
+		if (
+			isSyncingCrosswalkFlow.value ||
+			isEnrichingAliasesFlow.value ||
+			isOptimizingCoversFlow.value ||
+			cacheQuotaStateFlow.value.second ||
+			duplicateCache.snapshot.value.isScanningTier1 ||
+			duplicateCache.snapshot.value.isScanningTier2
+		) {
+			toastManager.show("Wait for active library/cache tasks to finish before compacting")
+			return
+		}
 		viewModelScope.launch(Dispatchers.IO) {
-			dbHealthStateFlow.update { it.copy(isCompacting = true, statusMessage = "Starting database check…") }
+			val includeBackup = settings.isDbBackupBeforeCompactEnabled
+			val freshBefore = databaseMaintenanceManager.inspectHealth()
+			val required = freshBefore.requiredStorageBytes(includeBackup)
+			if (!freshBefore.hasEnoughStorage(includeBackup)) {
+				val msg = "Compaction unavailable: needs ${formatStorageMb(required)} free (${formatStorageMb(freshBefore.availableStorageBytes)} available)"
+				dbHealthStateFlow.value = EnhanceDbHealthState(
+					snapshot = freshBefore,
+					isCompacting = false,
+					statusMessage = msg,
+					isWarning = true,
+				)
+				toastManager.show(msg)
+				return@launch
+			}
+
+			dbHealthStateFlow.value = EnhanceDbHealthState(
+				snapshot = freshBefore,
+				isCompacting = true,
+				statusMessage = "Starting database check…",
+				isWarning = false,
+			)
 			try {
 				val res = runCatchingCancellable {
 					databaseMaintenanceManager.runCheckAndCompact(
-						createSafetyBackup = settings.isDbBackupBeforeCompactEnabled,
+						createSafetyBackup = includeBackup,
 						onlyCompactIfFragmented = false,
+						lockAppUi = true,
 						onProgress = { msg ->
-							dbHealthStateFlow.update { it.copy(statusMessage = msg) }
+							dbHealthStateFlow.update { it.copy(statusMessage = msg, isWarning = false) }
 						},
 					)
 				}.getOrElse { err ->
 					val msg = err.localizedMessage ?: "Database check failed"
-					dbHealthStateFlow.update { it.copy(isCompacting = false, statusMessage = msg) }
+					dbHealthStateFlow.update {
+						it.copy(isCompacting = false, statusMessage = msg, isWarning = true)
+					}
 					toastManager.show(msg)
 					return@launch
 				}
 				val freshSnap = databaseMaintenanceManager.inspectHealth()
-				val summary = if (!res.integrityOk) {
-					"Integrity warning: ${res.integrityMessage}"
-				} else {
-					buildString {
-						append("Integrity OK")
-						if (res.ftsRebuilt) append(" • FTS rebuilt")
-						if (res.reclaimedBytes > 0L) {
-							append(" • ${formatStorageMb(res.reclaimedBytes)} reclaimed")
-						} else {
-							append(" • Already compact")
-						}
-						res.backupLabel?.let { append(" • Backup: $it") }
+				val (summary, isWarning) = when {
+					res.skippedInsufficientStorage -> {
+						"Compaction skipped — needs at least ${formatStorageMb(res.requiredStorageBytes)} free storage (${formatStorageMb(res.availableStorageBytes)} available)" to true
+					}
+					res.backupFailed -> {
+						(res.errorMessage ?: "Pre-compact safety backup failed — compaction cancelled") to true
+					}
+					!res.integrityOk -> {
+						"Integrity warning: ${res.integrityMessage}" to true
+					}
+					!res.compacted -> {
+						(res.errorMessage ?: "Database compaction did not complete") to true
+					}
+					else -> {
+						buildString {
+							append("Integrity OK")
+							if (res.ftsRebuilt) append(" • FTS rebuilt")
+							if (res.reclaimedBytes > 0L) {
+								append(" • ${formatStorageMb(res.reclaimedBytes)} reclaimed")
+							} else {
+								append(" • Already compact")
+							}
+							res.backupLabel?.let { append(" • Backup: $it") }
+						} to false
 					}
 				}
 				dbHealthStateFlow.value = EnhanceDbHealthState(
 					snapshot = freshSnap,
 					isCompacting = false,
 					statusMessage = summary,
+					isWarning = isWarning,
 				)
 				toastManager.show(summary)
 			} finally {
