@@ -324,6 +324,7 @@ internal fun LazyListScope.libraryCareTabContent(
 	onOpenBrokenSources: () -> Unit,
 	onOpenStats: () -> Unit,
 	onRequestCompactDb: () -> Unit,
+	onOpenBackupSettings: () -> Unit,
 ) {
 	item(key = "eh_main_7", contentType = "hub_section") {
 		HubHealthHeaderRow(
@@ -607,6 +608,7 @@ internal fun LazyListScope.libraryCareTabContent(
 			uiState = uiState,
 			onToggleBackupBeforeCompact = viewModel::setDbBackupBeforeCompactEnabled,
 			onCheckAndCompact = onRequestCompactDb,
+			onOpenBackupSettings = onOpenBackupSettings,
 		)
 	}
 
@@ -1134,6 +1136,7 @@ private fun DatabaseHealthCompactCard(
 	uiState: EnhanceHubUiState,
 	onToggleBackupBeforeCompact: (Boolean) -> Unit,
 	onCheckAndCompact: () -> Unit,
+	onOpenBackupSettings: () -> Unit,
 ) {
 	val context = LocalContext.current
 	val db = uiState.dbHealth
@@ -1184,6 +1187,24 @@ private fun DatabaseHealthCompactCard(
 							uiState.isCompactingDb -> NemuriTheme.colors.cyan
 							else -> NemuriTheme.colors.healthy
 						},
+					)
+				}
+			}
+			if (uiState.dbStatusIsWarning) {
+				OutlinedButton(
+					onClick = {
+						NemuriHaptics.click(context, uiState.hapticStrength)
+						onOpenBackupSettings()
+					},
+					enabled = !uiState.isCompactingDb,
+					shape = NemuriTheme.shape(10.dp),
+					border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+					modifier = Modifier.fillMaxWidth(),
+				) {
+					Text(
+						text = "Open Backup & Safety Vault",
+						color = MaterialTheme.colorScheme.error,
+						fontWeight = FontWeight.SemiBold,
 					)
 				}
 			}

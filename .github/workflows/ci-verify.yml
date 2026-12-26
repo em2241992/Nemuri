@@ -50,6 +50,12 @@ jobs:
         with:
           cache-provider: basic
 
+      - name: Cache CMake arm64-v8a native build
+        uses: actions/cache@v5
+        with:
+          path: engine/.cxx
+          key: cmake-arm64-release-${{ runner.os }}-${{ hashFiles('engine/src/main/cpp/**', 'engine/build.gradle', '.gitmodules') }}
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -80,10 +86,13 @@ jobs:
           --max-workers=4
           --stacktrace
 
-      - name: Verify F-Droid flavor compilation
+      - name: Verify F-Droid release APK assembly & R8 shrinking
         run: >
-          ./gradlew :app:compileFdroidReleaseKotlin
-          -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g -Dkotlin.daemon.jvm.options=-Xmx3g"
+          ./gradlew :app:assembleFdroidRelease
+          -x lintVitalAnalyzeFdroidRelease
+          -x lintVitalReportFdroidRelease
+          -x lintVitalFdroidRelease
+          -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dkotlin.daemon.jvm.options=-Xmx3g"
           --max-workers=4
           --stacktrace
 

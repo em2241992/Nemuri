@@ -775,6 +775,9 @@ private fun NemuriAppRoot(
 												onOpenReadingSettings = {
 													navController.navigate(AppDestination.Settings(SettingsSection.READING))
 												},
+												onOpenBackupSettings = {
+													navController.navigate(AppDestination.Settings(SettingsSection.BACKUP_RESTORE))
+												},
 												onOpenSettings = openSettings,
 												pendingTab = pendingEnhanceTab,
 												onPendingTabConsumed = { pendingEnhanceTab = null },

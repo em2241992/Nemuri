@@ -115,6 +115,7 @@ fun EnhanceHubScreen(
 	onOpenStats: () -> Unit,
 	onOpenReadingSettings: () -> Unit,
 	onOpenSettings: () -> Unit,
+	onOpenBackupSettings: () -> Unit = {},
 	pendingTab: EnhanceHubTab? = null,
 	onPendingTabConsumed: () -> Unit = {},
 	viewModel: EnhanceHubViewModel = viewModel(),
@@ -303,6 +304,7 @@ fun EnhanceHubScreen(
 						viewModel.refreshDbHealth()
 						showCompactDbConfirmDialog = true
 					},
+					onOpenBackupSettings = onOpenBackupSettings,
 				)
 
 				EnhanceHubTab.SHADERS_AND_PAGE -> shadersAndPageTabContent(

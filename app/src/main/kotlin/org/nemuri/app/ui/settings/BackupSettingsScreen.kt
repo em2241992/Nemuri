@@ -17,6 +17,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Restore
@@ -26,8 +28,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,15 +46,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.koitharu.kotatsu.backup.MihonBackupManager
 import org.koitharu.kotatsu.backup.local.domain.BackupSection
+import org.koitharu.kotatsu.core.db.SafetyBackupEntry
 import org.nemuri.app.navigation.BackupRestoreKind
 import org.nemuri.app.navigation.PendingBackupRestore
 import org.nemuri.app.navigation.SettingsSection
+import org.nemuri.app.ui.enhance.formatStorageMb
 import org.nemuri.app.ui.theme.NemuriTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun BackupSettingsScreen(
@@ -60,6 +72,12 @@ fun BackupSettingsScreen(
 	val pendingExternalRestore by PendingBackupRestore.pending.collectAsStateWithLifecycle()
 	var showFreqDialog by remember { mutableStateOf(false) }
 	var showKeepCountDialog by remember { mutableStateOf(false) }
+	var pendingSafetyExport by remember { mutableStateOf<SafetyBackupEntry?>(null) }
+	var pendingSafetyDelete by remember { mutableStateOf<SafetyBackupEntry?>(null) }
+
+	LaunchedEffect(Unit) {
+		viewModel.refreshSafetyBackups()
+	}
 
 	LaunchedEffect(pendingExternalRestore) {
 		val req = PendingBackupRestore.consume() ?: return@LaunchedEffect
@@ -72,6 +90,16 @@ fun BackupSettingsScreen(
 	val createNemuriBackupLauncher = rememberLauncherForActivityResult(
 		ActivityResultContracts.CreateDocument("application/zip"),
 	) { uri -> uri?.let(viewModel::exportNemuriBackup) }
+
+	val exportSafetyBackupLauncher = rememberLauncherForActivityResult(
+		ActivityResultContracts.CreateDocument("application/zip"),
+	) { uri ->
+		val entry = pendingSafetyExport
+		pendingSafetyExport = null
+		if (uri != null && entry != null) {
+			viewModel.exportSafetyBackup(entry, uri)
+		}
+	}
 
 	val openNemuriRestoreLauncher = rememberLauncherForActivityResult(
 		ActivityResultContracts.OpenDocument(),
@@ -251,6 +279,95 @@ fun BackupSettingsScreen(
 				}
 			}
 		}
+		item {
+			SettingsGroupCard("Pre-Compact Safety Vault") {
+				if (state.safetyBackups.isEmpty()) {
+					Text(
+						text = "No internal pre-compact safety snapshots yet. When Auto-Backup Before Compact runs without a scheduled backup folder, snapshots are stored here for quick recovery.",
+						style = MaterialTheme.typography.bodySmall,
+						color = NemuriTheme.colors.textMuted,
+						modifier = Modifier.padding(14.dp),
+					)
+				} else {
+					val dateFmt = remember { SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()) }
+					state.safetyBackups.forEachIndexed { index, entry ->
+						if (index > 0) SettingsRowDivider()
+						Column(
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(horizontal = 14.dp, vertical = 12.dp),
+							verticalArrangement = Arrangement.spacedBy(8.dp),
+						) {
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.SpaceBetween,
+							) {
+								Column(modifier = Modifier.weight(1f)) {
+									Text(
+										text = dateFmt.format(Date(entry.lastModifiedMs)),
+										style = MaterialTheme.typography.titleSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.textPrimary,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+									)
+									Text(
+										text = "${entry.name} • ${formatStorageMb(entry.sizeBytes)}",
+										style = MaterialTheme.typography.bodySmall,
+										color = NemuriTheme.colors.textMuted,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+									)
+								}
+								IconButton(
+									enabled = !state.isWorking,
+									onClick = { pendingSafetyDelete = entry },
+								) {
+									Icon(
+										imageVector = Icons.Default.Delete,
+										contentDescription = "Delete safety backup",
+										tint = NemuriTheme.colors.danger,
+									)
+								}
+							}
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								Button(
+									onClick = { viewModel.beginSafetyBackupRestore(entry) },
+									enabled = !state.isWorking,
+									colors = ButtonDefaults.buttonColors(
+										containerColor = NemuriTheme.colors.cyan,
+										contentColor = NemuriTheme.colors.onCyan,
+									),
+									shape = NemuriTheme.shape(10.dp),
+									modifier = Modifier.weight(1f),
+								) {
+									Icon(Icons.Default.Restore, contentDescription = null)
+									Spacer(Modifier.width(6.dp))
+									Text("Restore")
+								}
+								OutlinedButton(
+									onClick = {
+										pendingSafetyExport = entry
+										exportSafetyBackupLauncher.launch(entry.name)
+									},
+									enabled = !state.isWorking,
+									shape = NemuriTheme.shape(10.dp),
+									modifier = Modifier.weight(1f),
+								) {
+									Icon(Icons.Default.Download, contentDescription = null)
+									Spacer(Modifier.width(6.dp))
+									Text("Export")
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 
 	if (state.pendingNemuriRestoreUri != null) {
@@ -292,6 +409,38 @@ fun BackupSettingsScreen(
 			selected = state.periodicalKeepCount,
 			onSelect = { count -> viewModel.setPeriodicalTrim(true, count) },
 			onDismiss = { showKeepCountDialog = false },
+		)
+	}
+
+	pendingSafetyDelete?.let { target ->
+		AlertDialog(
+			onDismissRequest = { pendingSafetyDelete = null },
+			containerColor = NemuriTheme.colors.sheet,
+			titleContentColor = NemuriTheme.colors.textPrimary,
+			title = { Text("Delete Safety Backup?") },
+			text = {
+				Text(
+					text = "Remove ${target.name} (${formatStorageMb(target.sizeBytes)}) from the internal safety vault?",
+					color = NemuriTheme.colors.textSecondary,
+				)
+			},
+			confirmButton = {
+				Button(
+					onClick = {
+						pendingSafetyDelete = null
+						viewModel.deleteSafetyBackup(target)
+					},
+					colors = ButtonDefaults.buttonColors(
+						containerColor = MaterialTheme.colorScheme.error,
+						contentColor = MaterialTheme.colorScheme.onError,
+					),
+				) { Text("Delete") }
+			},
+			dismissButton = {
+				TextButton(onClick = { pendingSafetyDelete = null }) {
+					Text("Cancel", color = NemuriTheme.colors.textMuted)
+				}
+			},
 		)
 	}
 }

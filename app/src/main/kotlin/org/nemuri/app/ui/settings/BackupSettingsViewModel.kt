@@ -26,6 +26,8 @@ import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.backup.local.domain.ExternalBackupStorage
 import org.koitharu.kotatsu.backup.local.ui.periodical.PeriodicalBackupWorker
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceManager
+import org.koitharu.kotatsu.core.db.SafetyBackupEntry
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationUseCase
 import org.koitharu.kotatsu.kotatsumigration.ui.KotatsuMigrationService
@@ -56,6 +58,7 @@ data class BackupSettingsUiState(
 	val periodicalFrequencyIndex: Int = 3,
 	val isPeriodicalTrimEnabled: Boolean = true,
 	val periodicalKeepCount: Int = 10,
+	val safetyBackups: List<SafetyBackupEntry> = emptyList(),
 )
 
 @HiltViewModel
@@ -68,6 +71,7 @@ class BackupSettingsViewModel @Inject constructor(
 	private val externalBackupStorageProvider: Provider<ExternalBackupStorage>,
 	private val periodicalBackupScheduler: PeriodicalBackupWorker.Scheduler,
 	private val kotatsuMigrationUseCaseProvider: Provider<KotatsuMigrationUseCase>,
+	private val databaseMaintenanceManager: DatabaseMaintenanceManager,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
@@ -82,7 +86,73 @@ class BackupSettingsViewModel @Inject constructor(
 	)
 
 	private val workingState = MutableStateFlow(WorkingState())
+	private val safetyBackupsFlow = MutableStateFlow<List<SafetyBackupEntry>>(emptyList())
 	private var activeBackupJob: Job? = null
+
+	init {
+		refreshSafetyBackups()
+	}
+
+	fun refreshSafetyBackups() {
+		viewModelScope.launch(Dispatchers.IO) {
+			safetyBackupsFlow.value = databaseMaintenanceManager.listSafetyBackups()
+		}
+	}
+
+	fun beginSafetyBackupRestore(entry: SafetyBackupEntry) {
+		beginNemuriRestore(Uri.fromFile(entry.file))
+	}
+
+	fun exportSafetyBackup(entry: SafetyBackupEntry, destinationUri: Uri) {
+		if (workingState.value.isWorking) return
+		activeBackupJob = viewModelScope.launch {
+			workingState.value = workingState.value.copy(
+				isWorking = true,
+				workingMessage = "Exporting safety backup…",
+				progressFraction = null,
+			)
+			val result = runCatching {
+				withContext(Dispatchers.IO) {
+					val output = context.contentResolver.openOutputStream(destinationUri)
+						?: throw IOException("Could not open destination file")
+					entry.file.inputStream().use { input ->
+						output.use { out -> input.copyTo(out) }
+					}
+				}
+			}
+			result.onSuccess {
+				workingState.value = workingState.value.copy(
+					isWorking = false,
+					workingMessage = null,
+					progressFraction = null,
+					lastSummary = "Safety backup exported (${entry.name}).",
+					isErrorSummary = false,
+				)
+				toastManager.show("Safety backup exported")
+			}.onFailure { err ->
+				if (err is CancellationException) throw err
+				val msg = err.localizedMessage ?: "Failed to export safety backup"
+				workingState.value = workingState.value.copy(
+					isWorking = false,
+					workingMessage = null,
+					progressFraction = null,
+					lastSummary = msg,
+					isErrorSummary = true,
+				)
+				toastManager.show(msg)
+			}
+		}
+	}
+
+	fun deleteSafetyBackup(entry: SafetyBackupEntry) {
+		viewModelScope.launch(Dispatchers.IO) {
+			val deleted = databaseMaintenanceManager.deleteSafetyBackup(entry.file)
+			safetyBackupsFlow.value = databaseMaintenanceManager.listSafetyBackups()
+			toastManager.show(
+				if (deleted) "Deleted safety backup" else "Could not delete safety backup",
+			)
+		}
+	}
 
 	fun cancelActiveOperation() {
 		activeBackupJob?.cancel()
@@ -99,8 +169,9 @@ class BackupSettingsViewModel @Inject constructor(
 
 	val uiState: StateFlow<BackupSettingsUiState> = combine(
 		workingState,
+		safetyBackupsFlow,
 		settings.observeChanges().onStart { emit(null) },
-	) { work, _ ->
+	) { work, safetyBackups, _ ->
 		BackupSettingsUiState(
 			isWorking = work.isWorking,
 			workingMessage = work.workingMessage,
@@ -114,6 +185,7 @@ class BackupSettingsViewModel @Inject constructor(
 			periodicalFrequencyIndex = settings.periodicalBackupFrequencyIndex,
 			isPeriodicalTrimEnabled = settings.isPeriodicalBackupTrimEnabled,
 			periodicalKeepCount = settings.periodicalBackupKeepCount,
+			safetyBackups = safetyBackups,
 		)
 	}.stateIn(
 		scope = viewModelScope,

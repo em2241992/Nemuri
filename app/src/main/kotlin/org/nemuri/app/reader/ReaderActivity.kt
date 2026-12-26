@@ -100,6 +100,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import org.koitharu.kotatsu.bookmarks.domain.Bookmark
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceManager
 import org.koitharu.kotatsu.core.model.UnknownMangaSource
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.ReaderIntent
@@ -116,6 +117,7 @@ import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.reader.sheets.ReaderEnhanceSheet
 import org.nemuri.app.reader.sheets.ReaderToolsSheet
 import org.nemuri.app.ui.components.AiUpscalePreviewSheet
+import org.nemuri.app.ui.components.DatabaseMaintenanceLockOverlay
 import org.nemuri.app.ui.components.NemuriCapsuleToastHost
 import org.nemuri.app.ui.components.NemuriErrorState
 import org.nemuri.app.ui.components.NemuriLoadingState
@@ -132,6 +134,9 @@ class ReaderActivity : FragmentActivity() {
 
 	@Inject
 	lateinit var toastManager: NemuriToastManager
+
+	@Inject
+	lateinit var databaseMaintenanceManager: DatabaseMaintenanceManager
 
 	private val viewModel: ReaderViewModel by viewModels()
 	private var volumeKeyCallback: ((Boolean) -> Unit)? = null
@@ -181,6 +186,7 @@ class ReaderActivity : FragmentActivity() {
 			) {
 				val appLockManager = remember { AppLockManager.from(this@ReaderActivity) }
 				val isAppLocked by appLockManager.isLocked.collectAsStateWithLifecycle()
+				val dbMaintenanceRunState by databaseMaintenanceManager.runState.collectAsStateWithLifecycle()
 				val isMangaNsfw = remember(uiState.manga) {
 					val m = uiState.manga
 					m != null && (m.contentRating == org.koitharu.kotatsu.parsers.model.ContentRating.ADULT ||
@@ -204,8 +210,8 @@ class ReaderActivity : FragmentActivity() {
 					requestedOrientation = manualOrientation
 				}
 
-				LaunchedEffect(uiState.keepScreenOn) {
-					if (uiState.keepScreenOn) {
+				LaunchedEffect(uiState.keepScreenOn, dbMaintenanceRunState.isRunning) {
+					if (uiState.keepScreenOn || dbMaintenanceRunState.isRunning) {
 						window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 					} else {
 						window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -222,8 +228,8 @@ class ReaderActivity : FragmentActivity() {
 
 				Box(modifier = Modifier.fillMaxSize()) {
 					var readerWantsSystemBars by remember { mutableStateOf(false) }
-					LaunchedEffect(readerWantsSystemBars, isAppLocked) {
-						applySystemBarsVisibility(readerWantsSystemBars || isAppLocked)
+					LaunchedEffect(readerWantsSystemBars, isAppLocked, dbMaintenanceRunState.isRunning) {
+						applySystemBarsVisibility(readerWantsSystemBars || isAppLocked || dbMaintenanceRunState.isRunning)
 					}
 					ReaderRootScreen(
 						uiState = uiState,
@@ -249,6 +255,9 @@ class ReaderActivity : FragmentActivity() {
 					AppLockShieldOverlay(
 						isLocked = isAppLocked,
 						onUnlocked = appLockManager::unlock,
+					)
+					DatabaseMaintenanceLockOverlay(
+						runState = dbMaintenanceRunState,
 					)
 				}
 			}
@@ -285,6 +294,7 @@ class ReaderActivity : FragmentActivity() {
 
 	override fun dispatchKeyEvent(event: KeyEvent): Boolean {
 		if (!AppLockManager.from(this).isLocked.value &&
+			!databaseMaintenanceManager.runState.value.isRunning &&
 			viewModel.uiState.value.volumeButtonsEnabled &&
 			(event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
 		) {

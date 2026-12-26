@@ -30,6 +30,13 @@ data class DatabaseMaintenanceRunState(
 	val statusMessage: String = "",
 )
 
+data class SafetyBackupEntry(
+	val file: File,
+	val name: String,
+	val sizeBytes: Long,
+	val lastModifiedMs: Long,
+)
+
 data class DatabaseHealthSnapshot(
 	val dbFileBytes: Long = 0L,
 	val walFileBytes: Long = 0L,
@@ -329,6 +336,30 @@ class DatabaseMaintenanceManager @Inject constructor(
 		}
 	}
 
+	fun safetyBackupDir(): File = File(context.filesDir, SAFETY_BACKUP_DIR)
+
+	fun listSafetyBackups(): List<SafetyBackupEntry> {
+		val dir = safetyBackupDir()
+		if (!dir.isDirectory) return emptyList()
+		return dir.listFiles { f -> f.isFile && f.name.endsWith(".bk.zip") }
+			?.sortedByDescending { it.lastModified() }
+			?.map { file ->
+				SafetyBackupEntry(
+					file = file,
+					name = file.name,
+					sizeBytes = file.length(),
+					lastModifiedMs = file.lastModified(),
+				)
+			}
+			.orEmpty()
+	}
+
+	fun deleteSafetyBackup(file: File): Boolean {
+		val dir = safetyBackupDir()
+		if (!isSafeBackupFile(dir, file)) return false
+		return runCatching { file.delete() }.getOrDefault(false)
+	}
+
 	private fun pruneLocalSafetyBackups(dir: File, keepCount: Int) {
 		val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".bk.zip") }
 			?.sortedByDescending { it.lastModified() }
@@ -374,6 +405,15 @@ class DatabaseMaintenanceManager @Inject constructor(
 		private const val AUTO_VACUUM_MIN_BYTES = 4L * 1024L * 1024L
 		private const val AUTO_VACUUM_MIN_RATIO = 0.12f
 		private const val MB = 1024L * 1024L
+
+		fun isSafeBackupFile(dir: File, target: File): Boolean {
+			if (!target.name.endsWith(".bk.zip")) return false
+			return runCatching {
+				val canonicalDir = dir.canonicalFile
+				val canonicalTarget = target.canonicalFile
+				canonicalTarget.parentFile == canonicalDir && canonicalTarget.isFile
+			}.getOrDefault(false)
+		}
 
 		fun calculateRequiredStorageBytes(totalBytes: Long, includeBackup: Boolean): Long {
 			val safeTotal = totalBytes.coerceAtLeast(0L)

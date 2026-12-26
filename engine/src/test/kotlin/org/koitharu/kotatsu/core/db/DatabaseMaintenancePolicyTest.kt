@@ -96,4 +96,25 @@ class DatabaseMaintenancePolicyTest {
 		assertTrue(backupFail.backupFailed)
 		assertTrue(backupFail.errorMessage == "backup failed")
 	}
+
+	@Test
+	fun `isSafeBackupFile blocks path traversal and non-bk-zip files`() {
+		val root = kotlin.io.path.createTempDirectory("nemuri-vault-test").toFile()
+		try {
+			val vaultDir = java.io.File(root, "db_safety_backups").apply { mkdirs() }
+			val validBackup = java.io.File(vaultDir, "nemuri-precompact-1.bk.zip").apply { writeText("ok") }
+			val wrongExt = java.io.File(vaultDir, "notes.txt").apply { writeText("no") }
+			val outside = java.io.File(root, "evil.bk.zip").apply { writeText("no") }
+			val traversal = java.io.File(vaultDir, "../evil.bk.zip")
+			val subDir = java.io.File(vaultDir, "nested.bk.zip").apply { mkdirs() }
+
+			assertTrue(DatabaseMaintenanceManager.isSafeBackupFile(vaultDir, validBackup))
+			assertFalse(DatabaseMaintenanceManager.isSafeBackupFile(vaultDir, wrongExt))
+			assertFalse(DatabaseMaintenanceManager.isSafeBackupFile(vaultDir, outside))
+			assertFalse(DatabaseMaintenanceManager.isSafeBackupFile(vaultDir, traversal))
+			assertFalse(DatabaseMaintenanceManager.isSafeBackupFile(vaultDir, subDir))
+		} finally {
+			root.deleteRecursively()
+		}
+	}
 }

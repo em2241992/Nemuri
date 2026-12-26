@@ -4,4 +4,14 @@
 	<exclude domain="file" path="lnplugins" />
 	<exclude domain="file" path="last_crash.txt" />
 	<exclude domain="file" path="crash_guard.txt" />
+	<exclude domain="file" path="logs" />
+	<exclude domain="file" path="db_safety_backups" />
+	<exclude domain="file" path="ai_models" />
+	<exclude domain="file" path="upscale_models" />
+	<exclude domain="file" path="cover_vault" />
+	<exclude domain="file" path="manga" />
+	<exclude domain="file" path="backups" />
+	<exclude domain="file" path="exts" />
+	<exclude domain="file" path="where_was_i_cache.json" />
+	<exclude domain="file" path="download_queue.json" />
 </full-backup-content>
