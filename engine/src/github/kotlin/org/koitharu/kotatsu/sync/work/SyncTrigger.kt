@@ -1,6 +1,8 @@
 package org.koitharu.kotatsu.sync.work
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -34,9 +36,14 @@ class SyncTrigger @Inject constructor(
 
 	private var foregroundLoop: Job? = null
 
-	/** Must be called on the main thread. */
 	fun init() {
-		ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+		if (Looper.myLooper() == Looper.getMainLooper()) {
+			ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+		} else {
+			Handler(Looper.getMainLooper()).post {
+				ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+			}
+		}
 	}
 
 	override fun onStart(owner: LifecycleOwner) {

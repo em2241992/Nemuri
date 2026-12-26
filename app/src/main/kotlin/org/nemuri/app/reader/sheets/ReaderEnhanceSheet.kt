@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,13 +24,16 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -57,8 +61,10 @@ import org.nemuri.app.reader.ReaderUiState
 import org.nemuri.app.reader.ReaderViewModel
 import org.nemuri.app.ui.components.HardwareTelemetryStrip
 import org.nemuri.app.ui.components.InlineAiUpscaleSplitPreview
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.resolveComputeDelegateCapability
+import org.nemuri.app.ui.settings.NeuralModelUiItem
 import org.nemuri.app.ui.theme.NemuriTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -78,6 +84,44 @@ fun ReaderEnhanceSheet(
 	val isColorCorrectionActive = !uiState.colorFilter.isEmpty || uiState.colorWarmth > 0.01f
 	var showColorFilterControls by rememberSaveable { mutableStateOf(isColorCorrectionActive) }
 	var showNeuralModelsList by rememberSaveable { mutableStateOf(uiState.neuralDownloadState.activeModelId != null) }
+	var pendingDeleteNeuralModel by remember { mutableStateOf<NeuralModelUiItem?>(null) }
+
+	pendingDeleteNeuralModel?.let { targetModel ->
+		NemuriCenteredDialog(
+			title = "Delete NPU Model?",
+			subtitle = "Device storage",
+			onDismiss = { pendingDeleteNeuralModel = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { pendingDeleteNeuralModel = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textSecondary)
+					}
+					Button(
+						onClick = {
+							val id = targetModel.id
+							pendingDeleteNeuralModel = null
+							viewModel.deleteNeuralModel(id)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Delete", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {
+			Text(
+				text = "Remove \"${targetModel.title}\" (${targetModel.sizeLabel}) from device storage? You can re-download it anytime.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
+	}
 
 	val primary = MaterialTheme.colorScheme.primary
 	val onPrimary = MaterialTheme.colorScheme.onPrimary
@@ -198,7 +242,7 @@ fun ReaderEnhanceSheet(
 
 						ReaderInlineSwitchRow(
 							title = "Pre-Upscale Ahead",
-							subtitle = "Background-upscale 1–2 upcoming paged pages into WebP cache",
+							subtitle = "Background-upscale upcoming pages into WebP cache",
 							checked = uiState.isNeuralPreloadEnabled,
 							enabled = uiState.isNeuralUpscaleEnabled,
 							onCheckedChange = viewModel::setNeuralPreloadEnabled,
@@ -276,12 +320,12 @@ fun ReaderEnhanceSheet(
 															color = if (model.isSelected) NemuriTheme.colors.healthy else primary,
 														)
 													}
-													IconButton(onClick = { viewModel.deleteNeuralModel(model.id) }, modifier = Modifier.size(28.dp)) {
+													IconButton(onClick = { pendingDeleteNeuralModel = model }, modifier = Modifier.size(40.dp)) {
 														Icon(Icons.Default.Delete, contentDescription = "Delete model", tint = NemuriTheme.colors.danger, modifier = Modifier.size(16.dp))
 													}
 												}
 											} else if (isDownloadingThis) {
-												IconButton(onClick = viewModel::cancelNeuralDownload, modifier = Modifier.size(28.dp)) {
+												IconButton(onClick = viewModel::cancelNeuralDownload, modifier = Modifier.size(40.dp)) {
 													Icon(Icons.Default.Close, contentDescription = "Cancel", tint = NemuriTheme.colors.amber, modifier = Modifier.size(16.dp))
 												}
 											} else {
@@ -349,6 +393,13 @@ fun ReaderEnhanceSheet(
 						style = MaterialTheme.typography.labelLarge,
 						color = primary,
 					)
+					if (uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel && uiState.shaderConfig.preset != ReaderShaderPreset.OFF) {
+						Text(
+							text = "Auto-bypassed on NPU 2x pages (applies to raw / >1400px pages only to avoid double-upscaling lag)",
+							style = MaterialTheme.typography.labelSmall,
+							color = NemuriTheme.colors.textMuted,
+						)
+					}
 					Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
 						ReaderShaderPreset.entries.chunked(2).forEach { rowPresets ->
 							Row(
@@ -368,7 +419,7 @@ fun ReaderEnhanceSheet(
 												chipShape,
 											)
 											.clip(chipShape)
-											.clickable(enabled = UpscaleEffect.isSupported) {
+											.clickable(enabled = UpscaleEffect.isSupported || preset == ReaderShaderPreset.OFF) {
 												viewModel.setShaderPreset(preset)
 											},
 									) {
@@ -411,7 +462,7 @@ fun ReaderEnhanceSheet(
 						style = MaterialTheme.typography.labelLarge,
 						color = NemuriTheme.colors.textMuted,
 					)
-					Slider(
+					NemuriSlider(
 						value = uiState.shaderConfig.strength,
 						onValueChange = viewModel::setShaderStrength,
 						valueRange = 0.3f..1.0f,
@@ -456,11 +507,20 @@ fun ReaderEnhanceSheet(
 								horizontalArrangement = Arrangement.spacedBy(8.dp),
 							) {
 								Icon(Icons.Default.Palette, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
-								Text(
-									text = "Color Correction & Image Filter",
-									style = MaterialTheme.typography.labelLarge,
-									color = NemuriTheme.colors.textPrimary,
-								)
+								Column {
+									Text(
+										text = "Color Correction & Image Filter",
+										style = MaterialTheme.typography.labelLarge,
+										color = NemuriTheme.colors.textPrimary,
+									)
+									if (uiState.hasPerMangaColorFilter || isColorCorrectionActive) {
+										Text(
+											text = if (uiState.hasPerMangaColorFilter) "Saved for this title" else "Global default",
+											style = MaterialTheme.typography.labelSmall,
+											color = if (uiState.hasPerMangaColorFilter) primary else NemuriTheme.colors.textMuted,
+										)
+									}
+								}
 							}
 							Icon(
 								imageVector = if (showColorFilterControls) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -493,7 +553,7 @@ fun ReaderEnhanceSheet(
 							Text("Brightness", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
 							Text("${(cf.brightness * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = primary)
 						}
-						Slider(
+						NemuriSlider(
 							value = cf.brightness,
 							onValueChange = { viewModel.setColorFilter(cf.copy(brightness = it)) },
 							valueRange = -0.5f..0.5f,
@@ -503,7 +563,7 @@ fun ReaderEnhanceSheet(
 							Text("Contrast", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
 							Text("${(cf.contrast * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = primary)
 						}
-						Slider(
+						NemuriSlider(
 							value = cf.contrast,
 							onValueChange = { viewModel.setColorFilter(cf.copy(contrast = it)) },
 							valueRange = -0.5f..0.8f,
@@ -513,7 +573,7 @@ fun ReaderEnhanceSheet(
 							Text("Warmth / Sepia", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textPrimary)
 							Text("${(uiState.colorWarmth * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = primary)
 						}
-						Slider(
+						NemuriSlider(
 							value = uiState.colorWarmth,
 							onValueChange = viewModel::setColorWarmth,
 							valueRange = 0f..1f,
@@ -569,15 +629,23 @@ fun ReaderEnhanceSheet(
 
 					var inlineRawUri by remember(currentPage?.id) { mutableStateOf<Uri?>(null) }
 					var inlineEnhancedUri by remember(currentPage?.id, uiState.neuralRevision) { mutableStateOf<Uri?>(null) }
+					var isUpscalingPreview by remember(currentPage?.id, uiState.neuralRevision) { mutableStateOf(false) }
 					LaunchedEffect(currentPage?.id, uiState.neuralRevision, uiState.isNeuralUpscaleEnabled, uiState.hasReadyNeuralModel) {
 						if (currentPage != null) {
 							inlineRawUri = viewModel.loadRawPageImage(currentPage).getOrNull()?.first
-							inlineEnhancedUri = if (uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel) {
-								viewModel.loadPageImage(currentPage, false).getOrNull()?.first
+							if (uiState.isNeuralUpscaleEnabled && uiState.hasReadyNeuralModel) {
+								isUpscalingPreview = true
+								inlineEnhancedUri = try {
+									viewModel.loadPageImage(currentPage, false).getOrNull()?.first
+								} finally {
+									isUpscalingPreview = false
+								}
 							} else {
-								null
+								isUpscalingPreview = false
+								inlineEnhancedUri = null
 							}
 						} else {
+							isUpscalingPreview = false
 							inlineRawUri = null
 							inlineEnhancedUri = null
 						}
@@ -594,19 +662,49 @@ fun ReaderEnhanceSheet(
 						)
 					}
 
-					InlineAiUpscaleSplitPreview(
-						shaderConfig = uiState.shaderConfig,
-						isNeuralUpscaleEnabled = uiState.isNeuralUpscaleEnabled,
-						isWarmBedtimeActive = isWarmActive,
-						isAmoledNightMode = uiState.isAmoledNightMode,
-						isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
-						activeDelegateBadge = inlineDelegateBadge,
-						previewUri = inlineRawUri,
-						enhancedPreviewUri = inlineEnhancedUri,
-						previewModel = currentPage?.toMangaPage(),
-						aspectRatioValue = 1.05f,
-						onExpandClick = onOpenAiPreview,
-					)
+					Box(modifier = Modifier.fillMaxWidth()) {
+						InlineAiUpscaleSplitPreview(
+							shaderConfig = uiState.shaderConfig,
+							isNeuralUpscaleEnabled = uiState.isNeuralUpscaleEnabled,
+							isWarmBedtimeActive = isWarmActive,
+							isAmoledNightMode = uiState.isAmoledNightMode,
+							isAmbientGlowEnabled = uiState.isAmbientGlowEnabled,
+							activeDelegateBadge = inlineDelegateBadge,
+							previewUri = inlineRawUri,
+							enhancedPreviewUri = inlineEnhancedUri,
+							previewModel = currentPage?.toMangaPage(),
+							aspectRatioValue = 1.05f,
+							onExpandClick = onOpenAiPreview,
+						)
+						if (isUpscalingPreview) {
+							Surface(
+								color = NemuriTheme.colors.dock.copy(alpha = 0.90f),
+								shape = NemuriTheme.pillShape(),
+								border = BorderStroke(1.dp, primary.copy(alpha = 0.55f)),
+								modifier = Modifier
+									.align(Alignment.TopEnd)
+									.padding(10.dp),
+							) {
+								Row(
+									modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(6.dp),
+								) {
+									CircularProgressIndicator(
+										color = primary,
+										strokeWidth = 2.dp,
+										modifier = Modifier.size(12.dp),
+									)
+									Text(
+										text = "Upscaling 2x…",
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = NemuriTheme.colors.textPrimary,
+									)
+								}
+							}
+						}
+					}
 				}
 			}
 		}

@@ -16,6 +16,8 @@ import org.koitharu.kotatsu.parsers.model.RATING_UNKNOWN
 
 // ============ SManga <-> Manga ============
 
+private val ADULT_GENRES = setOf("adult", "hentai", "18+", "nsfw", "mature", "ecchi")
+
 fun SManga.toManga(
 	source: MihonMangaSource,
 	chapters: List<MangaChapter> = emptyList(),
@@ -43,8 +45,7 @@ fun SManga.toManga(
 
 	// An extension's NSFW flag describes its catalogue, not every manga it contains.
 	// Only title-level metadata should determine the manga's content rating.
-	val adultGenres = setOf("adult", "hentai", "18+", "nsfw", "mature", "ecchi")
-	val isContentNsfw = safeGenres?.any { it.trim().lowercase() in adultGenres } == true
+	val isContentNsfw = safeGenres?.any { it.trim().lowercase() in ADULT_GENRES } == true
 
 	return Manga(
 		id = stableId(source.name, "manga", safeUrl),

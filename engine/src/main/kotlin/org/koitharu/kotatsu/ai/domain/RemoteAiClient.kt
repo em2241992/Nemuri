@@ -72,7 +72,7 @@ class RemoteAiClient @Inject constructor(
 			val choices = root.optJSONArray("choices") ?: return@executeJsonPost null
 			if (choices.length() == 0) return@executeJsonPost null
 			val message = choices.optJSONObject(0)?.optJSONObject("message")
-			message?.optString("content")?.trim()?.takeIf { it.isNotEmpty() }
+			message?.optString("content")?.let(AiTextSanitizer::stripThinkingBlocks)?.takeIf { it.isNotEmpty() }
 		}
 	}
 
@@ -163,10 +163,12 @@ class RemoteAiClient @Inject constructor(
 				?: return null
 			return buildString {
 				for (i in 0 until parts.length()) {
-					val partText = parts.optJSONObject(i)?.optString("text")
-					if (!partText.isNullOrEmpty()) append(partText)
+					val part = parts.optJSONObject(i) ?: continue
+					if (part.optBoolean("thought", false)) continue
+					val partText = part.optString("text")
+					if (partText.isNotEmpty()) append(partText)
 				}
-			}.trim().takeIf { it.isNotEmpty() }
+			}.let(AiTextSanitizer::stripThinkingBlocks).takeIf { it.isNotEmpty() }
 		}
 
 		val firstAttempt = executeJsonPost(buildRequest(injectZeroThinking), ::parseResponse)
@@ -230,7 +232,7 @@ class RemoteAiClient @Inject constructor(
 			val choices = root.optJSONArray("choices") ?: return@executeJsonPost null
 			if (choices.length() == 0) return@executeJsonPost null
 			val message = choices.optJSONObject(0)?.optJSONObject("message")
-			message?.optString("content")?.trim()?.takeIf { it.isNotEmpty() }
+			message?.optString("content")?.let(AiTextSanitizer::stripThinkingBlocks)?.takeIf { it.isNotEmpty() }
 		}
 	}
 

@@ -45,7 +45,7 @@ class AvifImageDecoder(
 			message = "Requested to decode byte buffer which cannot be handled by AvifDecoder",
 		)
 		try {
-			val config = if (decoder.depth == 8 || decoder.alphaPresent) {
+			val config = if (decoder.depth >= 8 || decoder.alphaPresent) {
 				Bitmap.Config.ARGB_8888
 			} else {
 				Bitmap.Config.RGB_565

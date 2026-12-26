@@ -21,18 +21,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material.icons.Icons
@@ -61,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -497,12 +495,25 @@ fun BoxScope.NemuriFastScroller(
 		}
 
 		Box(modifier = Modifier.fillMaxHeight()) {
+			val maxExclHeightPx = with(density) { 200.dp.toPx() }
 			Box(
 				modifier = Modifier
 					.align(if (isLeftHanded) Alignment.TopStart else Alignment.TopEnd)
 					.fillMaxHeight()
 					.width(26.dp)
 					.onSizeChanged { trackHeightPx = it.height }
+					.systemGestureExclusion { layoutCoords ->
+						val w = layoutCoords.size.width.toFloat()
+						val h = layoutCoords.size.height.toFloat()
+						val centerY = if (isDragging) {
+							(dragFraction.coerceIn(0f, 1f) * (h - thumbHeightPx).coerceAtLeast(1f)) + thumbHeightPx * 0.5f
+						} else {
+							h * 0.5f
+						}
+						val halfBand = (maxExclHeightPx * 0.5f).coerceAtMost(h * 0.5f)
+						val top = (centerY - halfBand).coerceIn(0f, (h - 2f * halfBand).coerceAtLeast(0f))
+						Rect(left = 0f, top = top, right = w, bottom = (top + 2f * halfBand).coerceAtMost(h))
+					}
 					.pointerInput(adapter, trackHeightPx, thumbHeightPx) {
 						if (trackHeightPx <= 0) return@pointerInput
 						awaitEachGesture {

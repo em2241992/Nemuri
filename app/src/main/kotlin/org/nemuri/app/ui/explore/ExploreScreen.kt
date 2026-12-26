@@ -1,6 +1,5 @@
 package org.nemuri.app.ui.explore
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -43,7 +42,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
@@ -82,6 +80,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import org.nemuri.app.core.os.NemuriHaptics
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -104,6 +105,7 @@ import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.HeaderSquareAction
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NemuriModalSheet
+import org.nemuri.app.ui.components.NemuriTopSearchHeader
 import org.nemuri.app.ui.components.NemuriSuggestionsOptInCard
 import org.nemuri.app.ui.components.NonWrappingBadgeText
 import org.nemuri.app.ui.components.rememberRootTabBottomPadding
@@ -124,6 +126,7 @@ fun ExploreScreen(
 	viewModel: ExploreViewModel = viewModel(),
 ) {
 	val context = LocalContext.current
+	val keyboardController = LocalSoftwareKeyboardController.current
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val bottomPadding = rememberRootTabBottomPadding()
 	val isWideScreen = LocalConfiguration.current.screenWidthDp >= 700
@@ -137,6 +140,7 @@ fun ExploreScreen(
 	var actionTargetTile by remember { mutableStateOf<ExploreSourceTile?>(null) }
 	var languagePickerTile by remember { mutableStateOf<ExploreSourceTile?>(null) }
 	val gridState = rememberLazyGridState()
+	DismissKeyboardOnScroll { gridState.isScrollInProgress }
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents) {
@@ -146,17 +150,21 @@ fun ExploreScreen(
 				if (gridState.firstVisibleItemIndex > 30) gridState.scrollToItem(0) else gridState.animateScrollToItem(0)
 			} else {
 				runCatching { searchFocusRequester.requestFocus() }
+				keyboardController?.show()
 			}
 		}
 	}
 
 	Column(modifier = Modifier.fillMaxSize()) {
 		// Top Search Header with consolidated Tune (Display / Filter) and Settings icons
-		ExploreTopBar(
+		val disabledLanguagesCount = remember(uiState.languages) { uiState.languages.count { !it.isEnabled } }
+		NemuriTopSearchHeader(
 			query = uiState.sourceQuery,
 			onQueryChange = viewModel::setSourceQuery,
+			placeholder = "Filter sources or search all…",
 			onSearchSubmit = { onOpenGlobalSearch(uiState.sourceQuery.trim()) },
 			onTuneClick = { showSortAndLanguageSheet = true },
+			activeFilterCount = disabledLanguagesCount,
 			onSettingsClick = onOpenSettings,
 			searchFocusRequester = searchFocusRequester,
 		)
@@ -241,7 +249,7 @@ fun ExploreScreen(
 			verticalArrangement = Arrangement.spacedBy(if (uiState.isSourcesGridMode) 14.dp else 10.dp),
 		) {
 			if (uiState.showSuggestionsOptIn) {
-				item(key = "explore_suggestions_optin", span = { GridItemSpan(maxLineSpan) }) {
+				item(key = "explore_suggestions_optin", span = { GridItemSpan(maxLineSpan) }, contentType = "optin_card") {
 					NemuriSuggestionsOptInCard(
 						onEnable = viewModel::enablePersonalizedSuggestions,
 						onDismiss = viewModel::dismissSuggestionsPrompt,
@@ -250,7 +258,7 @@ fun ExploreScreen(
 				}
 			}
 			if (uiState.isLoadingSources && uiState.sources.isEmpty()) {
-				item(span = { GridItemSpan(maxLineSpan) }) {
+				item(span = { GridItemSpan(maxLineSpan) }, contentType = "loading") {
 					Row(
 						modifier = Modifier
 							.fillMaxWidth()
@@ -272,7 +280,7 @@ fun ExploreScreen(
 					}
 				}
 			} else if (uiState.sources.isEmpty()) {
-				item(span = { GridItemSpan(maxLineSpan) }) {
+				item(span = { GridItemSpan(maxLineSpan) }, contentType = "empty_state") {
 					val hasHiddenLanguages = uiState.languages.any { !it.isEnabled }
 					val isHiddenOnlyByLang = uiState.allEnabledCount == 0 && hasHiddenLanguages
 					val isKindEmpty = uiState.allEnabledCount > 0 && uiState.sourceQuery.isBlank()
@@ -322,10 +330,14 @@ fun ExploreScreen(
 				}
 			} else {
 				if (pinned.isNotEmpty()) {
-					item(key = "hdr_pinned", span = { GridItemSpan(maxLineSpan) }) {
+					item(key = "hdr_pinned", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
 						SectionHeading("PINNED (${pinned.size})")
 					}
-					items(pinned, key = { "pin:${it.sourceName}" }) { tile ->
+					items(
+						items = pinned,
+						key = { "pin:${it.sourceName}" },
+						contentType = { if (uiState.isSourcesGridMode) "source_grid_tile" else "source_list_card" },
+					) { tile ->
 						if (uiState.isSourcesGridMode) {
 							ExploreSourceSquircleGridCell(
 								tile = tile,
@@ -333,7 +345,10 @@ fun ExploreScreen(
 									viewModel.trackSourceOpen(tile.sourceInfo.mangaSource)
 									onOpenSourceBrowse(tile.sourceName)
 								},
-								onLongClick = { actionTargetTile = tile },
+								onLongClick = {
+									NemuriHaptics.heavyClick(context)
+									actionTargetTile = tile
+								},
 							)
 						} else {
 							ExploreSourceListCard(
@@ -342,15 +357,21 @@ fun ExploreScreen(
 									viewModel.trackSourceOpen(tile.sourceInfo.mangaSource)
 									onOpenSourceBrowse(tile.sourceName)
 								},
-								onLongClick = { actionTargetTile = tile },
-								onTogglePin = { viewModel.togglePin(tile) },
+								onLongClick = {
+									NemuriHaptics.heavyClick(context)
+									actionTargetTile = tile
+								},
+								onTogglePin = {
+									NemuriHaptics.tick(context)
+									viewModel.togglePin(tile)
+								},
 							)
 						}
 					}
 				}
 
 				if (unpinned.isNotEmpty()) {
-					item(key = "hdr_all", span = { GridItemSpan(maxLineSpan) }) {
+					item(key = "hdr_all", span = { GridItemSpan(maxLineSpan) }, contentType = "section_header") {
 						val label = if (uiState.selectedKind == ExploreCatalogKind.NOVELS) {
 							"NOVEL SOURCES (${unpinned.size})"
 						} else {
@@ -358,7 +379,11 @@ fun ExploreScreen(
 						}
 						SectionHeading(label)
 					}
-					items(unpinned, key = { "src:${it.sourceName}" }) { tile ->
+					items(
+						items = unpinned,
+						key = { "src:${it.sourceName}" },
+						contentType = { if (uiState.isSourcesGridMode) "source_grid_tile" else "source_list_card" },
+					) { tile ->
 						if (uiState.isSourcesGridMode) {
 							ExploreSourceSquircleGridCell(
 								tile = tile,
@@ -366,7 +391,10 @@ fun ExploreScreen(
 									viewModel.trackSourceOpen(tile.sourceInfo.mangaSource)
 									onOpenSourceBrowse(tile.sourceName)
 								},
-								onLongClick = { actionTargetTile = tile },
+								onLongClick = {
+									NemuriHaptics.heavyClick(context)
+									actionTargetTile = tile
+								},
 							)
 						} else {
 							ExploreSourceListCard(
@@ -375,8 +403,14 @@ fun ExploreScreen(
 									viewModel.trackSourceOpen(tile.sourceInfo.mangaSource)
 									onOpenSourceBrowse(tile.sourceName)
 								},
-								onLongClick = { actionTargetTile = tile },
-								onTogglePin = { viewModel.togglePin(tile) },
+								onLongClick = {
+									NemuriHaptics.heavyClick(context)
+									actionTargetTile = tile
+								},
+								onTogglePin = {
+									NemuriHaptics.tick(context)
+									viewModel.togglePin(tile)
+								},
 							)
 						}
 					}
@@ -499,7 +533,11 @@ fun ExploreScreen(
 						color = NemuriTheme.colors.cyan,
 					)
 				}
-				items(SourcesSortOrder.entries, key = { it.name }) { order ->
+				items(
+					items = SourcesSortOrder.entries.filter { it != SourcesSortOrder.MANUAL },
+					key = { it.name },
+					contentType = { "sort_option" },
+				) { order ->
 					val selected = uiState.sortOrder == order
 					Surface(
 						color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
@@ -563,7 +601,7 @@ fun ExploreScreen(
 							}
 						}
 					}
-					items(uiState.languages, key = { it.code }) { lang ->
+					items(uiState.languages, key = { it.code }, contentType = { "language_row" }) { lang ->
 						Surface(
 							color = NemuriTheme.colors.surfaceElevated,
 							shape = sheetCardShape,
@@ -623,6 +661,7 @@ fun ExploreScreen(
 					icon = if (sheetTile.isPinned) Icons.Outlined.PushPin else Icons.Default.PushPin,
 					label = if (sheetTile.isPinned) "Unpin Source" else "Pin Source to Top",
 					onClick = {
+						NemuriHaptics.tick(context)
 						viewModel.togglePin(sheetTile)
 						actionTargetTile = null
 					},
@@ -685,6 +724,7 @@ fun ExploreScreen(
 					label = "Disable / Hide Source",
 					isDestructive = true,
 					onClick = {
+						NemuriHaptics.heavyClick(context)
 						viewModel.hideSource(sheetTile)
 						actionTargetTile = null
 					},
@@ -715,7 +755,7 @@ fun ExploreScreen(
 				verticalArrangement = Arrangement.spacedBy(8.dp),
 				contentPadding = PaddingValues(bottom = 12.dp),
 			) {
-				items(variants, key = { it.languageCode }) { variant ->
+				items(variants, key = { it.languageCode }, contentType = { "language_variant_row" }) { variant ->
 					val langShape = NemuriTheme.shapes.tileShape
 					Surface(
 						color = if (variant.isActive) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
@@ -762,124 +802,6 @@ fun ExploreScreen(
 					}
 				}
 			}
-		}
-	}
-}
-
-@Composable
-private fun ExploreTopBar(
-	query: String,
-	onQueryChange: (String) -> Unit,
-	onSearchSubmit: () -> Unit,
-	onTuneClick: () -> Unit,
-	onSettingsClick: () -> Unit,
-	searchFocusRequester: FocusRequester? = null,
-) {
-	val searchShape = NemuriTheme.shape(24.dp)
-	val pillShape = NemuriTheme.pillShape()
-	Surface(
-		color = NemuriTheme.colors.background,
-		modifier = Modifier.fillMaxWidth(),
-	) {
-		val searchField = rememberSyncedTextField(query, onQueryChange)
-		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.statusBarsPadding()
-				.padding(horizontal = 12.dp, vertical = 8.dp),
-			verticalAlignment = Alignment.CenterVertically,
-			horizontalArrangement = Arrangement.spacedBy(6.dp),
-		) {
-			Surface(
-				color = NemuriTheme.colors.surfaceElevated.copy(alpha = 0.78f),
-				shape = searchShape,
-				modifier = Modifier
-					.weight(1f)
-					.height(44.dp)
-					.border(1.dp, NemuriTheme.colors.border, searchShape),
-			) {
-				Row(
-					modifier = Modifier.padding(horizontal = 8.dp),
-					verticalAlignment = Alignment.CenterVertically,
-				) {
-					Box(
-						modifier = Modifier
-							.size(34.dp)
-							.clip(pillShape)
-							.clickable(onClick = onSearchSubmit),
-						contentAlignment = Alignment.Center,
-					) {
-						Icon(
-							imageVector = Icons.Default.Search,
-							contentDescription = "Search",
-							tint = NemuriTheme.colors.textMuted,
-							modifier = Modifier.size(20.dp),
-						)
-					}
-
-					Box(
-						modifier = Modifier
-							.weight(1f)
-							.padding(horizontal = 6.dp),
-						contentAlignment = Alignment.CenterStart,
-					) {
-						if (searchField.fieldValue.text.isEmpty()) {
-							Text(
-								text = "Filter sources or search all…",
-								style = MaterialTheme.typography.bodyMedium,
-								color = NemuriTheme.colors.textDim,
-								maxLines = 1,
-								overflow = TextOverflow.Ellipsis,
-							)
-						}
-						BasicTextField(
-							value = searchField.fieldValue,
-							onValueChange = searchField::onValueChange,
-							singleLine = true,
-							textStyle = MaterialTheme.typography.bodyMedium.copy(
-								color = NemuriTheme.colors.textPrimary,
-							),
-							cursorBrush = SolidColor(NemuriTheme.colors.cyan),
-							keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-							keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-							modifier = Modifier
-								.fillMaxWidth()
-								.let { base ->
-									if (searchFocusRequester != null) base.focusRequester(searchFocusRequester) else base
-								},
-						)
-					}
-
-					if (searchField.fieldValue.text.isNotEmpty()) {
-						Box(
-							modifier = Modifier
-								.size(32.dp)
-								.clip(pillShape)
-								.clickable { searchField.clear() },
-							contentAlignment = Alignment.Center,
-						) {
-							Icon(
-								imageVector = Icons.Default.Close,
-								contentDescription = "Clear search",
-								tint = NemuriTheme.colors.textMuted,
-								modifier = Modifier.size(18.dp),
-							)
-						}
-					}
-				}
-			}
-
-			HeaderSquareAction(
-				icon = Icons.Default.Tune,
-				contentDescription = "Display & filter options",
-				onClick = onTuneClick,
-			)
-
-			HeaderSquareAction(
-				icon = Icons.Default.Settings,
-				contentDescription = "Settings",
-				onClick = onSettingsClick,
-			)
 		}
 	}
 }
@@ -1104,6 +1026,7 @@ private fun ExploreSourceListCard(
 ) {
 	val cardShape = NemuriTheme.shape(16.dp)
 	val iconShape = NemuriTheme.shape(12.dp)
+	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	Surface(
 		color = NemuriTheme.colors.card,
 		shape = cardShape,
@@ -1114,7 +1037,8 @@ private fun ExploreSourceListCard(
 				when {
 					tile.isHomeSource -> NemuriTheme.colors.cyan
 					tile.isPinned -> NemuriTheme.colors.cyan.copy(alpha = 0.42f)
-					else -> NemuriTheme.colors.border
+					isSharp -> NemuriTheme.colors.border
+					else -> NemuriTheme.colors.border.copy(alpha = 0.42f)
 				},
 				cardShape,
 			)
@@ -1134,7 +1058,9 @@ private fun ExploreSourceListCard(
 				shape = iconShape,
 				modifier = Modifier
 					.size(42.dp)
-					.border(1.dp, NemuriTheme.colors.border, iconShape),
+					.then(
+						if (isSharp) Modifier.border(1.dp, NemuriTheme.colors.border, iconShape) else Modifier,
+					),
 			) {
 				var showFallback by remember(tile.sourceName) { mutableStateOf(true) }
 				Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {

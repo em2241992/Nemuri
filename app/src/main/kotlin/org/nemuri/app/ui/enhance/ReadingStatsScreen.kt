@@ -61,8 +61,9 @@ import org.nemuri.app.ui.settings.SettingsGroupCard
 import org.nemuri.app.ui.settings.SettingsScaffold
 import org.nemuri.app.ui.settings.SettingsToggleRow
 import org.nemuri.app.ui.theme.NemuriTheme
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -91,10 +92,15 @@ fun ReadingStatsScreen(
 				}
 			}
 		},
-	) {
+	) { innerPadding ->
 		LazyColumn(
 			modifier = Modifier.fillMaxSize(),
-			contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+			contentPadding = PaddingValues(
+				start = 16.dp,
+				end = 16.dp,
+				top = 12.dp,
+				bottom = 24.dp + innerPadding.calculateBottomPadding(),
+			),
 			verticalArrangement = Arrangement.spacedBy(14.dp),
 		) {
 			item {
@@ -308,13 +314,14 @@ fun ReadingStatsScreen(
 						stats.records,
 						key = { it.manga?.id ?: -999999L },
 					) { record ->
-						if (record.manga != null) {
+						val manga = record.manga
+						if (manga != null) {
 							StatsTitleRow(
 								record = record,
 								totalDuration = stats.totalDuration,
 								onClick = {
-									MangaTransferCache.put(record.manga!!)
-									onOpenDetails(record.manga!!)
+									MangaTransferCache.put(manga)
+									onOpenDetails(manga)
 								},
 							)
 						} else {
@@ -450,6 +457,8 @@ private fun StatsTitleRow(
 			MangaCoverImage(
 				manga = manga,
 				coverUrl = manga.coverUrl,
+				targetWidthPx = 160,
+				targetHeightPx = 224,
 				modifier = Modifier
 					.size(width = 46.dp, height = 66.dp)
 					.clip(NemuriTheme.shape(8.dp)),
@@ -481,14 +490,17 @@ private fun StatsTitleRow(
 	}
 }
 
+private val BUCKET_HOUR_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+private val BUCKET_DAY_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.getDefault())
+private val BUCKET_MONTH_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yy", Locale.getDefault())
+
 private fun formatBucketLabel(startAt: Long, unit: StatsBucketUnit): String {
-	val pattern = when (unit) {
-		StatsBucketUnit.HOUR -> "HH:mm"
-		StatsBucketUnit.DAY -> "MMM d"
-		StatsBucketUnit.WEEK -> "MMM d"
-		StatsBucketUnit.MONTH -> "MMM yy"
+	val formatter = when (unit) {
+		StatsBucketUnit.HOUR -> BUCKET_HOUR_FORMATTER
+		StatsBucketUnit.DAY, StatsBucketUnit.WEEK -> BUCKET_DAY_FORMATTER
+		StatsBucketUnit.MONTH -> BUCKET_MONTH_FORMATTER
 	}
-	return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(startAt))
+	return formatter.format(Instant.ofEpochMilli(startAt).atZone(ZoneId.systemDefault()))
 }
 
 private fun formatStatsDuration(durationMs: Long): String {

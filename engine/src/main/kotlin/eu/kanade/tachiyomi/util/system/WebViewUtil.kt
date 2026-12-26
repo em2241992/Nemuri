@@ -11,17 +11,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 object WebViewUtil {
-	private const val CHROME_PACKAGE = "com.android.chrome"
-	private const val YOUTUBE_FOR_TV_PACKAGE = "com.google.android.youtube.tv"
-	private const val SYSTEM_SETTINGS_PACKAGE = "com.android.settings"
-
 	const val MINIMUM_WEBVIEW_VERSION = 118
 
 	fun getInferredUserAgent(context: Context): String {
-		return WebView(context)
-			.getDefaultUserAgentString()
-			.replace("; Android .*?\\)".toRegex(), "; Android 10; K)")
-			.replace("Version/.* Chrome/".toRegex(), "Chrome/")
+		return normalizeWebViewUserAgent(WebView(context).getDefaultUserAgentString())
 	}
 
 	fun getVersion(context: Context): String {
@@ -36,14 +29,6 @@ object WebViewUtil {
 	fun supportsWebView(context: Context): Boolean {
 		return runCatching { CookieManager.getInstance() }.isSuccess &&
 			context.packageManager.hasSystemFeature(PackageManager.FEATURE_WEBVIEW)
-	}
-
-	fun spoofedPackageName(context: Context): String {
-		val pm = context.packageManager
-		return runCatching { pm.getPackageInfo(CHROME_PACKAGE, 0).packageName }
-			.recoverCatching { pm.getPackageInfo(SYSTEM_SETTINGS_PACKAGE, 0).packageName }
-			.recoverCatching { pm.getPackageInfo(YOUTUBE_FOR_TV_PACKAGE, 0).packageName }
-			.getOrElse { pm.getInstalledPackages(0).random().packageName }
 	}
 }
 
@@ -71,8 +56,16 @@ fun WebView.setDefaultSettings() {
 	CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 }
 
+private val UA_ANDROID_REGEX = Regex("; Android .*?\\)")
+private val UA_VERSION_REGEX = Regex("Version/.* Chrome/")
+private val CHROME_MAJOR_VERSION_REGEX = Regex(""".*Chrome/(\d+)\..*""")
+
+internal fun normalizeWebViewUserAgent(userAgent: String): String =
+	userAgent.replace(UA_ANDROID_REGEX, "; Android 10; K)")
+		.replace(UA_VERSION_REGEX, "Chrome/")
+
 private fun WebView.getWebViewMajorVersion(): Int {
-	val match = """.*Chrome/(\d+)\..*""".toRegex().matchEntire(getDefaultUserAgentString())
+	val match = CHROME_MAJOR_VERSION_REGEX.matchEntire(getDefaultUserAgentString())
 	return match?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 }
 

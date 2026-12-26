@@ -104,10 +104,10 @@ fun LocalStorageScreen(
 				val summary = buildString {
 					append("${uiState.items.size} title(s)")
 					if (uiState.usedStorageLabel.isNotBlank()) {
-						append(" â€¢ Used ${uiState.usedStorageLabel}")
+						append(" • Used ${uiState.usedStorageLabel}")
 					}
 					if (uiState.freeStorageLabel.isNotBlank()) {
-						append(" â€¢ Free ${uiState.freeStorageLabel}")
+						append(" • Free ${uiState.freeStorageLabel}")
 					}
 				}
 				Text(
@@ -157,7 +157,7 @@ fun LocalStorageScreen(
 		OutlinedTextField(
 			value = queryField.fieldValue,
 			onValueChange = queryField::onValueChange,
-			placeholder = { Text("Filter CBZ, EPUB & PDF filesâ€¦") },
+			placeholder = { Text("Filter CBZ, EPUB & PDF files…") },
 			leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
 			trailingIcon = {
 				if (queryField.fieldValue.text.isNotEmpty()) {
@@ -183,7 +183,7 @@ fun LocalStorageScreen(
 
 		when {
 			uiState.isLoading -> {
-				NemuriLoadingState(message = "Scanning local storageâ€¦")
+				NemuriLoadingState(message = "Scanning local storage…")
 			}
 
 			uiState.items.isEmpty() -> {
@@ -280,6 +280,8 @@ private fun LocalMangaRow(
 			MangaCoverImage(
 				manga = entry.manga,
 				coverUrl = entry.manga.coverUrl,
+				targetWidthPx = 160,
+				targetHeightPx = 224,
 				modifier = Modifier
 					.size(width = 50.dp, height = 72.dp)
 					.clip(NemuriTheme.shape(9.dp)),

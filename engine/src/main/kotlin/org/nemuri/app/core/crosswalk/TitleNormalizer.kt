@@ -9,13 +9,15 @@ import java.util.Locale
  */
 object TitleNormalizer {
 
-	private val BRACKETED_TAG_REGEX = Regex("""(\[[^\]\r\n]*]|\([^\)\r\n]*\)|\{[^}\r\n]*}|【[^】\r\n]*】|（[^）\r\n]*）)""")
+	private val BRACKETED_TAG_REGEX = Regex("""(\[[^\]\r\n]*\]|\([^\)\r\n]*\)|\{[^\}\r\n]*\}|【[^】\r\n]*】|（[^）\r\n]*）)""")
 	private val EDITION_QUALIFIER_REGEX = Regex(
 		"""\b(official|colored|full\s*color|uncensored|digital|remastered|webtoon|raw|hd)\b""",
 		RegexOption.IGNORE_CASE,
 	)
 	private val NON_ALNUM_REGEX = Regex("""[^\p{L}\p{Nd}]+""")
 	private val TOKEN_SPLIT_REGEX = Regex("""[^\p{L}\p{Nd}]+""")
+	private val MULTI_SPACE_REGEX = Regex("""\s+""")
+	private val ALT_TITLE_SPLIT_REGEX = Regex("""[\n|]|;\s+""")
 
 	/**
 	 * Strips bracketed/parenthesized scanlator & edition tags, edition qualifiers, punctuation, and
@@ -61,7 +63,7 @@ object TitleNormalizer {
 		val nfkc = Normalizer.normalize(raw, Normalizer.Form.NFKC)
 		var stripped = BRACKETED_TAG_REGEX.replace(nfkc, " ")
 		stripped = EDITION_QUALIFIER_REGEX.replace(stripped, " ")
-		val cleaned = stripped.replace(Regex("""\s+"""), " ").trim()
+		val cleaned = stripped.replace(MULTI_SPACE_REGEX, " ").trim()
 		return cleaned.ifBlank { raw.trim() }
 	}
 
@@ -95,7 +97,7 @@ object TitleNormalizer {
 
 	fun extractAltTitles(altTitle: String?): List<String> {
 		if (altTitle.isNullOrBlank()) return emptyList()
-		return altTitle.split('\n', ';', '|')
+		return altTitle.split(ALT_TITLE_SPLIT_REGEX)
 			.map { it.trim() }
 			.filter { it.isNotEmpty() }
 	}
@@ -152,21 +154,26 @@ object TitleNormalizer {
 		) {
 			val members = ArrayList<LibraryClusterCandidate>(2)
 			val slugs = LinkedHashSet<String>()
-			val tokenSets = ArrayList<Set<String>>(4)
+			val tokenSets = ArrayList<Pair<Set<String>, List<String>>>(4)
 		}
 
 		val clusters = ArrayList<MutableCluster>(entries.size)
 		val byTracker = HashMap<String, MutableCluster>(entries.size)
 		val bySlug = HashMap<String, MutableCluster>(entries.size * 2)
+		val byToken = HashMap<String, MutableList<MutableCluster>>(entries.size * 4)
 
 		for (entry in entries) {
 			val rawSlug = toCleanSlug(entry.title)
 			val altSlugs = entry.altTitles.mapNotNull { toCleanSlug(it).takeIf(String::isNotEmpty) }
 			val primarySlug = rawSlug.ifBlank { altSlugs.firstOrNull() ?: "manga_${entry.mangaId}" }
 			val entryTokenSets = buildList {
-				toNormalizedTokens(entry.title).takeIf { it.size >= 2 }?.let(::add)
+				toNormalizedTokens(entry.title).takeIf { it.size >= 2 }?.let { toks ->
+					add(toks to toks.filter { tok -> tok.any(Char::isDigit) })
+				}
 				entry.altTitles.forEach { alt ->
-					toNormalizedTokens(alt).takeIf { it.size >= 2 }?.let(::add)
+					toNormalizedTokens(alt).takeIf { it.size >= 2 }?.let { toks ->
+						add(toks to toks.filter { tok -> tok.any(Char::isDigit) })
+					}
 				}
 			}
 
@@ -189,15 +196,22 @@ object TitleNormalizer {
 				}
 			}
 			if (target == null && entryTokenSets.isNotEmpty()) {
+				val seenCandidates = HashSet<MutableCluster>(16)
 				var bestScore = CLUSTER_JACCARD_THRESHOLD
-				for (candidate in clusters) {
-					for (seedTokens in entryTokenSets) {
-						for (candTokens in candidate.tokenSets) {
-							if (!hasCompatibleNumericTokens(seedTokens, candTokens)) continue
-							val sim = jaccardSimilarity(seedTokens, candTokens)
-							if (sim >= bestScore) {
-								bestScore = sim
-								target = candidate
+				for ((seedTokens, seedNums) in entryTokenSets) {
+					for (tok in seedTokens) {
+						if (tok.length < 2) continue
+						val bucket = byToken[tok] ?: continue
+						if (bucket.size > 120) continue
+						for (candidate in bucket) {
+							if (!seenCandidates.add(candidate)) continue
+							for ((candTokens, candNums) in candidate.tokenSets) {
+								if (seedNums != candNums) continue
+								val sim = jaccardSimilarity(seedTokens, candTokens)
+								if (sim >= bestScore) {
+									bestScore = sim
+									target = candidate
+								}
 							}
 						}
 					}
@@ -220,6 +234,13 @@ object TitleNormalizer {
 				byTracker.putIfAbsent(tid, assigned)
 			}
 			assigned.tokenSets += entryTokenSets
+			for ((tokSet, _) in entryTokenSets) {
+				for (tok in tokSet) {
+					if (tok.length >= 2) {
+						byToken.getOrPut(tok) { ArrayList(2) }.add(assigned)
+					}
+				}
+			}
 		}
 
 		val finalClusters = clusters.map { c ->

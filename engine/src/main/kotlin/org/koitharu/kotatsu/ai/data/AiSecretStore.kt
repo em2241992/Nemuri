@@ -24,37 +24,76 @@ class AiSecretStore @Inject constructor(
 ) {
 
 	private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+	@Volatile
+	private var cachedHasGemini: Boolean? = null
+	@Volatile
+	private var cachedHasOpenAi: Boolean? = null
+	@Volatile
+	private var cachedHasHf: Boolean? = null
 
 	@Synchronized
-	fun getGeminiApiKey(): String = readSecret(KEY_GEMINI_API_KEY)
+	fun getGeminiApiKey(): String = readSecret(KEY_GEMINI_API_KEY).also {
+		cachedHasGemini = it.isNotBlank()
+	}
 
 	@Synchronized
-	fun setGeminiApiKey(key: String) = writeSecret(KEY_GEMINI_API_KEY, key)
+	fun setGeminiApiKey(key: String) {
+		writeSecret(KEY_GEMINI_API_KEY, key)
+		cachedHasGemini = key.trim().isNotEmpty()
+	}
 
 	@Synchronized
-	fun hasGeminiApiKey(): Boolean = prefs.contains(KEY_GEMINI_API_KEY) && getGeminiApiKey().isNotBlank()
+	fun hasGeminiApiKey(): Boolean {
+		cachedHasGemini?.let { return it }
+		val has = prefs.contains(KEY_GEMINI_API_KEY) && getGeminiApiKey().isNotBlank()
+		cachedHasGemini = has
+		return has
+	}
 
 	@Synchronized
-	fun getOpenAiApiKey(): String = readSecret(KEY_OPENAI_API_KEY)
+	fun getOpenAiApiKey(): String = readSecret(KEY_OPENAI_API_KEY).also {
+		cachedHasOpenAi = it.isNotBlank()
+	}
 
 	@Synchronized
-	fun setOpenAiApiKey(key: String) = writeSecret(KEY_OPENAI_API_KEY, key)
+	fun setOpenAiApiKey(key: String) {
+		writeSecret(KEY_OPENAI_API_KEY, key)
+		cachedHasOpenAi = key.trim().isNotEmpty()
+	}
 
 	@Synchronized
-	fun hasOpenAiApiKey(): Boolean = prefs.contains(KEY_OPENAI_API_KEY) && getOpenAiApiKey().isNotBlank()
+	fun hasOpenAiApiKey(): Boolean {
+		cachedHasOpenAi?.let { return it }
+		val has = prefs.contains(KEY_OPENAI_API_KEY) && getOpenAiApiKey().isNotBlank()
+		cachedHasOpenAi = has
+		return has
+	}
 
 	@Synchronized
-	fun getHuggingFaceToken(): String = readSecret(KEY_HF_TOKEN)
+	fun getHuggingFaceToken(): String = readSecret(KEY_HF_TOKEN).also {
+		cachedHasHf = it.isNotBlank()
+	}
 
 	@Synchronized
-	fun setHuggingFaceToken(token: String) = writeSecret(KEY_HF_TOKEN, token)
+	fun setHuggingFaceToken(token: String) {
+		writeSecret(KEY_HF_TOKEN, token)
+		cachedHasHf = token.trim().isNotEmpty()
+	}
 
 	@Synchronized
-	fun hasHuggingFaceToken(): Boolean = prefs.contains(KEY_HF_TOKEN) && getHuggingFaceToken().isNotBlank()
+	fun hasHuggingFaceToken(): Boolean {
+		cachedHasHf?.let { return it }
+		val has = prefs.contains(KEY_HF_TOKEN) && getHuggingFaceToken().isNotBlank()
+		cachedHasHf = has
+		return has
+	}
 
 	@Synchronized
 	fun clearAll() {
 		prefs.edit { clear() }
+		cachedHasGemini = false
+		cachedHasOpenAi = false
+		cachedHasHf = false
 	}
 
 	private fun writeSecret(prefKey: String, value: String) {

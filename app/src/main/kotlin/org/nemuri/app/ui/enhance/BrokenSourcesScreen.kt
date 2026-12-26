@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -50,15 +54,18 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -80,12 +87,19 @@ import org.nemuri.app.ui.theme.NemuriTheme
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrokenSourcesScreen(
-	onOpenManualMigrate: (Long) -> Unit,
+	preselectedMangaIds: List<Long> = emptyList(),
 	onBack: () -> Unit,
 	viewModel: BrokenSourcesViewModel = viewModel(),
 ) {
+	LaunchedEffect(preselectedMangaIds) {
+		if (preselectedMangaIds.isNotEmpty()) {
+			viewModel.bindPreselectedManga(preselectedMangaIds)
+		}
+	}
+
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 	val context = LocalContext.current
+	var pendingSingleSwap by remember { mutableStateOf<SmartReplaceProposal?>(null) }
 
 	val handleStepBack: () -> Unit = {
 		when {
@@ -93,6 +107,7 @@ fun BrokenSourcesScreen(
 			uiState.candidatePickerSeedId != null -> viewModel.dismissCandidatePicker()
 			uiState.step == BrokenWizardStep.MANUAL_PICK -> viewModel.closeManualPicker()
 			uiState.step == BrokenWizardStep.REVIEW -> viewModel.goToTargets()
+			uiState.step == BrokenWizardStep.TARGETS && preselectedMangaIds.isNotEmpty() -> onBack()
 			uiState.step == BrokenWizardStep.TARGETS -> viewModel.goToSources()
 			else -> onBack()
 		}
@@ -101,7 +116,9 @@ fun BrokenSourcesScreen(
 	BackHandler(
 		enabled = uiState.showBatchConfirmDialog ||
 			uiState.candidatePickerSeedId != null ||
-			uiState.step != BrokenWizardStep.SOURCES,
+			uiState.step == BrokenWizardStep.MANUAL_PICK ||
+			uiState.step == BrokenWizardStep.REVIEW ||
+			(uiState.step == BrokenWizardStep.TARGETS && preselectedMangaIds.isEmpty()),
 		onBack = handleStepBack,
 	)
 
@@ -116,7 +133,7 @@ fun BrokenSourcesScreen(
 		title = "ReSource • Mass Source Swap",
 		subtitle = stepTitle,
 		onBack = handleStepBack,
-	) {
+	) { innerPadding ->
 		when (uiState.step) {
 			BrokenWizardStep.SOURCES -> {
 				Column(modifier = Modifier.fillMaxSize()) {
@@ -162,22 +179,22 @@ fun BrokenSourcesScreen(
 									)
 								}
 							} else {
-								items(uiState.librarySources, key = { it.sourceName }) { item ->
+								uiState.librarySources.forEach { item ->
 									val selected = item.sourceName in uiState.selectedSourceNames
 									val expanded = uiState.expandedSourceName == item.sourceName
 									val loadedTitles = uiState.titlesBySource[item.sourceName]
 									val includedCount = loadedTitles?.count { it.id !in uiState.excludedMangaIds } ?: item.mangaCount
-									val cardShape = NemuriTheme.shapes.cardShape
-									Surface(
-										color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
-										shape = cardShape,
-										border = BorderStroke(
-											1.dp,
-											if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-										),
-										modifier = Modifier.fillMaxWidth(),
-									) {
-										Column {
+									item(key = "src_${item.sourceName}") {
+										val cardShape = NemuriTheme.shapes.cardShape
+										Surface(
+											color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
+											shape = cardShape,
+											border = BorderStroke(
+												1.dp,
+												if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+											),
+											modifier = Modifier.fillMaxWidth(),
+										) {
 											Row(
 												modifier = Modifier
 													.fillMaxWidth()
@@ -244,52 +261,50 @@ fun BrokenSourcesScreen(
 													)
 												}
 											}
-											if (expanded) {
-												if (loadedTitles == null) {
-													Row(
-														modifier = Modifier
-															.fillMaxWidth()
-															.padding(horizontal = 16.dp, vertical = 10.dp),
-														horizontalArrangement = Arrangement.spacedBy(8.dp),
-														verticalAlignment = Alignment.CenterVertically,
-													) {
-														CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-														Text("Loading titles…", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textMuted)
-													}
-												} else {
-													Column(
-														modifier = Modifier.padding(start = 18.dp, end = 12.dp, bottom = 10.dp),
-														verticalArrangement = Arrangement.spacedBy(2.dp),
-													) {
-														loadedTitles.forEach { titleManga ->
-															val titleIncluded = titleManga.id !in uiState.excludedMangaIds
-															Row(
-																modifier = Modifier
-																	.fillMaxWidth()
-																	.clip(NemuriTheme.shape(8.dp))
-																	.clickable { viewModel.toggleMangaIncluded(titleManga.id) }
-																	.padding(vertical = 2.dp),
-																verticalAlignment = Alignment.CenterVertically,
-															) {
-																Checkbox(
-																	checked = titleIncluded,
-																	onCheckedChange = { viewModel.toggleMangaIncluded(titleManga.id) },
-																	colors = CheckboxDefaults.colors(
-																		checkedColor = NemuriTheme.colors.cyan,
-																		checkmarkColor = NemuriTheme.colors.onCyan,
-																	),
-																)
-																Text(
-																	text = titleManga.title,
-																	style = MaterialTheme.typography.bodySmall,
-																	color = if (titleIncluded) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textMuted,
-																	maxLines = 1,
-																	overflow = TextOverflow.Ellipsis,
-																	modifier = Modifier.weight(1f),
-																)
-															}
-														}
-													}
+										}
+									}
+									if (expanded) {
+										if (loadedTitles == null) {
+											item(key = "src_loading_${item.sourceName}") {
+												Row(
+													modifier = Modifier
+														.fillMaxWidth()
+														.padding(horizontal = 18.dp, vertical = 8.dp),
+													horizontalArrangement = Arrangement.spacedBy(8.dp),
+													verticalAlignment = Alignment.CenterVertically,
+												) {
+													CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+													Text("Loading titles…", style = MaterialTheme.typography.bodySmall, color = NemuriTheme.colors.textMuted)
+												}
+											}
+										} else {
+											items(loadedTitles, key = { "src_title_${item.sourceName}_${it.id}" }) { titleManga ->
+												val titleIncluded = titleManga.id !in uiState.excludedMangaIds
+												Row(
+													modifier = Modifier
+														.fillMaxWidth()
+														.padding(start = 18.dp, end = 12.dp)
+														.clip(NemuriTheme.shape(8.dp))
+														.clickable { viewModel.toggleMangaIncluded(titleManga.id) }
+														.padding(vertical = 2.dp),
+													verticalAlignment = Alignment.CenterVertically,
+												) {
+													Checkbox(
+														checked = titleIncluded,
+														onCheckedChange = { viewModel.toggleMangaIncluded(titleManga.id) },
+														colors = CheckboxDefaults.colors(
+															checkedColor = NemuriTheme.colors.cyan,
+															checkmarkColor = NemuriTheme.colors.onCyan,
+														),
+													)
+													Text(
+														text = titleManga.title,
+														style = MaterialTheme.typography.bodySmall,
+														color = if (titleIncluded) NemuriTheme.colors.textPrimary else NemuriTheme.colors.textMuted,
+														maxLines = 1,
+														overflow = TextOverflow.Ellipsis,
+														modifier = Modifier.weight(1f),
+													)
 												}
 											}
 										}
@@ -393,6 +408,7 @@ fun BrokenSourcesScreen(
 							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier
 								.fillMaxWidth()
+								.navigationBarsPadding()
 								.padding(16.dp),
 						) {
 							Text("Next: Pick Target Sources (${uiState.selectedTitleCount} title(s))")
@@ -495,11 +511,13 @@ fun BrokenSourcesScreen(
 							}
 						}
 
-						items(filteredTargets, key = { it.value.name }) { indexed ->
+						itemsIndexed(filteredTargets, key = { _, item -> item.value.name }) { visIdx, indexed ->
 							val idx = indexed.index
 							val target = indexed.value
 							val selected = target.name in uiState.selectedTargetNames
 							val cardShape = NemuriTheme.shapes.cardShape
+							val prevVisible = filteredTargets.getOrNull(visIdx - 1)?.value?.name
+							val nextVisible = filteredTargets.getOrNull(visIdx + 1)?.value?.name
 							Surface(
 								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.card,
 								shape = cardShape,
@@ -536,14 +554,23 @@ fun BrokenSourcesScreen(
 										)
 									}
 									Spacer(Modifier.width(8.dp))
-									Text(
-										text = target.title,
-										style = MaterialTheme.typography.titleSmall,
-										color = NemuriTheme.colors.textPrimary,
-										modifier = Modifier.weight(1f),
-										maxLines = 1,
-										overflow = TextOverflow.Ellipsis,
-									)
+									Column(modifier = Modifier.weight(1f)) {
+										Text(
+											text = target.title,
+											style = MaterialTheme.typography.titleSmall,
+											color = NemuriTheme.colors.textPrimary,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis,
+										)
+										Text(
+											text = listOfNotNull(
+												if (target.isNovel) "Novel" else "Manga",
+												target.language,
+											).joinToString(" • "),
+											style = MaterialTheme.typography.labelSmall,
+											color = NemuriTheme.colors.textMuted,
+										)
+									}
 									IconButton(
 										onClick = { viewModel.moveTargetToTop(target.name) },
 										enabled = idx > 0,
@@ -551,14 +578,14 @@ fun BrokenSourcesScreen(
 										Icon(Icons.Default.PushPin, contentDescription = "Move to top", tint = NemuriTheme.colors.textSecondary, modifier = Modifier.size(16.dp))
 									}
 									IconButton(
-										onClick = { viewModel.moveTarget(idx, -1) },
-										enabled = idx > 0,
+										onClick = { prevVisible?.let { viewModel.moveTargetByName(target.name, it) } },
+										enabled = prevVisible != null,
 									) {
 										Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", tint = NemuriTheme.colors.textSecondary)
 									}
 									IconButton(
-										onClick = { viewModel.moveTarget(idx, +1) },
-										enabled = idx < uiState.orderedTargets.lastIndex,
+										onClick = { nextVisible?.let { viewModel.moveTargetByName(target.name, it) } },
+										enabled = nextVisible != null,
 									) {
 										Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", tint = NemuriTheme.colors.textSecondary)
 									}
@@ -581,6 +608,7 @@ fun BrokenSourcesScreen(
 							shape = NemuriTheme.shape(12.dp),
 							modifier = Modifier
 								.fillMaxWidth()
+								.navigationBarsPadding()
 								.padding(16.dp),
 						) {
 							Text("Scan ${uiState.selectedTitleCount} Title(s) Across ${uiState.selectedTargetNames.size} Source(s)")
@@ -590,13 +618,35 @@ fun BrokenSourcesScreen(
 			}
 
 			BrokenWizardStep.REVIEW -> {
-				val readySelectedCount = uiState.proposals.count {
-					it.isSelected && !it.isApplied && it.workingReplacement != null
+				val counts = remember(uiState.proposals) {
+					var sel = 0
+					var ready = 0
+					var downgrade = 0
+					var noMatch = 0
+					var failed = 0
+					var applied = 0
+					for (p in uiState.proposals) {
+						if (p.isApplied) {
+							applied++
+						} else {
+							if (p.errorMessage != null) failed++
+							if (p.workingReplacement != null) {
+								ready++
+								if (p.isSelected) sel++
+								if (p.isDowngrade) downgrade++
+							} else {
+								noMatch++
+							}
+						}
+					}
+					intArrayOf(sel, ready, downgrade, noMatch, failed, applied)
 				}
-				val readyCount = uiState.proposals.count { !it.isApplied && it.workingReplacement != null }
-				val downgradeCount = uiState.proposals.count { !it.isApplied && it.isDowngrade }
-				val noMatchCount = uiState.proposals.count { !it.isApplied && it.workingReplacement == null }
-				val appliedCount = uiState.proposals.count { it.isApplied }
+				val readySelectedCount = counts[0]
+				val readyCount = counts[1]
+				val downgradeCount = counts[2]
+				val noMatchCount = counts[3]
+				val failedCount = counts[4]
+				val appliedCount = counts[5]
 
 				val filteredProposals = remember(uiState.proposals, uiState.reviewFilter) {
 					when (uiState.reviewFilter) {
@@ -604,6 +654,7 @@ fun BrokenSourcesScreen(
 						ReSourceReviewFilter.READY -> uiState.proposals.filter { !it.isApplied && it.workingReplacement != null }
 						ReSourceReviewFilter.DOWNGRADE -> uiState.proposals.filter { !it.isApplied && it.isDowngrade }
 						ReSourceReviewFilter.NO_MATCH -> uiState.proposals.filter { !it.isApplied && it.workingReplacement == null }
+						ReSourceReviewFilter.FAILED -> uiState.proposals.filter { !it.isApplied && it.errorMessage != null }
 						ReSourceReviewFilter.APPLIED -> uiState.proposals.filter { it.isApplied }
 					}
 				}
@@ -623,18 +674,33 @@ fun BrokenSourcesScreen(
 									horizontalArrangement = Arrangement.SpaceBetween,
 									verticalAlignment = Alignment.CenterVertically,
 								) {
-									Text(
-										text = if (uiState.isApplying) {
-											"Migrating (${uiState.applyDone}/${uiState.applyTotal})…"
-										} else {
-											"Scanning replacements (${uiState.scanDone}/${uiState.scanTotal})…"
-										},
-										style = MaterialTheme.typography.labelLarge,
-										color = NemuriTheme.colors.cyan,
-									)
+									Column(modifier = Modifier.weight(1f)) {
+										Text(
+											text = if (uiState.isApplying) {
+												"Migrating (${uiState.applyDone}/${uiState.applyTotal})…"
+											} else {
+												"Scanning replacements (${uiState.scanDone}/${uiState.scanTotal})…"
+											},
+											style = MaterialTheme.typography.labelLarge,
+											color = NemuriTheme.colors.cyan,
+										)
+										if (uiState.currentScanTitle.isNotBlank()) {
+											Text(
+												text = uiState.currentScanTitle,
+												style = MaterialTheme.typography.labelSmall,
+												color = NemuriTheme.colors.textSecondary,
+												maxLines = 1,
+												overflow = TextOverflow.Ellipsis,
+											)
+										}
+									}
 									if (uiState.isScanning) {
 										TextButton(onClick = viewModel::cancelScan) {
 											Text("Stop", color = NemuriTheme.colors.amber)
+										}
+									} else if (uiState.isApplying) {
+										TextButton(onClick = viewModel::stopApply) {
+											Text("Stop", color = NemuriTheme.colors.danger)
 										}
 									}
 								}
@@ -655,6 +721,24 @@ fun BrokenSourcesScreen(
 						}
 					}
 
+					if (uiState.rateLimitedSources.isNotEmpty()) {
+						Surface(
+							color = NemuriTheme.colors.amber.copy(alpha = 0.14f),
+							border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.45f)),
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(horizontal = 16.dp, vertical = 4.dp),
+							shape = NemuriTheme.shape(10.dp),
+						) {
+							Text(
+								text = "Paused throttled sources: ${uiState.rateLimitedSources.values.distinct().joinToString()}",
+								style = MaterialTheme.typography.labelSmall,
+								color = NemuriTheme.colors.amber,
+								modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+							)
+						}
+					}
+
 					Row(
 						modifier = Modifier
 							.fillMaxWidth()
@@ -668,6 +752,7 @@ fun BrokenSourcesScreen(
 								ReSourceReviewFilter.READY -> readyCount
 								ReSourceReviewFilter.DOWNGRADE -> downgradeCount
 								ReSourceReviewFilter.NO_MATCH -> noMatchCount
+								ReSourceReviewFilter.FAILED -> failedCount
 								ReSourceReviewFilter.APPLIED -> appliedCount
 							}
 							val active = uiState.reviewFilter == filter
@@ -687,24 +772,31 @@ fun BrokenSourcesScreen(
 						}
 					}
 
-					if (readyCount > 0) {
+					if (readyCount > 0 || (failedCount > 0 && !uiState.isApplying)) {
 						Row(
 							modifier = Modifier
 								.fillMaxWidth()
 								.padding(horizontal = 16.dp),
 							horizontalArrangement = Arrangement.spacedBy(8.dp),
 						) {
-							TextButton(onClick = viewModel::selectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
-								Text("Select All Ready", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
-							}
-							if (downgradeCount > 0) {
-								TextButton(onClick = viewModel::deselectDowngrades, contentPadding = PaddingValues(horizontal = 8.dp)) {
-									Text("Skip Downgrades", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.amber)
+							if (readyCount > 0) {
+								TextButton(onClick = viewModel::selectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
+									Text("Select All Ready", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.cyan)
+								}
+								if (downgradeCount > 0) {
+									TextButton(onClick = viewModel::deselectDowngrades, contentPadding = PaddingValues(horizontal = 8.dp)) {
+										Text("Skip Downgrades", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.amber)
+									}
+								}
+								if (readySelectedCount > 0) {
+									TextButton(onClick = viewModel::deselectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
+										Text("Clear", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.textMuted)
+									}
 								}
 							}
-							if (readySelectedCount > 0) {
-								TextButton(onClick = viewModel::deselectAllReady, contentPadding = PaddingValues(horizontal = 8.dp)) {
-									Text("Clear", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.textMuted)
+							if (failedCount > 0 && !uiState.isApplying) {
+								TextButton(onClick = { viewModel.retryFailedProposals() }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+									Text("Retry Failed", style = MaterialTheme.typography.labelSmall, color = NemuriTheme.colors.danger)
 								}
 							}
 						}
@@ -712,7 +804,12 @@ fun BrokenSourcesScreen(
 
 					LazyColumn(
 						modifier = Modifier.weight(1f),
-						contentPadding = PaddingValues(16.dp),
+						contentPadding = PaddingValues(
+							start = 16.dp,
+							end = 16.dp,
+							top = 16.dp,
+							bottom = 16.dp + innerPadding.calculateBottomPadding(),
+						),
 						verticalArrangement = Arrangement.spacedBy(10.dp),
 					) {
 						items(filteredProposals, key = { it.seed.id }) { proposal ->
@@ -721,7 +818,7 @@ fun BrokenSourcesScreen(
 								enabled = !uiState.isApplying,
 								onToggleSelected = { viewModel.toggleProposalSelected(proposal.seed.id) },
 								onOpenCandidatePicker = { viewModel.openCandidatePicker(proposal.seed.id) },
-								onConfirmOne = { viewModel.confirmSingleProposal(proposal) },
+								onConfirmOne = { pendingSingleSwap = proposal },
 								onManualMigrate = { viewModel.openManualPicker(proposal.seed) },
 							)
 						}
@@ -785,6 +882,14 @@ fun BrokenSourcesScreen(
 								onValueChange = queryField::onValueChange,
 								label = { Text("Search query for ${seed?.title ?: "title"}") },
 								singleLine = true,
+								keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+								keyboardActions = KeyboardActions(
+									onSearch = {
+										if (!uiState.manualIsSearching && uiState.manualSelectedSourceNames.isNotEmpty()) {
+											viewModel.searchManualCandidates()
+										}
+									},
+								),
 								modifier = Modifier.fillMaxWidth(),
 							)
 						}
@@ -809,9 +914,11 @@ fun BrokenSourcesScreen(
 										}
 									}
 								}
-								FlowRow(
+								Row(
+									modifier = Modifier
+										.fillMaxWidth()
+										.horizontalScroll(rememberScrollState()),
 									horizontalArrangement = Arrangement.spacedBy(6.dp),
-									verticalArrangement = Arrangement.spacedBy(6.dp),
 								) {
 									uiState.manualAvailableSources.forEach { src ->
 										val selected = src.name in uiState.manualSelectedSourceNames
@@ -929,6 +1036,8 @@ fun BrokenSourcesScreen(
 										MangaCoverImage(
 											manga = cand.manga,
 											coverUrl = cand.manga.coverUrl,
+											targetWidthPx = 160,
+											targetHeightPx = 224,
 											modifier = Modifier
 												.size(width = 46.dp, height = 66.dp)
 												.clip(NemuriTheme.shape(8.dp)),
@@ -971,6 +1080,55 @@ fun BrokenSourcesScreen(
 		}
 	}
 
+	pendingSingleSwap?.let { proposal ->
+		val target = proposal.workingReplacement
+		if (target != null) {
+			AlertDialog(
+				onDismissRequest = { pendingSingleSwap = null },
+				containerColor = NemuriTheme.colors.sheet,
+				title = {
+					Text(
+						text = if (proposal.isDowngrade) "Confirm Swap (Chapter Loss Warning)" else "Confirm Source Swap",
+						color = NemuriTheme.colors.textPrimary,
+					)
+				},
+				text = {
+					Text(
+						text = buildString {
+							append("Replace \"${proposal.seed.title}\" (${proposal.seed.source.getTitle(context)}, ${proposal.seedChaptersCount} ch) ")
+							append("with ${target.source.getTitle(context)} (${target.chaptersCount()} ch) and remove the old entry?")
+							if (proposal.isDowngrade) {
+								append("\n\nWarning: The replacement has fewer chapters than the current source.")
+							}
+						},
+						style = MaterialTheme.typography.bodyMedium,
+						color = if (proposal.isDowngrade) NemuriTheme.colors.amber else NemuriTheme.colors.textSecondary,
+					)
+				},
+				confirmButton = {
+					Button(
+						onClick = {
+							val toSwap = proposal
+							pendingSingleSwap = null
+							viewModel.confirmSingleProposal(toSwap)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = if (proposal.isDowngrade) NemuriTheme.colors.amber else NemuriTheme.colors.cyan,
+							contentColor = NemuriTheme.colors.onCyan,
+						),
+					) {
+						Text("Swap Now")
+					}
+				},
+				dismissButton = {
+					TextButton(onClick = { pendingSingleSwap = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textMuted)
+					}
+				},
+			)
+		}
+	}
+
 	uiState.candidatePickerSeedId?.let { pickerSeedId ->
 		val proposal = uiState.proposals.firstOrNull { it.seed.id == pickerSeedId }
 		if (proposal != null) {
@@ -1009,6 +1167,8 @@ fun BrokenSourcesScreen(
 								MangaCoverImage(
 									manga = cand,
 									coverUrl = cand.coverUrl,
+									targetWidthPx = 144,
+									targetHeightPx = 200,
 									modifier = Modifier
 										.size(width = 40.dp, height = 56.dp)
 										.clip(NemuriTheme.shape(6.dp)),
@@ -1049,12 +1209,12 @@ fun BrokenSourcesScreen(
 
 	if (uiState.showBatchConfirmDialog) {
 		val count = uiState.proposals.count { it.isSelected && !it.isApplied && it.workingReplacement != null }
-		var keepOldEntry by remember { mutableStateOf(false) }
-		var migrateHistory by remember { mutableStateOf(true) }
-		var migrateBookmarks by remember { mutableStateOf(true) }
-		var migrateCategories by remember { mutableStateOf(true) }
-		var migrateTrackers by remember { mutableStateOf(true) }
-		var migratePrefs by remember { mutableStateOf(true) }
+		var keepOldEntry by rememberSaveable { mutableStateOf(false) }
+		var migrateHistory by rememberSaveable { mutableStateOf(true) }
+		var migrateBookmarks by rememberSaveable { mutableStateOf(true) }
+		var migrateCategories by rememberSaveable { mutableStateOf(true) }
+		var migrateTrackers by rememberSaveable { mutableStateOf(true) }
+		var migratePrefs by rememberSaveable { mutableStateOf(true) }
 
 		NemuriCenteredDialog(
 			title = "Confirm ReSource Swap",
@@ -1189,6 +1349,8 @@ private fun SmartReplaceProposalCard(
 					MangaCoverImage(
 						manga = proposal.seed,
 						coverUrl = proposal.seed.coverUrl,
+						targetWidthPx = 144,
+						targetHeightPx = 200,
 						modifier = Modifier
 							.size(width = 40.dp, height = 56.dp)
 							.clip(NemuriTheme.shape(6.dp)),
@@ -1227,6 +1389,8 @@ private fun SmartReplaceProposalCard(
 						MangaCoverImage(
 							manga = replacement,
 							coverUrl = replacement.coverUrl,
+							targetWidthPx = 144,
+							targetHeightPx = 200,
 							modifier = Modifier
 								.size(width = 40.dp, height = 56.dp)
 								.clip(NemuriTheme.shape(6.dp)),

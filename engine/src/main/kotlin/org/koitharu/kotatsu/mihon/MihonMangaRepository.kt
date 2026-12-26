@@ -51,11 +51,11 @@ class MihonMangaRepository(
 	override val source: MihonMangaSource,
 	cache: MemoryContentCache,
 	context: Context,
+	private val sourceMetadata: MihonSourceMetadataStore,
 ) : CachingMangaRepository(cache), MihonFilterHost {
 
 	private val sourceSettings = SourceSettings(context, source)
 	private val appSettings = AppSettings(context)
-	private val sourceMetadata = MihonSourceMetadataStore(context)
 
 	companion object {
 		private const val TAG = "MihonMangaRepository"
@@ -188,7 +188,8 @@ class MihonMangaRepository(
 
 	private suspend fun getDetailsInner(manga: Manga): Manga {
 		val sManga = manga.toSourceManga()
-		val existingChapters = manga.chapters.orEmpty().map { it.toSourceChapter(manga) }
+		val preloadedMemos = sourceMetadata.restoreChapterMemosBatch(source.sourceId, manga.url)
+		val existingChapters = manga.chapters.orEmpty().map { it.toSourceChapter(manga, preloadedMemos) }
 		// Route through the extension's combined API exactly like Mihon. Modern sources can override
 		// this directly; CatalogueSource's legacy default concurrently bridges both RxJava calls.
 		// Swallowing a detail failure and returning stale data makes broken sources appear healthy,
@@ -560,6 +561,7 @@ class MihonMangaRepository(
 	}
 
 	private fun MangaListFilter.toMihonFilterList(): FilterList {
+		if (tags.isEmpty() && tagsExclude.isEmpty()) return FilterList()
 		val mihonFilters = try {
 			mihonSource.getFilterList()
 		} catch (e: Exception) {
@@ -624,10 +626,15 @@ class MihonMangaRepository(
 		sourceMetadata.restore(this@MihonMangaRepository.source.sourceId, url, it)
 	}
 
-	private fun MangaChapter.toSourceChapter(manga: Manga) = toSChapter().also { sChapter ->
+	private suspend fun MangaChapter.toSourceChapter(
+		manga: Manga,
+		preloadedMemos: Map<String, kotlinx.serialization.json.JsonObject>? = null,
+	) = toSChapter().also { sChapter ->
 		val sourceId = this@MihonMangaRepository.source.sourceId
-		(sourceMetadata.restoreChapterMemo(sourceId, manga.url, url) ?: sourceMetadata.restoreLegacyChapterMemo(sourceId, url))
-			?.let { sChapter.memo = it }
+		val memo = preloadedMemos?.get(url)
+			?: sourceMetadata.restoreChapterMemo(sourceId, manga.url, url)
+			?: sourceMetadata.restoreLegacyChapterMemo(sourceId, url)
+		memo?.let { sChapter.memo = it }
 	}
 }
 

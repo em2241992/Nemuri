@@ -2,10 +2,22 @@ package org.koitharu.kotatsu.ai.data
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.PrimaryKey
 import org.koitharu.kotatsu.ai.domain.RecapDepth
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
 
-@Entity(tableName = "manga_ai_recaps")
+@Entity(
+	tableName = "manga_ai_recaps",
+	foreignKeys = [
+		ForeignKey(
+			entity = MangaEntity::class,
+			parentColumns = ["manga_id"],
+			childColumns = ["manga_id"],
+			onDelete = ForeignKey.CASCADE,
+		),
+	],
+)
 data class MangaAiRecapEntity(
 	@PrimaryKey
 	@ColumnInfo(name = "manga_id")

@@ -25,8 +25,10 @@ import org.koitharu.kotatsu.alternatives.domain.AlternativesUseCase
 import org.koitharu.kotatsu.alternatives.domain.MigrateUseCase
 import org.koitharu.kotatsu.alternatives.domain.MigrationOptions
 import org.koitharu.kotatsu.core.model.chaptersCount
+import org.koitharu.kotatsu.core.model.getLocale
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isNovelSource
+import org.koitharu.kotatsu.parsers.util.almostEquals
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -43,12 +45,20 @@ import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 import javax.inject.Provider
 
+enum class MigrationCandidateSort(val label: String) {
+	BEST_MATCH("Best Match"),
+	LATEST_CHAPTER("Latest Ch."),
+	MOST_CHAPTERS("Most Ch."),
+	SOURCE_PRIORITY("Priority"),
+}
+
 @Immutable
 data class MigrationTargetSource(
 	val name: String,
 	val title: String,
 	val isPinned: Boolean = false,
 	val isNovel: Boolean = false,
+	val language: String? = null,
 )
 
 @Immutable
@@ -58,6 +68,9 @@ data class MigrationCandidateItem(
 	val chaptersCount: Int,
 	val latestChapterLabel: String? = null,
 	val matchBadge: String = "Exact",
+	val latestChapterNumber: Float = -1f,
+	val branchCount: Int = 1,
+	val localeTag: String? = null,
 )
 
 @Immutable
@@ -68,6 +81,7 @@ data class MigrateMangaUiState(
 	val seedSourceTitle: String = "",
 	val seedLatestChapterLabel: String? = null,
 	val seedReadProgressLabel: String? = null,
+	val seedReadChapterNumber: Float = -1f,
 	val quickQueries: List<String> = emptyList(),
 	val manualQuery: String = "",
 	val availableSources: List<MigrationTargetSource> = emptyList(),
@@ -80,6 +94,7 @@ data class MigrateMangaUiState(
 	val searchTotal: Int = 0,
 	val hasSearched: Boolean = false,
 	val candidates: List<MigrationCandidateItem> = emptyList(),
+	val candidateSort: MigrationCandidateSort = MigrationCandidateSort.BEST_MATCH,
 	val pendingConfirm: MigrationCandidateItem? = null,
 	val isMigrating: Boolean = false,
 	val isAiEnabled: Boolean = false,
@@ -144,6 +159,7 @@ class MigrateMangaViewModel @Inject constructor(
 						title = it.getTitle(context),
 						isPinned = it.isPinned,
 						isNovel = it.isNovelSource,
+						language = it.getLocale()?.language?.uppercase(),
 					)
 				}
 				.sortedWith(
@@ -159,6 +175,9 @@ class MigrateMangaViewModel @Inject constructor(
 				.mapTo(HashSet()) { it.name }
 
 			val history = runCatchingCancellable { historyRepository.getOne(seed) }.getOrNull()
+			val readChapterNumber = history?.let { h ->
+				seed.chapters?.firstOrNull { it.id == h.chapterId }?.number
+			} ?: -1f
 			val readProgressLabel = history?.let { h ->
 				val readCh = seed.chapters?.firstOrNull { it.id == h.chapterId }
 				val chPart = readCh?.let { ch ->
@@ -194,6 +213,7 @@ class MigrateMangaViewModel @Inject constructor(
 					seedSourceTitle = seed.source.getTitle(context),
 					seedLatestChapterLabel = formatLatestChapterLabel(seed.chapters),
 					seedReadProgressLabel = readProgressLabel,
+					seedReadChapterNumber = readChapterNumber,
 					quickQueries = quickQueries,
 					manualQuery = seed.title,
 					availableSources = targets,
@@ -243,12 +263,75 @@ class MigrateMangaViewModel @Inject constructor(
 			if (idx <= 0) return@update state
 			val moved = list.removeAt(idx)
 			list.add(0, moved)
-			settings.migrationTargetOrder = list.map { it.name }
 			state.copy(
 				availableSources = list,
 				selectedSourceNames = state.selectedSourceNames + sourceName,
 			)
 		}
+	}
+
+	fun setCandidateSort(sort: MigrationCandidateSort) {
+		_uiState.update { state ->
+			state.copy(
+				candidateSort = sort,
+				candidates = sortCandidates(state.candidates, sort, state.availableSources),
+			)
+		}
+	}
+
+	private fun sortCandidates(
+		items: List<MigrationCandidateItem>,
+		sort: MigrationCandidateSort,
+		availableSources: List<MigrationTargetSource>,
+	): List<MigrationCandidateItem> {
+		val priorityMap = availableSources.withIndex().associate { it.value.name to it.index }
+		fun matchTierRank(badge: String): Int = when (badge) {
+			"Exact" -> 0
+			"Alias" -> 1
+			"Match" -> 2
+			"AI Alias" -> 3
+			"Loose" -> 4
+			else -> 5
+		}
+		return when (sort) {
+			MigrationCandidateSort.BEST_MATCH -> items.sortedWith(
+				compareBy<MigrationCandidateItem> { matchTierRank(it.matchBadge) }
+					.thenByDescending { it.latestChapterNumber }
+					.thenByDescending { it.chaptersCount }
+					.thenBy { priorityMap[it.manga.source.name] ?: Int.MAX_VALUE },
+			)
+			MigrationCandidateSort.LATEST_CHAPTER -> items.sortedWith(
+				compareByDescending<MigrationCandidateItem> { it.latestChapterNumber }
+					.thenByDescending { it.chaptersCount }
+					.thenBy { matchTierRank(it.matchBadge) },
+			)
+			MigrationCandidateSort.MOST_CHAPTERS -> items.sortedWith(
+				compareByDescending<MigrationCandidateItem> { it.chaptersCount }
+					.thenByDescending { it.latestChapterNumber }
+					.thenBy { matchTierRank(it.matchBadge) },
+			)
+			MigrationCandidateSort.SOURCE_PRIORITY -> items.sortedWith(
+				compareBy<MigrationCandidateItem> { priorityMap[it.manga.source.name] ?: Int.MAX_VALUE }
+					.thenBy { matchTierRank(it.matchBadge) }
+					.thenByDescending { it.chaptersCount },
+			)
+		}
+	}
+
+	private fun buildCandidateItem(detailed: Manga, badge: String): MigrationCandidateItem {
+		val chs = detailed.chapters.orEmpty()
+		val latestNum = chs.maxOfOrNull { it.number } ?: -1f
+		val branchCount = chs.mapNotNull { it.branch?.takeIf(String::isNotBlank) }.distinct().size.coerceAtLeast(1)
+		return MigrationCandidateItem(
+			manga = detailed,
+			sourceTitle = detailed.source.getTitle(context),
+			chaptersCount = detailed.chaptersCount(),
+			latestChapterLabel = formatLatestChapterLabel(detailed.chapters),
+			matchBadge = badge,
+			latestChapterNumber = latestNum,
+			branchCount = branchCount,
+			localeTag = detailed.source.getLocale()?.language?.uppercase(),
+		)
 	}
 
 	fun selectAllSources() {
@@ -302,9 +385,13 @@ class MigrateMangaViewModel @Inject constructor(
 		}
 		searchJob?.cancel()
 		val customQuery = state.manualQuery.trim()
-		val useCustomQuery = customQuery.isNotEmpty() && !customQuery.equals(seed.title.trim(), ignoreCase = true)
+		val cleanSeedQuery = TitleNormalizer.toCleanQuery(seed.title).trim()
+		val useCustomQuery = customQuery.isNotEmpty() &&
+			!customQuery.equals(seed.title.trim(), ignoreCase = true) &&
+			!customQuery.equals(cleanSeedQuery, ignoreCase = true)
 		val seedSlug = TitleNormalizer.normalize(seed.title)
 		val seedAltSlugs = (seed.altTitles + seed.title).mapNotNull { TitleNormalizer.normalize(it).takeIf(String::isNotEmpty) }.toSet()
+		val orderedTargets = state.availableSources.filter { it.name in targets }.map { it.name }
 
 		searchJob = viewModelScope.launch(Dispatchers.IO) {
 			_uiState.update {
@@ -330,8 +417,8 @@ class MigrateMangaViewModel @Inject constructor(
 				channelFlow {
 					for (sourceInfo in enabledSources) {
 						launch {
-							val sourceResults = withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
-								semaphore.withPermit {
+							val sourceResults = semaphore.withPermit {
+								withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
 									val hits = runCatchingCancellable {
 										searchHelperFactory.create(sourceInfo.mangaSource)(customQuery, SearchKind.SIMPLE)?.manga.orEmpty()
 									}.getOrDefault(emptyList())
@@ -340,8 +427,8 @@ class MigrateMangaViewModel @Inject constructor(
 											repoFactory.create(hit.source).getDetails(hit)
 										}.getOrDefault(hit)
 									}
-								}
-							}.orEmpty()
+								}.orEmpty()
+							}
 							send(sourceResults)
 						}
 					}
@@ -356,24 +443,27 @@ class MigrateMangaViewModel @Inject constructor(
 							candSlug in seedAltSlugs -> "Alias"
 							else -> "Query"
 						}
-						found += MigrationCandidateItem(
-							manga = detailed,
-							sourceTitle = detailed.source.getTitle(context),
-							chaptersCount = detailed.chaptersCount(),
-							latestChapterLabel = formatLatestChapterLabel(detailed.chapters),
-							matchBadge = badge,
-						)
+						found += buildCandidateItem(detailed, badge)
 					}
-					_uiState.update {
-						it.copy(
+					_uiState.update { cur ->
+						cur.copy(
 							searchDone = doneCount.coerceAtMost(targets.size),
-							candidates = found.sortedByDescending { c -> c.chaptersCount },
+							candidates = sortCandidates(found, cur.candidateSort, cur.availableSources),
 						)
 					}
 				}
 			} else {
+				val completedSources = java.util.concurrent.atomic.AtomicInteger(0)
 				alternativesUseCaseProvider.get()
-					.invoke(seed, targets = targets, loose = state.looseMatch)
+					.invoke(
+						manga = seed,
+						targets = orderedTargets,
+						loose = state.looseMatch,
+						onSourceOutcome = { _, _ ->
+							val done = completedSources.incrementAndGet()
+							_uiState.update { cur -> cur.copy(searchDone = done.coerceAtMost(targets.size)) }
+						},
+					)
 					.catch { err ->
 						toastManager.show(err.localizedMessage ?: "Source search interrupted")
 					}
@@ -386,14 +476,10 @@ class MigrateMangaViewModel @Inject constructor(
 							candSlug in seedAltSlugs -> "Alias"
 							else -> if (state.looseMatch) "Loose" else "Match"
 						}
-						found += MigrationCandidateItem(
-							manga = match,
-							sourceTitle = match.source.getTitle(context),
-							chaptersCount = match.chaptersCount(),
-							latestChapterLabel = formatLatestChapterLabel(match.chapters),
-							matchBadge = badge,
-						)
-						_uiState.update { it.copy(candidates = found.sortedByDescending { c -> c.chaptersCount }) }
+						found += buildCandidateItem(match, badge)
+						_uiState.update { cur ->
+							cur.copy(candidates = sortCandidates(found, cur.candidateSort, cur.availableSources))
+						}
 					}
 			}
 			_uiState.update { it.copy(isSearching = false, searchDone = targets.size) }
@@ -441,18 +527,32 @@ class MigrateMangaViewModel @Inject constructor(
 			val repoFactory = mangaRepositoryFactoryProvider.get()
 			val semaphore = Semaphore(SEARCH_CONCURRENCY)
 
+			val expectedRefs = (queries + seed.title + seed.altTitles)
+				.mapNotNull { TitleNormalizer.toCleanQuery(it).lowercase().takeIf(String::isNotBlank) }
+				.distinct()
+			val expectedSlugs = expectedRefs.mapTo(HashSet()) { TitleNormalizer.normalize(it) }
+
 			channelFlow {
 				for (sourceInfo in enabledSources) {
 					launch {
-						val hitDetails = withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
-							semaphore.withPermit {
+						val hitDetails = semaphore.withPermit {
+							withTimeoutOrNull(PER_SOURCE_TIMEOUT_MS) {
 								val searchHelper = searchHelperFactory.create(sourceInfo.mangaSource)
 								var picked: Manga? = null
 								for (query in queries) {
 									val hits = runCatchingCancellable {
 										searchHelper(query, SearchKind.SIMPLE)?.manga.orEmpty()
 									}.getOrDefault(emptyList())
-									val topHit = hits.firstOrNull { it.id != seed.id && it.source.isNovelSource == isNovel }
+									val topHit = hits.firstOrNull { cand ->
+										if (cand.id == seed.id || cand.source.isNovelSource != isNovel) return@firstOrNull false
+										val candTitles = (cand.altTitles + cand.title)
+										val candSlugMatch = candTitles.any { TitleNormalizer.normalize(it) in expectedSlugs }
+										val candApproxMatch = candTitles.any { t ->
+											val cleanT = TitleNormalizer.toCleanQuery(t).lowercase()
+											cleanT.isNotBlank() && expectedRefs.any { ref -> cleanT.almostEquals(ref, 0.25f) }
+										}
+										candSlugMatch || candApproxMatch
+									}
 									if (topHit != null) {
 										picked = runCatchingCancellable {
 											repoFactory.create(topHit.source).getDetails(topHit)
@@ -469,14 +569,10 @@ class MigrateMangaViewModel @Inject constructor(
 			}.collect { detailed ->
 				val dedupeKey = "${detailed.source.name}:${detailed.id}"
 				if (!seenKeys.add(dedupeKey)) return@collect
-				existing += MigrationCandidateItem(
-					manga = detailed,
-					sourceTitle = detailed.source.getTitle(context),
-					chaptersCount = detailed.chaptersCount(),
-					latestChapterLabel = formatLatestChapterLabel(detailed.chapters),
-					matchBadge = "AI Alias",
-				)
-				_uiState.update { it.copy(candidates = existing.sortedByDescending { c -> c.chaptersCount }) }
+				existing += buildCandidateItem(detailed, "AI Alias")
+				_uiState.update { cur ->
+					cur.copy(candidates = sortCandidates(existing, cur.candidateSort, cur.availableSources))
+				}
 			}
 			_uiState.update { it.copy(isRunningAiFallback = false) }
 			if (existing.isEmpty()) {

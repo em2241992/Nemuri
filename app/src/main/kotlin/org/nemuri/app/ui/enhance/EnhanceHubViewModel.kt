@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +23,7 @@ import org.koitharu.kotatsu.ai.data.AiSecretStore
 import org.koitharu.kotatsu.ai.data.LocalModelManager
 import org.koitharu.kotatsu.ai.domain.AiConnectionTestResult
 import org.koitharu.kotatsu.ai.domain.AiMode
+import org.koitharu.kotatsu.ai.domain.LocalEmbeddingClient
 import org.koitharu.kotatsu.ai.domain.LocalLlmAccelerator
 import org.koitharu.kotatsu.ai.domain.LocalLlmClient
 import org.koitharu.kotatsu.ai.domain.LocalLlmRamResidency
@@ -30,6 +32,9 @@ import org.koitharu.kotatsu.ai.domain.NanoAvailability
 import org.koitharu.kotatsu.ai.domain.NemuriAiRouter
 import org.koitharu.kotatsu.ai.domain.RecapDepth
 import org.koitharu.kotatsu.ai.domain.WhereWasIPrefetchMode
+import org.koitharu.kotatsu.ai.domain.WhereWasIRecapUseCase
+import org.koitharu.kotatsu.core.db.DatabaseHealthSnapshot
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceManager
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
@@ -65,6 +70,21 @@ import javax.inject.Inject
 import javax.inject.Provider
 
 @Immutable
+data class LocalModelUiItem(
+	val id: String,
+	val title: String,
+	val subtitle: String,
+	val isDownloadable: Boolean,
+	val isDownloaded: Boolean,
+	val isSelected: Boolean,
+	val sizeMb: Long,
+	val isRecommended: Boolean = false,
+	val hardwareBadge: String = "[NPU / GPU]",
+	val supportsVision: Boolean = false,
+	val isEmbeddingModel: Boolean = false,
+)
+
+@Immutable
 data class EnhanceNeuralModelItem(
 	val id: String,
 	val title: String,
@@ -85,6 +105,7 @@ data class EnhanceHubUiState(
 	val duplicatePairsCount: Int = 0,
 	val editionVariantPairsCount: Int = 0,
 	val needsReviewPairsCount: Int = 0,
+	val isScanningDuplicates: Boolean = false,
 	val totalReadingTimeMs: Long = 0L,
 	val currentStreakDays: Int = 0,
 	// Overview: Storage & Memory
@@ -95,13 +116,22 @@ data class EnhanceHubUiState(
 	val isOptimizingCovers: Boolean = false,
 	val cacheUsage: CacheUsageReport = CacheUsageReport(),
 	val isTrimmingCaches: Boolean = false,
+	val dbHealth: DatabaseHealthSnapshot = DatabaseHealthSnapshot(),
+	val isCompactingDb: Boolean = false,
+	val dbStatusMessage: String = "",
+	val dbStatusIsWarning: Boolean = false,
+	val isDbBackupBeforeCompactEnabled: Boolean = true,
 	val isLocalModelLoadedInRam: Boolean = false,
 	val isAutoUnloadLlmOnReaderLaunch: Boolean = true,
 	// Library Care: Crosswalk & Hiatus
 	val crosswalkMasterCount: Int = 0,
 	val crosswalkLinkedMangaCount: Int = 0,
 	val crosswalkCrossSourceGroups: Int = 0,
+	val crosswalkStoredAliasesCount: Int = 0,
 	val isSyncingCrosswalk: Boolean = false,
+	val isEnrichingCrosswalkAliases: Boolean = false,
+	val isSmartSearchAliasesEnabled: Boolean = true,
+	val isAutoCaptureAliasesOnAddEnabled: Boolean = true,
 	val crosswalkLastSyncMs: Long = 0L,
 	val crosswalkStatusMessage: String = "",
 	val isHiatusMonitorEnabled: Boolean = true,
@@ -127,25 +157,29 @@ data class EnhanceHubUiState(
 	val activeShaderLabel: String = "Off",
 	val isWarmBedtimePresetActive: Boolean = false,
 	val sampleCoverUrl: String? = null,
-	// NPU Upscaler Studio (inline 7-model catalog)
+	// NPU Upscaler Studio
 	val isNeuralUpscaleSupported: Boolean = false,
 	val isNeuralUpscaleEnabled: Boolean = false,
 	val activeNeuralDelegateLabel: String = "",
 	val neuralAccelerator: NeuralAccelerator = NeuralAccelerator.AUTO,
 	val hasReadyNeuralModel: Boolean = false,
 	val isNeuralPreloadEnabled: Boolean = true,
-	val npuLookaheadPages: Int = 2,
+	val npuLookaheadPages: Int = 1,
 	val npuHiResPolicy: NpuHiResPolicy = NpuHiResPolicy.SKIP_1400PX,
 	val npuRamResidency: NpuRamResidency = NpuRamResidency.READER_OPEN,
 	val selectedNeuralModelId: String = "",
-	val neuralMangaDefaultModelId: String = "span_2x_manga",
-	val neuralWebtoonDefaultModelId: String = "real_cugan_2x_conservative",
+	val neuralMangaDefaultModelId: String = "real_cugan_2x_conservative",
+	val neuralWebtoonDefaultModelId: String = "span_2x_manga",
 	val neuralCatalog: List<EnhanceNeuralModelItem> = emptyList(),
 	val neuralDownloadState: NeuralModelDownloadState = NeuralModelDownloadState(),
 	// Text & Vision AI
 	val aiMode: AiMode = AiMode.AUTO,
 	val aiModeLabel: String = "Auto",
 	val activeAiEngineLabel: String = "Auto",
+	val remoteUrl: String = "http://127.0.0.1:11434/v1",
+	val remoteModel: String = "qwen3:4b",
+	val hasOpenAiKey: Boolean = false,
+	val geminiModel: String = "gemini-2.5-flash",
 	val hasGeminiKey: Boolean = false,
 	val isGeminiZeroThinkingEnabled: Boolean = true,
 	val hasHuggingFaceToken: Boolean = false,
@@ -175,6 +209,8 @@ data class EnhanceHubUiState(
 	val isStatsEnabled: Boolean = true,
 	val isScanningHealth: Boolean = true,
 	val lastCrashReport: NemuriCrashLogger.CrashReportSummary? = null,
+	val qaReport: org.nemuri.app.core.diagnostics.ReleaseQaReport? = null,
+	val isRunningQaCheck: Boolean = false,
 )
 
 private data class EnhanceStatsResult(
@@ -216,7 +252,9 @@ private data class EnhanceCrosswalkLiveState(
 	val masterCount: Int = 0,
 	val linkedMangaCount: Int = 0,
 	val crossSourceGroups: Int = 0,
+	val storedAliasesCount: Int = 0,
 	val isSyncing: Boolean = false,
+	val isEnrichingAliases: Boolean = false,
 	val statusMessage: String = "",
 )
 
@@ -226,7 +264,9 @@ private data class EnhanceVaultAndCrosswalkState(
 	val masterCount: Int = 0,
 	val linkedMangaCount: Int = 0,
 	val crossSourceGroups: Int = 0,
+	val storedAliasesCount: Int = 0,
 	val isSyncingCrosswalk: Boolean = false,
+	val isEnrichingCrosswalkAliases: Boolean = false,
 	val crosswalkStatusMessage: String = "",
 	val dormantCount: Int = 0,
 	val pausedCount: Int = 0,
@@ -243,12 +283,20 @@ private data class EnhanceNeuralState(
 	val inventoryVersion: Int = 0,
 )
 
+private data class EnhanceDbHealthState(
+	val snapshot: DatabaseHealthSnapshot = DatabaseHealthSnapshot(),
+	val isCompacting: Boolean = false,
+	val statusMessage: String = "",
+	val isWarning: Boolean = false,
+)
+
 @HiltViewModel
 class EnhanceHubViewModel @Inject constructor(
 	@ApplicationContext private val appContext: Context,
 	private val favouritesRepository: FavouritesRepository,
 	private val historyRepository: HistoryRepository,
 	private val databaseProvider: Provider<MangaDatabase>,
+	private val databaseMaintenanceManager: DatabaseMaintenanceManager,
 	private val sourcesRepository: MangaSourcesRepository,
 	private val statsRepository: StatsRepository,
 	private val duplicateCache: LibraryDuplicateCache,
@@ -260,6 +308,8 @@ class EnhanceHubViewModel @Inject constructor(
 	private val aiRouterProvider: Provider<NemuriAiRouter>,
 	private val localModelManager: LocalModelManager,
 	private val localLlmClientProvider: Provider<LocalLlmClient>,
+	private val localEmbeddingClientProvider: Provider<LocalEmbeddingClient>,
+	private val recapUseCaseProvider: Provider<WhereWasIRecapUseCase>,
 	private val secretStore: AiSecretStore,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
@@ -271,18 +321,24 @@ class EnhanceHubViewModel @Inject constructor(
 	private val activeAiEngineLabelFlow = MutableStateFlow("Auto")
 	private val isOptimizingCoversFlow = MutableStateFlow(false)
 	private val isSyncingCrosswalkFlow = MutableStateFlow(false)
+	private val isEnrichingAliasesFlow = MutableStateFlow(false)
 	private val crosswalkStatusMessageFlow = MutableStateFlow("")
 	private val dormantCountsFlow = MutableStateFlow(0 to 0)
 	private val hasHfTokenFlow = MutableStateFlow(secretStore.hasHuggingFaceToken())
+	private val cloudKeysVersionFlow = MutableStateFlow(0)
 	private val nanoStateFlow = MutableStateFlow(EnhanceNanoState())
 	private val cacheQuotaStateFlow = MutableStateFlow(CacheUsageReport() to false)
+	private val dbHealthStateFlow = MutableStateFlow(EnhanceDbHealthState())
 	private val lastCrashReportFlow = MutableStateFlow<NemuriCrashLogger.CrashReportSummary?>(null)
+	private val qaStateFlow = MutableStateFlow<Pair<org.nemuri.app.core.diagnostics.ReleaseQaReport?, Boolean>>(null to false)
 	@Volatile
 	private var hasAutoMatchedCrosswalk = false
+	private var activeAiTestJob: Job? = null
 
 	init {
 		refreshDiagnosticsInternal(forceDuplicateRescan = false)
 		refreshNanoStatus(forceRefresh = false)
+		refreshDbHealth()
 		viewModelScope.launch(Dispatchers.IO) {
 			combine(
 				favouritesRepository.observeMangaCount(),
@@ -344,7 +400,7 @@ class EnhanceHubViewModel @Inject constructor(
 		aiTestStateFlow,
 		localLlmCombinedFlow,
 		activeAiEngineLabelFlow,
-		combine(sampleCoverUrlFlow, hasHfTokenFlow) { url, hf -> url to hf },
+		combine(sampleCoverUrlFlow, hasHfTokenFlow, cloudKeysVersionFlow) { url, hf, _ -> url to hf },
 		nanoStateFlow,
 	) { testState, localLlmState, engineLabel, coverAndHf, nano ->
 		EnhanceExtraRuntimeState(
@@ -360,17 +416,25 @@ class EnhanceHubViewModel @Inject constructor(
 	private val vaultAndCrosswalkFlow = combine(
 		combine(coverVaultManager.stats, isOptimizingCoversFlow) { s, opt -> s to opt },
 		combine(
-			crosswalkResolver.observeMasterCount(),
-			crosswalkResolver.observeLinkedMangaCount(),
-			crosswalkResolver.observeCrossSourceGroupCount(),
+			combine(
+				crosswalkResolver.observeMasterCount(),
+				crosswalkResolver.observeLinkedMangaCount(),
+				crosswalkResolver.observeCrossSourceGroupCount(),
+				crosswalkResolver.observeStoredAltTitleCount(),
+			) { m, linked, crossGroups, storedAliases ->
+				intArrayOf(m, linked, crossGroups, storedAliases)
+			},
 			isSyncingCrosswalkFlow,
+			isEnrichingAliasesFlow,
 			crosswalkStatusMessageFlow,
-		) { m, linked, crossGroups, syncing, status ->
+		) { counts, syncing, enriching, status ->
 			EnhanceCrosswalkLiveState(
-				masterCount = m,
-				linkedMangaCount = linked,
-				crossSourceGroups = crossGroups,
+				masterCount = counts[0],
+				linkedMangaCount = counts[1],
+				crossSourceGroups = counts[2],
+				storedAliasesCount = counts[3],
 				isSyncing = syncing,
+				isEnrichingAliases = enriching,
 				statusMessage = status,
 			)
 		},
@@ -384,7 +448,9 @@ class EnhanceHubViewModel @Inject constructor(
 			masterCount = cwState.masterCount,
 			linkedMangaCount = cwState.linkedMangaCount,
 			crossSourceGroups = cwState.crossSourceGroups,
+			storedAliasesCount = cwState.storedAliasesCount,
 			isSyncingCrosswalk = cwState.isSyncing,
+			isEnrichingCrosswalkAliases = cwState.isEnrichingAliases,
 			crosswalkStatusMessage = cwState.statusMessage,
 			dormantCount = hiatusPair.first.first,
 			pausedCount = hiatusPair.first.second,
@@ -404,9 +470,25 @@ class EnhanceHubViewModel @Inject constructor(
 		neuralCombinedFlow,
 		extraRuntimeFlow,
 		vaultAndCrosswalkFlow,
-		settings.observeChanges()
-			.filter { it == null || it in ENHANCE_HUB_PREF_KEYS }
-			.onStart { emit(null) },
+		combine(
+			dbHealthStateFlow,
+			databaseMaintenanceManager.runState,
+			qaStateFlow,
+			settings.observeChanges()
+				.filter { it == null || it in ENHANCE_HUB_PREF_KEYS }
+				.onStart { emit(null) },
+		) { dbHealth, runState, qaState, _ ->
+			val effectiveDb = if (runState.isRunning) {
+				dbHealth.copy(
+					isCompacting = true,
+					statusMessage = runState.statusMessage.ifBlank { dbHealth.statusMessage },
+					isWarning = false,
+				)
+			} else {
+				dbHealth
+			}
+			effectiveDb to qaState
+		},
 	) { values ->
 		@Suppress("UNCHECKED_CAST")
 		val libraryCount = values[0] as Int
@@ -419,6 +501,10 @@ class EnhanceHubViewModel @Inject constructor(
 		val neural = values[5] as EnhanceNeuralState
 		val extra = values[6] as EnhanceExtraRuntimeState
 		val vaultCw = values[7] as EnhanceVaultAndCrosswalkState
+		@Suppress("UNCHECKED_CAST")
+		val dbAndQa = values[8] as Pair<EnhanceDbHealthState, Pair<org.nemuri.app.core.diagnostics.ReleaseQaReport?, Boolean>>
+		val dbHealth = dbAndQa.first
+		val qaState = dbAndQa.second
 
 		val enabledNames = enabledSources.mapTo(HashSet(enabledSources.size)) { it.name }
 		val broken = usages.filter { it.source !in enabledNames }
@@ -465,10 +551,12 @@ class EnhanceHubViewModel @Inject constructor(
 				subtitle = entry.subtitle,
 				isDownloadable = entry.downloadUrl != null,
 				isDownloaded = downloaded,
-				isSelected = selectedLocalModelId == entry.id,
+				isSelected = !entry.isEmbeddingModel && selectedLocalModelId == entry.id,
 				sizeMb = mb,
 				isRecommended = entry.isRecommended,
 				hardwareBadge = entry.hardwareBadge,
+				supportsVision = entry.supportsVision,
+				isEmbeddingModel = entry.isEmbeddingModel,
 			)
 		}
 		val currentLocalAccel = LocalLlmAccelerator.fromKey(settings.localLlmComputeDelegate)
@@ -488,6 +576,7 @@ class EnhanceHubViewModel @Inject constructor(
 			duplicatePairsCount = dupSnap.exactPairCount,
 			editionVariantPairsCount = dupSnap.editionVariantCount,
 			needsReviewPairsCount = dupSnap.needsReviewCount,
+			isScanningDuplicates = dupSnap.isScanningTier1 || dupSnap.isScanningTier2,
 			totalReadingTimeMs = stats.totalReadingTimeMs,
 			currentStreakDays = stats.currentStreakDays,
 			neuralCacheBytes = neural.cacheBytes,
@@ -497,12 +586,21 @@ class EnhanceHubViewModel @Inject constructor(
 			isOptimizingCovers = vaultCw.isOptimizingCovers,
 			cacheUsage = vaultCw.cacheUsage,
 			isTrimmingCaches = vaultCw.isTrimmingCaches,
+			dbHealth = dbHealth.snapshot,
+			isCompactingDb = dbHealth.isCompacting,
+			dbStatusMessage = dbHealth.statusMessage,
+			dbStatusIsWarning = dbHealth.isWarning,
+			isDbBackupBeforeCompactEnabled = settings.isDbBackupBeforeCompactEnabled,
 			isLocalModelLoadedInRam = extra.localLlmState.isLoadedInRam,
 			isAutoUnloadLlmOnReaderLaunch = settings.isAutoUnloadLlmOnReaderLaunch,
 			crosswalkMasterCount = vaultCw.masterCount,
 			crosswalkLinkedMangaCount = vaultCw.linkedMangaCount,
 			crosswalkCrossSourceGroups = vaultCw.crossSourceGroups,
+			crosswalkStoredAliasesCount = vaultCw.storedAliasesCount,
 			isSyncingCrosswalk = vaultCw.isSyncingCrosswalk,
+			isEnrichingCrosswalkAliases = vaultCw.isEnrichingCrosswalkAliases,
+			isSmartSearchAliasesEnabled = settings.isSmartSearchAliasesEnabled,
+			isAutoCaptureAliasesOnAddEnabled = settings.isAutoCaptureAliasesOnAddEnabled,
 			crosswalkLastSyncMs = settings.crosswalkLastSyncMs,
 			crosswalkStatusMessage = vaultCw.crosswalkStatusMessage,
 			isHiatusMonitorEnabled = settings.isHiatusMonitorEnabled,
@@ -544,6 +642,10 @@ class EnhanceHubViewModel @Inject constructor(
 			aiMode = currentAiMode,
 			aiModeLabel = currentAiMode.label,
 			activeAiEngineLabel = effectiveAiLabel,
+			remoteUrl = settings.aiRemoteUrl,
+			remoteModel = settings.aiRemoteModel,
+			hasOpenAiKey = secretStore.hasOpenAiApiKey(),
+			geminiModel = settings.aiGeminiModel,
 			hasGeminiKey = secretStore.hasGeminiApiKey(),
 			isGeminiZeroThinkingEnabled = settings.isGeminiZeroThinkingEnabled,
 			hasHuggingFaceToken = extra.hasHuggingFaceToken,
@@ -573,43 +675,78 @@ class EnhanceHubViewModel @Inject constructor(
 			isStatsEnabled = settings.isStatsEnabled,
 			isScanningHealth = stats.isScanning || dupSnap.isScanningTier1,
 			lastCrashReport = vaultCw.lastCrashReport,
+			qaReport = qaState.first,
+			isRunningQaCheck = qaState.second,
 		)
 	}.flowOn(Dispatchers.IO).stateIn(
 		scope = viewModelScope,
-		started = SharingStarted.WhileSubscribed(5_000L),
+		started = SharingStarted.WhileSubscribed(60_000L),
 		initialValue = EnhanceHubUiState(),
 	)
 
 	fun refreshDiagnostics() = refreshDiagnosticsInternal(forceDuplicateRescan = true)
 
+	fun runReleaseQaCheck() {
+		if (qaStateFlow.value.second) return
+		viewModelScope.launch(Dispatchers.IO) {
+			qaStateFlow.value = qaStateFlow.value.first to true
+			try {
+				val current = uiState.value
+				val report = org.nemuri.app.core.diagnostics.ReleaseQaSelfCheck.run(
+					context = appContext,
+					settings = settings,
+					maintenanceManager = databaseMaintenanceManager,
+					brokenSourcesCount = current.brokenSourcesCount,
+					libraryCount = current.libraryCount,
+					hasLastCrashReport = current.lastCrashReport != null,
+				)
+				qaStateFlow.value = report to false
+				toastManager.show("QA check: ${report.passCount} pass • ${report.warnCount} warn • ${report.failCount} fail")
+			} finally {
+				qaStateFlow.update { it.first to false }
+			}
+		}
+	}
+
+	fun onQaReportCopied() {
+		toastManager.show("QA report copied to clipboard")
+	}
+
 	private fun refreshDiagnosticsInternal(forceDuplicateRescan: Boolean) {
 		duplicateCache.ensureScanned(forceRefresh = forceDuplicateRescan)
 		viewModelScope.launch(Dispatchers.IO) {
-			statsResultFlow.value = statsResultFlow.value.copy(isScanning = true)
-			val stats = runCatchingCancellable {
-				statsRepository.getStatsSnapshot(StatsPeriod.ALL, emptySet())
-			}.getOrNull()
-			val sampleCover = runCatchingCancellable {
-				val fromHistory = historyRepository.getLastOrNull()
-					?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
-				fromHistory ?: favouritesRepository.getLastManga(1)
-					.firstOrNull()
-					?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
-			}.getOrNull()
-			sampleCoverUrlFlow.value = sampleCover
-			runCatchingCancellable {
-				val hiatusSummary = hiatusMonitor.scanDormantLibrarySeries()
-				dormantCountsFlow.value = hiatusSummary.dormantCount to hiatusSummary.pausedCount
+			statsResultFlow.update { it.copy(isScanning = true) }
+			try {
+				val stats = runCatchingCancellable {
+					statsRepository.getStatsSnapshot(StatsPeriod.ALL, emptySet())
+				}.getOrNull()
+				val sampleCover = runCatchingCancellable {
+					val fromHistory = historyRepository.getLastOrNull()
+						?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
+					fromHistory ?: favouritesRepository.getLastManga(1)
+						.firstOrNull()
+						?.let { it.largeCoverUrl?.takeIf(String::isNotBlank) ?: it.coverUrl?.takeIf(String::isNotBlank) }
+				}.getOrNull()
+				sampleCoverUrlFlow.value = sampleCover
+				runCatchingCancellable {
+					val hiatusSummary = hiatusMonitor.scanDormantLibrarySeries()
+					dormantCountsFlow.value = hiatusSummary.dormantCount to hiatusSummary.pausedCount
+				}
+				coverVaultManager.refreshStats()
+				cacheQuotaStateFlow.value = CacheQuotaTrimmer.inspectUsage(appContext) to false
+				refreshDbHealth()
+				lastCrashReportFlow.value = NemuriCrashLogger.readLastCrashReport(appContext)
+				statsResultFlow.value = EnhanceStatsResult(
+					isScanning = false,
+					totalReadingTimeMs = stats?.totalDuration ?: 0L,
+					currentStreakDays = stats?.currentStreak ?: 0,
+				)
+				if (forceDuplicateRescan) {
+					refreshActiveAiEngineLabel()
+				}
+			} finally {
+				statsResultFlow.update { it.copy(isScanning = false) }
 			}
-			coverVaultManager.refreshStats()
-			cacheQuotaStateFlow.value = CacheQuotaTrimmer.inspectUsage(appContext) to false
-			lastCrashReportFlow.value = NemuriCrashLogger.readLastCrashReport(appContext)
-			refreshActiveAiEngineLabel()
-			statsResultFlow.value = EnhanceStatsResult(
-				isScanning = false,
-				totalReadingTimeMs = stats?.totalDuration ?: 0L,
-				currentStreakDays = stats?.currentStreak ?: 0,
-			)
 		}
 	}
 
@@ -640,10 +777,13 @@ class EnhanceHubViewModel @Inject constructor(
 		if (isOptimizingCoversFlow.value) return
 		viewModelScope.launch(Dispatchers.IO) {
 			isOptimizingCoversFlow.value = true
-			val result = runCatchingCancellable { coverVaultManager.optimizeAndDedupeLibraryCovers() }.getOrNull()
-			isOptimizingCoversFlow.value = false
-			if (result != null) {
-				toastManager.show("Cover Vault: ${result.createdCount} built, ${result.dedupedRemovedCount} deduped")
+			try {
+				val result = runCatchingCancellable { coverVaultManager.optimizeAndDedupeLibraryCovers() }.getOrNull()
+				if (result != null) {
+					toastManager.show("Cover Vault: ${result.createdCount} built, ${result.dedupedRemovedCount} deduped")
+				}
+			} finally {
+				isOptimizingCoversFlow.value = false
 			}
 		}
 	}
@@ -652,18 +792,127 @@ class EnhanceHubViewModel @Inject constructor(
 		if (cacheQuotaStateFlow.value.second) return
 		viewModelScope.launch(Dispatchers.IO) {
 			cacheQuotaStateFlow.update { it.first to true }
-			val res = CacheQuotaTrimmer.trimNow(appContext, force = true)
-			coverVaultManager.refreshStats()
-			cacheQuotaStateFlow.value = res.usageAfter to false
-			val freedMb = res.freedBytes / (1024f * 1024f)
-			val label = if (freedMb >= 1f) {
-				"${freedMb.toInt()} MB freed"
-			} else if (res.freedBytes > 0L) {
-				String.format(Locale.US, "%.1f MB freed", freedMb)
-			} else {
-				"Caches within quota (30m active files protected)"
+			try {
+				val res = CacheQuotaTrimmer.trimNow(appContext, force = true)
+				coverVaultManager.refreshStats()
+				cacheQuotaStateFlow.value = res.usageAfter to false
+				refreshDbHealth()
+				val freedMb = res.freedBytes / (1024f * 1024f)
+				val label = if (freedMb >= 1f) {
+					"${freedMb.toInt()} MB freed"
+				} else if (res.freedBytes > 0L) {
+					String.format(Locale.US, "%.1f MB freed", freedMb)
+				} else {
+					"Caches within quota (30m active files protected)"
+				}
+				toastManager.show("Cache trim complete • $label")
+			} finally {
+				cacheQuotaStateFlow.update { it.first to false }
 			}
-			toastManager.show("Cache trim complete • $label")
+		}
+	}
+
+	fun refreshDbHealth() {
+		viewModelScope.launch(Dispatchers.IO) {
+			val snap = databaseMaintenanceManager.inspectHealth()
+			dbHealthStateFlow.update { it.copy(snapshot = snap) }
+		}
+	}
+
+	fun setDbBackupBeforeCompactEnabled(enabled: Boolean) {
+		settings.isDbBackupBeforeCompactEnabled = enabled
+	}
+
+	fun checkAndCompactDatabase() {
+		if (dbHealthStateFlow.value.isCompacting || databaseMaintenanceManager.runState.value.isRunning) return
+		if (
+			isSyncingCrosswalkFlow.value ||
+			isEnrichingAliasesFlow.value ||
+			isOptimizingCoversFlow.value ||
+			cacheQuotaStateFlow.value.second ||
+			duplicateCache.snapshot.value.isScanningTier1 ||
+			duplicateCache.snapshot.value.isScanningTier2
+		) {
+			toastManager.show("Wait for active library/cache tasks to finish before compacting")
+			return
+		}
+		viewModelScope.launch(Dispatchers.IO) {
+			val includeBackup = settings.isDbBackupBeforeCompactEnabled
+			val freshBefore = databaseMaintenanceManager.inspectHealth()
+			val required = freshBefore.requiredStorageBytes(includeBackup)
+			if (!freshBefore.hasEnoughStorage(includeBackup)) {
+				val msg = "Compaction unavailable: needs ${formatStorageMb(required)} free (${formatStorageMb(freshBefore.availableStorageBytes)} available)"
+				dbHealthStateFlow.value = EnhanceDbHealthState(
+					snapshot = freshBefore,
+					isCompacting = false,
+					statusMessage = msg,
+					isWarning = true,
+				)
+				toastManager.show(msg)
+				return@launch
+			}
+
+			dbHealthStateFlow.value = EnhanceDbHealthState(
+				snapshot = freshBefore,
+				isCompacting = true,
+				statusMessage = "Starting database check…",
+				isWarning = false,
+			)
+			try {
+				val res = runCatchingCancellable {
+					databaseMaintenanceManager.runCheckAndCompact(
+						createSafetyBackup = includeBackup,
+						onlyCompactIfFragmented = false,
+						lockAppUi = true,
+						onProgress = { msg ->
+							dbHealthStateFlow.update { it.copy(statusMessage = msg, isWarning = false) }
+						},
+					)
+				}.getOrElse { err ->
+					val msg = err.localizedMessage ?: "Database check failed"
+					dbHealthStateFlow.update {
+						it.copy(isCompacting = false, statusMessage = msg, isWarning = true)
+					}
+					toastManager.show(msg)
+					return@launch
+				}
+				val freshSnap = databaseMaintenanceManager.inspectHealth()
+				val (summary, isWarning) = when {
+					res.skippedInsufficientStorage -> {
+						"Compaction skipped — needs at least ${formatStorageMb(res.requiredStorageBytes)} free storage (${formatStorageMb(res.availableStorageBytes)} available)" to true
+					}
+					res.backupFailed -> {
+						(res.errorMessage ?: "Pre-compact safety backup failed — compaction cancelled") to true
+					}
+					!res.integrityOk -> {
+						"Integrity warning: ${res.integrityMessage}" to true
+					}
+					!res.compacted -> {
+						(res.errorMessage ?: "Database compaction did not complete") to true
+					}
+					else -> {
+						buildString {
+							append("Integrity OK")
+							if (res.ftsRebuilt) append(" • FTS rebuilt")
+							if (res.reclaimedBytes > 0L) {
+								append(" • ${formatStorageMb(res.reclaimedBytes)} reclaimed")
+							} else {
+								append(" • Already compact")
+							}
+							res.backupLabel?.let { append(" • Backup: $it") }
+						} to false
+					}
+				}
+				dbHealthStateFlow.value = EnhanceDbHealthState(
+					snapshot = freshSnap,
+					isCompacting = false,
+					statusMessage = summary,
+					isWarning = isWarning,
+				)
+				toastManager.show(summary)
+			} finally {
+				dbHealthStateFlow.update { it.copy(isCompacting = false) }
+			}
 		}
 	}
 
@@ -678,30 +927,74 @@ class EnhanceHubViewModel @Inject constructor(
 		viewModelScope.launch(Dispatchers.IO) {
 			isSyncingCrosswalkFlow.value = true
 			crosswalkStatusMessageFlow.value = if (silent) "" else "Matching library titles & local tracker links…"
-			val res = runCatchingCancellable {
-				crosswalkResolver.matchLibraryTitlesInMemory()
-			}
-			isSyncingCrosswalkFlow.value = false
-			res.onSuccess { summary ->
-				settings.crosswalkLastSyncMs = System.currentTimeMillis()
-				duplicateCache.ensureScanned(forceRefresh = true)
-				crosswalkStatusMessageFlow.value = ""
-				if (!silent) {
-					toastManager.show(
-						"Linked ${summary.linkedLibraryManga} of ${summary.totalLibraryCount} library titles (${summary.crossSourceGroups} cross-source groups)",
-					)
+			try {
+				val res = runCatchingCancellable {
+					crosswalkResolver.matchLibraryTitlesInMemory()
 				}
-			}.onFailure { err ->
-				val msg = err.localizedMessage ?: "Crosswalk matching failed"
-				crosswalkStatusMessageFlow.value = if (silent) "" else msg
-				if (!silent) {
-					toastManager.show(msg)
+				res.onSuccess { summary ->
+					settings.crosswalkLastSyncMs = System.currentTimeMillis()
+					duplicateCache.ensureScanned(forceRefresh = true)
+					crosswalkStatusMessageFlow.value = ""
+					if (!silent) {
+						toastManager.show(
+							"Linked ${summary.linkedLibraryManga} of ${summary.totalLibraryCount} library titles (${summary.crossSourceGroups} cross-source groups)",
+						)
+					}
+				}.onFailure { err ->
+					val msg = err.localizedMessage ?: "Crosswalk matching failed"
+					crosswalkStatusMessageFlow.value = if (silent) "" else msg
+					if (!silent) {
+						toastManager.show(msg)
+					}
 				}
+			} finally {
+				isSyncingCrosswalkFlow.value = false
 			}
 		}
 	}
 
 	fun syncAndNormalizeCrosswalk() = matchAndLinkCrosswalkTitles(silent = false)
+
+	fun setSmartSearchAliasesEnabled(enabled: Boolean) {
+		settings.isSmartSearchAliasesEnabled = enabled
+	}
+
+	fun setAutoCaptureAliasesOnAddEnabled(enabled: Boolean) {
+		settings.isAutoCaptureAliasesOnAddEnabled = enabled
+	}
+
+	fun enrichLibraryCrosswalkAliases() {
+		if (isSyncingCrosswalkFlow.value || isEnrichingAliasesFlow.value) return
+		hasAutoMatchedCrosswalk = true
+		viewModelScope.launch(Dispatchers.IO) {
+			isEnrichingAliasesFlow.value = true
+			crosswalkStatusMessageFlow.value = "Preparing library alias enrichment…"
+			try {
+				val summary = runCatchingCancellable {
+					crosswalkResolver.enrichLibraryAliases { done, total, enriched ->
+						crosswalkStatusMessageFlow.value = "Enriching aliases ($done/$total • $enriched updated)…"
+					}
+				}.getOrElse { err ->
+					val msg = err.localizedMessage ?: "Alias enrichment failed"
+					crosswalkStatusMessageFlow.value = msg
+					toastManager.show(msg)
+					return@launch
+				}
+				settings.crosswalkLastSyncMs = System.currentTimeMillis()
+				duplicateCache.ensureScanned(forceRefresh = true)
+				crosswalkStatusMessageFlow.value = ""
+				toastManager.show(
+					if (summary.enrichedMangaCount > 0) {
+						"Added ${summary.aliasesAddedCount} aliases across ${summary.enrichedMangaCount} titles"
+					} else {
+						"All ${summary.totalProcessed} library titles checked — no new aliases found"
+					},
+				)
+			} finally {
+				isEnrichingAliasesFlow.value = false
+			}
+		}
+	}
 
 	fun setHiatusMonitorEnabled(enabled: Boolean) {
 		settings.isHiatusMonitorEnabled = enabled
@@ -803,7 +1096,6 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun setHapticStrength(strength: HapticStrength) {
 		settings.hapticStrength = strength
-		settings.isHapticFeedbackEnabled = strength != HapticStrength.OFF
 	}
 
 	fun applyBedtimeWarmPreset(enabled: Boolean) {
@@ -813,16 +1105,24 @@ class EnhanceHubViewModel @Inject constructor(
 				contrast = current.contrast.coerceAtLeast(0.14f),
 				isBookBackground = true,
 			)
-			if (UpscaleEffect.isSupported) {
-				settings.readerShaderMode = ReaderShaderPreset.FSR_1.key
-				settings.isReaderInkLevelsEnabled = true
-				settings.isReaderDescreenEnabled = false
-			}
-		} else if (current.isBookBackground) {
+			settings.readerColorWarmth = 0.55f
+		} else if (current.isBookBackground || settings.readerColorWarmth > 0.05f) {
 			val nextContrast = if (kotlin.math.abs(current.contrast - 0.14f) < 0.02f) 0f else current.contrast
 			val updated = current.copy(contrast = nextContrast, isBookBackground = false)
 			settings.readerColorFilter = updated.takeUnless { it.isEmpty }
+			settings.readerColorWarmth = 0f
 		}
+	}
+
+	fun resetVisualDefaults() {
+		settings.readerShaderMode = ReaderShaderPreset.OFF.key
+		settings.isReaderDescreenEnabled = false
+		settings.isReaderInkLevelsEnabled = false
+		settings.readerShaderStrength = 0.75f
+		settings.readerColorFilter = null
+		settings.readerColorWarmth = 0f
+		settings.isReaderAmoledNightMode = false
+		settings.isReaderAmbientGlowEnabled = false
 	}
 
 	// Inline 7-Model NPU Upscaler Studio
@@ -864,12 +1164,62 @@ class EnhanceHubViewModel @Inject constructor(
 		aiTestStateFlow.value = EnhanceAiTestState()
 	}
 
+	fun saveRemoteConfig(url: String, model: String, bearerTokenInput: String?) {
+		settings.aiRemoteUrl = url.trim().ifEmpty { "http://127.0.0.1:11434/v1" }
+		settings.aiRemoteModel = model.trim().ifEmpty { "qwen3:4b" }
+		settings.isAiRemoteConfiguredByUser = true
+		if (bearerTokenInput != null) {
+			secretStore.setOpenAiApiKey(bearerTokenInput)
+		}
+		cloudKeysVersionFlow.value += 1
+		aiTestStateFlow.update { it.copy(result = null) }
+		viewModelScope.launch(Dispatchers.IO) { refreshActiveAiEngineLabel() }
+		toastManager.show("OpenAI / Ollama endpoint saved")
+	}
+
+	fun clearOpenAiApiKey() {
+		secretStore.setOpenAiApiKey("")
+		cloudKeysVersionFlow.value += 1
+		aiTestStateFlow.update { it.copy(result = null) }
+		viewModelScope.launch(Dispatchers.IO) { refreshActiveAiEngineLabel() }
+		toastManager.show("Bearer token cleared from Keystore")
+	}
+
+	fun saveGeminiConfig(model: String, apiKeyInput: String?) {
+		settings.aiGeminiModel = model.trim().ifEmpty { "gemini-2.5-flash" }
+		if (apiKeyInput != null) {
+			secretStore.setGeminiApiKey(apiKeyInput)
+		}
+		cloudKeysVersionFlow.value += 1
+		aiTestStateFlow.update { it.copy(result = null) }
+		viewModelScope.launch(Dispatchers.IO) { refreshActiveAiEngineLabel() }
+		toastManager.show("Gemini API config saved (encrypted)")
+	}
+
+	fun clearGeminiApiKey() {
+		secretStore.setGeminiApiKey("")
+		cloudKeysVersionFlow.value += 1
+		aiTestStateFlow.update { it.copy(result = null) }
+		viewModelScope.launch(Dispatchers.IO) { refreshActiveAiEngineLabel() }
+		toastManager.show("Gemini API key cleared from Keystore")
+	}
+
 	fun setWhereWasIPrefetchMode(mode: WhereWasIPrefetchMode) {
 		settings.whereWasIPrefetchModeKey = mode.key
 	}
 
+	fun clearAllCachedRecaps() {
+		viewModelScope.launch(Dispatchers.IO) {
+			recapUseCaseProvider.get().clearAllCaches()
+			toastManager.show("Cleared cached AI recaps")
+		}
+	}
+
 	fun selectNeuralModel(modelId: String) {
-		settings.neuralUpscaleModelId = modelId
+		val normalized = NeuralUpscaleModelManager.normalizeModelId(modelId)
+		settings.neuralUpscaleModelId = normalized
+		settings.neuralMangaDefaultModelId = normalized
+		settings.neuralWebtoonDefaultModelId = normalized
 	}
 
 	fun setNeuralMangaDefaultModelId(modelId: String) {
@@ -960,6 +1310,7 @@ class EnhanceHubViewModel @Inject constructor(
 	}
 
 	fun selectLocalModel(modelId: String) {
+		if (localModelManager.findEntry(modelId)?.isEmbeddingModel == true) return
 		settings.aiLocalModelId = modelId
 		localLlmClientProvider.get().refreshDelegateStatus()
 		aiTestStateFlow.value = EnhanceAiTestState()
@@ -993,7 +1344,7 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun importLocalModelUri(uri: Uri) {
 		viewModelScope.launch(Dispatchers.IO) {
-			toastManager.show("Importing local model (.litertlm / .task / .gguf)…")
+			toastManager.show("Importing local model (.litertlm / .task)…")
 			localModelManager.importModelFromUri(uri)
 				.onSuccess {
 					localLlmClientProvider.get().refreshDelegateStatus()
@@ -1008,7 +1359,11 @@ class EnhanceHubViewModel @Inject constructor(
 
 	fun deleteLocalModel(modelId: String) {
 		viewModelScope.launch(Dispatchers.IO) {
-			localLlmClientProvider.get().unloadNow()
+			if (modelId == LocalModelManager.EMBEDDING_MODEL_ID) {
+				localEmbeddingClientProvider.get().releaseNow()
+			} else {
+				localLlmClientProvider.get().unloadNow()
+			}
 			if (localModelManager.deleteModel(modelId)) {
 				localLlmClientProvider.get().refreshDelegateStatus()
 				refreshActiveAiEngineLabel()
@@ -1067,43 +1422,72 @@ class EnhanceHubViewModel @Inject constructor(
 	fun unloadLocalModelFromRam() {
 		viewModelScope.launch(Dispatchers.IO) {
 			localLlmClientProvider.get().unloadNow()
+			localEmbeddingClientProvider.get().releaseNow()
 			toastManager.show("Unloaded local LLM from RAM")
 		}
 	}
 
 	fun testAiBackend() {
 		if (aiTestStateFlow.value.isTesting) return
-		viewModelScope.launch(Dispatchers.IO) {
+		activeAiTestJob = viewModelScope.launch(Dispatchers.IO) {
 			aiTestStateFlow.value = EnhanceAiTestState(isTesting = true, result = null)
-			val res = runCatchingCancellable {
-				aiRouterProvider.get().testActiveBackend()
-			}.getOrElse { err ->
-				AiConnectionTestResult(
-					ok = false,
-					engineName = AiMode.fromKey(settings.aiMode).label,
-					message = err.localizedMessage ?: "Backend health check failed",
-					latencyMs = 0L,
+			try {
+				val res = runCatchingCancellable {
+					aiRouterProvider.get().testActiveBackend()
+				}.getOrElse { err ->
+					AiConnectionTestResult(
+						ok = false,
+						engineName = AiMode.fromKey(settings.aiMode).label,
+						message = err.localizedMessage ?: "Backend health check failed",
+						latencyMs = 0L,
+					)
+				}
+				aiTestStateFlow.value = EnhanceAiTestState(isTesting = false, result = res)
+				val latestDiag = runCatchingCancellable {
+					aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = false)
+				}.getOrNull()
+				if (latestDiag != null) {
+					nanoStateFlow.update {
+						it.copy(
+							availability = latestDiag.availability,
+							detailMessage = latestDiag.detailMessage,
+							isChecking = false,
+						)
+					}
+				}
+				refreshActiveAiEngineLabel()
+				toastManager.show(
+					if (res.ok) "AI Ready: ${res.engineName} (${res.latencyMs}ms)" else res.message,
 				)
+			} finally {
+				aiTestStateFlow.update { it.copy(isTesting = false) }
 			}
-			aiTestStateFlow.value = EnhanceAiTestState(isTesting = false, result = res)
-			toastManager.show(
-				if (res.ok) "AI Ready: ${res.engineName} (${res.latencyMs}ms)" else res.message,
-			)
 		}
+	}
+
+	fun cancelAiBackendTest() {
+		activeAiTestJob?.cancel()
+		activeAiTestJob = null
+		aiTestStateFlow.update { it.copy(isTesting = false) }
+		toastManager.show("AI ping cancelled")
 	}
 
 	fun refreshNanoStatus(forceRefresh: Boolean = true) {
 		viewModelScope.launch(Dispatchers.IO) {
 			nanoStateFlow.update { it.copy(isChecking = true) }
-			val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = forceRefresh)
-			nanoStateFlow.update {
-				it.copy(
-					availability = diag.availability,
-					detailMessage = diag.detailMessage,
-					isChecking = false,
-				)
+			try {
+				val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = forceRefresh)
+				nanoStateFlow.update {
+					it.copy(
+						availability = diag.availability,
+						detailMessage = diag.detailMessage,
+						isChecking = false,
+					)
+				}
+				refreshActiveAiEngineLabel()
+			} finally {
+				nanoStateFlow.update { it.copy(isChecking = false) }
 			}
-			refreshActiveAiEngineLabel()
 		}
 	}
 
@@ -1117,22 +1501,26 @@ class EnhanceHubViewModel @Inject constructor(
 					downloadedMb = 0L,
 				)
 			}
-			val result = aiRouterProvider.get().downloadNanoModel { bytes ->
-				nanoStateFlow.update { it.copy(downloadedMb = bytes / (1024L * 1024L)) }
-			}
-			val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = true)
-			nanoStateFlow.update {
-				it.copy(
-					isDownloading = false,
-					availability = diag.availability,
-					detailMessage = diag.detailMessage,
-				)
-			}
-			refreshActiveAiEngineLabel()
-			result.onSuccess {
-				toastManager.show("Gemini Nano model ready")
-			}.onFailure { err ->
-				toastManager.show(err.localizedMessage ?: "Gemini Nano download failed")
+			try {
+				val result = aiRouterProvider.get().downloadNanoModel { bytes ->
+					nanoStateFlow.update { it.copy(downloadedMb = bytes / (1024L * 1024L)) }
+				}
+				val diag = aiRouterProvider.get().checkNanoDiagnostics(forceRefresh = true)
+				nanoStateFlow.update {
+					it.copy(
+						isDownloading = false,
+						availability = diag.availability,
+						detailMessage = diag.detailMessage,
+					)
+				}
+				refreshActiveAiEngineLabel()
+				result.onSuccess {
+					toastManager.show("Gemini Nano model ready")
+				}.onFailure { err ->
+					toastManager.show(err.localizedMessage ?: "Gemini Nano download failed")
+				}
+			} finally {
+				nanoStateFlow.update { it.copy(isDownloading = false) }
 			}
 		}
 	}
@@ -1147,12 +1535,16 @@ class EnhanceHubViewModel @Inject constructor(
 		val ENHANCE_HUB_PREF_KEYS: Set<String> = setOf(
 			AppSettings.KEY_AI_AUTO_UNLOAD_ON_READER,
 			AppSettings.KEY_CROSSWALK_LAST_SYNC_MS,
+			AppSettings.KEY_SMART_SEARCH_ALIASES_ENABLED,
+			AppSettings.KEY_AUTO_CAPTURE_ALIASES_ON_ADD,
+			AppSettings.KEY_DB_BACKUP_BEFORE_COMPACT,
 			AppSettings.KEY_HIATUS_MONITOR_ENABLED,
 			AppSettings.KEY_CHECK_DUPLICATES,
 			AppSettings.KEY_MIGRATE_DUPLICATE_PROGRESS,
 			AppSettings.KEY_DUPLICATE_WINNER_STRATEGY,
 			AppSettings.KEY_IGNORED_DUPLICATE_PAIRS,
 			AppSettings.KEY_READER_TOP_INFO_STRIP,
+			AppSettings.KEY_READER_STATUS_HUD_ENABLED,
 			AppSettings.KEY_READER_SEAMLESS_STITCH,
 			AppSettings.KEY_READER_WIDE_SPLIT,
 			AppSettings.KEY_READER_WIDE_SPLIT_MANUAL,
@@ -1174,6 +1566,9 @@ class EnhanceHubViewModel @Inject constructor(
 			AppSettings.KEY_NEURAL_MANGA_MODEL_ID,
 			AppSettings.KEY_NEURAL_WEBTOON_MODEL_ID,
 			AppSettings.KEY_AI_MODE,
+			AppSettings.KEY_AI_REMOTE_URL,
+			AppSettings.KEY_AI_REMOTE_MODEL,
+			AppSettings.KEY_AI_GEMINI_MODEL,
 			AppSettings.KEY_AI_LOCAL_MODEL_ID,
 			AppSettings.KEY_AI_LOCAL_ACCELERATOR,
 			AppSettings.KEY_LOCAL_LLM_RAM_RESIDENCY,

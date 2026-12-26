@@ -41,19 +41,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,17 +69,21 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.nemuri.app.navigation.AppTab
 import org.nemuri.app.navigation.LocalTabReselectEvents
 import org.nemuri.app.navigation.MangaTransferCache
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaListRow
 import org.nemuri.app.ui.components.NemuriEmptyState
 import org.nemuri.app.ui.components.NemuriListNavigationOverlay
-import org.nemuri.app.ui.components.NemuriLoadingState
+import org.nemuri.app.ui.components.NemuriListSkeleton
 import org.nemuri.app.ui.components.NemuriModalSheet
 import org.nemuri.app.ui.components.NemuriTopSearchHeader
+import org.nemuri.app.ui.components.SnappingSwipeRow
 import org.nemuri.app.ui.components.listDragRangeSelect
 import org.nemuri.app.ui.components.rememberNemuriScrollAdapter
 import org.nemuri.app.ui.components.rememberRootTabBottomPadding
 import org.nemuri.app.ui.theme.NemuriTheme
+import org.nemuri.app.ui.theme.horizontalFadingEdge
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import org.nemuri.app.ui.theme.nemuriEffectsSpring
 import org.nemuri.app.ui.theme.nemuriSpatialSpring
 
@@ -111,6 +107,8 @@ fun HistoryScreen(
 	}
 
 	val listState = rememberLazyListState()
+	val keyboardController = LocalSoftwareKeyboardController.current
+	DismissKeyboardOnScroll { listState.isScrollInProgress }
 	val searchFocusRequester = remember { FocusRequester() }
 	val tabReselectEvents = LocalTabReselectEvents.current
 	LaunchedEffect(tabReselectEvents) {
@@ -120,6 +118,7 @@ fun HistoryScreen(
 				if (listState.firstVisibleItemIndex > 30) listState.scrollToItem(0) else listState.animateScrollToItem(0)
 			} else {
 				runCatching { searchFocusRequester.requestFocus() }
+				keyboardController?.show()
 			}
 		}
 	}
@@ -167,18 +166,23 @@ fun HistoryScreen(
 				NemuriTopSearchHeader(
 					query = uiState.query,
 					onQueryChange = viewModel::setQuery,
-					placeholder = "Search historyâ€¦",
+					placeholder = "Search history…",
 					onTuneClick = { showOptionsSheet = true },
 					onSettingsClick = onOpenSettings,
 					searchFocusRequester = searchFocusRequester,
 				)
 			}
 
+			val filterScrollState = rememberScrollState()
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
-					.horizontalScroll(rememberScrollState())
-					.padding(horizontal = 14.dp, vertical = 4.dp),
+					.horizontalFadingEdge(
+						scrollState = filterScrollState,
+						fadeColor = NemuriTheme.colors.background,
+					)
+					.horizontalScroll(filterScrollState)
+					.padding(horizontal = 16.dp, vertical = 4.dp),
 				horizontalArrangement = Arrangement.spacedBy(8.dp),
 			) {
 				HistoryQuickFilter.entries.forEach { filter ->
@@ -207,7 +211,7 @@ fun HistoryScreen(
 
 			when {
 				!uiState.isLoaded -> {
-					NemuriLoadingState(message = "Loading reading historyâ€¦")
+					NemuriListSkeleton()
 				}
 
 				uiState.groups.isEmpty() -> {
@@ -257,6 +261,7 @@ fun HistoryScreen(
 									listState = listState,
 									orderedIds = uiState.allVisibleIds,
 									selectedIds = uiState.selectedIds,
+									keyMapper = { (it as? String)?.substringBefore('_')?.toLongOrNull() },
 									onSelectionChange = viewModel::setSelection,
 								),
 							contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding),
@@ -264,7 +269,7 @@ fun HistoryScreen(
 						) {
 							uiState.groups.forEach { (groupTitle, items) ->
 								if (uiState.groupByDate) {
-									item(key = "hdr:$groupTitle") {
+									item(key = "hdr:$groupTitle", contentType = "date_header") {
 										Text(
 											text = groupTitle.uppercase(),
 											style = MaterialTheme.typography.labelSmall,
@@ -273,77 +278,20 @@ fun HistoryScreen(
 										)
 									}
 								}
-								items(items, key = { "${it.manga.id}_${it.history.updatedAt.toEpochMilli()}" }) { item ->
+								items(
+									items = items,
+									key = { "${it.manga.id}_${it.history.updatedAt.toEpochMilli()}" },
+									contentType = { "history_row" },
+								) { item ->
 									val selected = item.manga.id in uiState.selectedIds
 									val coverKey = "hist-${item.manga.id}"
-									val dismissState = rememberSwipeToDismissBoxState(
-										confirmValueChange = { target ->
-											if (target == SwipeToDismissBoxValue.EndToStart && !isSelectionMode) {
-												viewModel.removeEntry(item.manga)
-												false
-											} else {
-												false
-											}
-										},
-									)
-									SwipeToDismissBox(
-										state = dismissState,
-										modifier = Modifier.animateItem(),
-										enableDismissFromStartToEnd = false,
-										enableDismissFromEndToStart = !isSelectionMode,
-										backgroundContent = {
-											val isActiveSwipe = dismissState.targetValue == SwipeToDismissBoxValue.EndToStart ||
-												dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart
-											Box(
-												modifier = Modifier
-													.fillMaxSize()
-													.clip(NemuriTheme.shape(safeRowCorner.dp))
-													.background(
-														if (isActiveSwipe) {
-															NemuriTheme.colors.danger.copy(alpha = 0.24f)
-														} else {
-															Color.Transparent
-														},
-													)
-													.border(
-														width = 1.dp,
-														color = if (isActiveSwipe) {
-															NemuriTheme.colors.danger.copy(alpha = 0.55f)
-														} else {
-															Color.Transparent
-														},
-														shape = NemuriTheme.shape(safeRowCorner.dp),
-													)
-													.padding(horizontal = 20.dp),
-												contentAlignment = Alignment.CenterEnd,
-											) {
-												if (isActiveSwipe) {
-													Row(
-														verticalAlignment = Alignment.CenterVertically,
-														horizontalArrangement = Arrangement.spacedBy(6.dp),
-													) {
-														Text(
-															text = "Remove",
-															style = MaterialTheme.typography.labelMedium,
-															fontWeight = FontWeight.Bold,
-															color = NemuriTheme.colors.danger,
-														)
-														Icon(
-															imageVector = Icons.Default.DeleteOutline,
-															contentDescription = "Remove from history",
-															tint = NemuriTheme.colors.danger,
-															modifier = Modifier.size(20.dp),
-														)
-													}
-												}
-											}
-										},
-									) {
+									val rowContent: @Composable () -> Unit = {
 										MangaListRow(
 											manga = item.manga,
 											subtitle = item.timeSummary,
 											progress = item.progressPercent,
 											isSelected = selected,
+											persistShelfThumb = true,
 											sharedCoverKey = coverKey,
 											onClick = {
 												if (isSelectionMode) {
@@ -364,6 +312,16 @@ fun HistoryScreen(
 											},
 											modifier = Modifier.fillMaxWidth(),
 										)
+									}
+									SnappingSwipeRow(
+										modifier = Modifier.animateItem(),
+										enabled = layoutPrefs.isSwipeActionsEnabled && !isSelectionMode,
+										leftLabel = "Remove",
+										leftIcon = Icons.Default.DeleteOutline,
+										leftTint = NemuriTheme.colors.danger,
+										onSwipeLeft = { viewModel.removeEntry(item.manga) },
+									) {
+										rowContent()
 									}
 								}
 							}
@@ -421,7 +379,7 @@ fun HistoryScreen(
 				val sortChoices = listOf(
 					ListSortOrder.LAST_READ to "Recently read",
 					ListSortOrder.LONG_AGO_READ to "Oldest read",
-					ListSortOrder.ALPHABETIC to "Alphabetical Aâ€“Z",
+					ListSortOrder.ALPHABETIC to "Alphabetical A–Z",
 					ListSortOrder.PROGRESS to "Reading progress",
 				)
 				sortChoices.forEach { (order, label) ->
@@ -485,7 +443,7 @@ fun HistoryScreen(
 							tint = NemuriTheme.colors.danger,
 						)
 						Text(
-							text = "Clear Reading Historyâ€¦",
+							text = "Clear Reading History…",
 							style = MaterialTheme.typography.titleSmall,
 							color = NemuriTheme.colors.danger,
 							fontWeight = FontWeight.SemiBold,

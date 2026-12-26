@@ -17,6 +17,8 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -116,13 +118,44 @@ fun AppSettings.toLayoutStudioPrefs(): LayoutStudioPrefs {
 	)
 }
 
+private val LAYOUT_STUDIO_PREF_KEYS: Set<String> = setOf(
+	AppSettings.KEY_MANGA_CARD_STYLE,
+	AppSettings.KEY_TITLE_OVER_COVER,
+	AppSettings.KEY_GRID_COLUMNS_PORTRAIT,
+	AppSettings.KEY_GRID_COLUMNS_LANDSCAPE,
+	AppSettings.KEY_FEED_GRID_COLUMNS_OVERRIDE,
+	AppSettings.KEY_CARD_CORNER_RADIUS_DP,
+	AppSettings.KEY_GRID_GUTTER_DENSITY,
+	AppSettings.KEY_GRID_SPACING_INCREASED,
+	AppSettings.KEY_COVER_ASPECT_RATIO,
+	AppSettings.KEY_BADGE_UNREAD,
+	AppSettings.KEY_BADGE_DOWNLOADED,
+	AppSettings.KEY_BADGE_SOURCE,
+	AppSettings.KEY_BADGE_PROGRESS_BAR,
+	AppSettings.KEY_NAV_COMPACT_HEIGHT,
+	AppSettings.KEY_NAV_LABEL_VISIBILITY,
+	AppSettings.KEY_NAV_LABELS,
+	AppSettings.KEY_SWIPE_ACTIONS_ENABLED,
+	AppSettings.KEY_UI_SCALE,
+	AppSettings.KEY_SELECTION_MENU_STYLE,
+	AppSettings.KEY_NAV_LEGACY,
+	AppSettings.KEY_LIST_FAST_SCROLL,
+	AppSettings.KEY_LIST_FAST_SCROLL_LEFT,
+	AppSettings.KEY_QUICK_SCROLL_BUTTONS,
+	AppSettings.KEY_LAST_POSITION_PILL,
+	AppSettings.KEY_DETAILS_UI,
+	AppSettings.KEY_VISIBLE_NAV_TABS,
+)
+
 @Composable
 fun rememberObservedLayoutStudioPrefs(): LayoutStudioPrefs {
 	val settings = rememberAppSettings()
 	val flow = remember(settings) {
 		settings.observeChanges()
+			.filter { it == null || it in LAYOUT_STUDIO_PREF_KEYS }
 			.onStart { emit(null) }
 			.map { settings.toLayoutStudioPrefs() }
+			.distinctUntilChanged()
 	}
 	val prefs by flow.collectAsState(initial = remember(settings) { settings.toLayoutStudioPrefs() })
 	return prefs

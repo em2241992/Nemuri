@@ -28,6 +28,7 @@ data class NeuralUpscaleModelEntry(
 	val targetOutputScale: Int = 2,
 	val isRecommended: Boolean = false,
 	val formatBadge: String = "ONNX",
+	val expectedSha256: String? = null,
 )
 
 data class NeuralModelDownloadState(

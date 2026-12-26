@@ -6,25 +6,28 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
 import org.koitharu.kotatsu.ai.domain.LibraryResonanceHit
 import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
+import org.koitharu.kotatsu.core.exceptions.CloudFlareBlockedException
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
 import org.koitharu.kotatsu.core.model.FavouriteCategory
@@ -33,15 +36,20 @@ import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.util.ext.getDisplayMessage
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.favourites.domain.FavouritesRepository
-import org.koitharu.kotatsu.list.domain.ListSortOrder
+import org.koitharu.kotatsu.parsers.exception.TooManyRequestExceptions
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.search.domain.MangaSearchRepository
 import org.koitharu.kotatsu.search.domain.SearchKind
+import org.koitharu.kotatsu.search.domain.SearchResults
 import org.koitharu.kotatsu.search.domain.SearchV2Helper
 import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.crosswalk.SmartAliasHelper
 import org.nemuri.app.ui.components.NemuriToastManager
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 enum class SearchScopeFilter(val label: String) {
@@ -58,6 +66,7 @@ data class GlobalSearchSourceSection(
 	val sourceTitle: String,
 	val isNovel: Boolean,
 	val items: List<Manga>,
+	val matchedAlias: String? = null,
 )
 
 @Immutable
@@ -95,6 +104,7 @@ class GlobalSearchViewModel @Inject constructor(
 	private val sourcesRepository: MangaSourcesRepository,
 	private val searchRepository: MangaSearchRepository,
 	private val searchV2HelperFactory: SearchV2Helper.Factory,
+	private val searchCache: GlobalSearchCache,
 	private val favouritesRepository: FavouritesRepository,
 	private val crosswalkResolver: CrosswalkResolver,
 	private val storyResonanceUseCase: StoryResonanceUseCase,
@@ -106,13 +116,13 @@ class GlobalSearchViewModel @Inject constructor(
 
 	private var initializedWith: String? = null
 	private var searchJob: Job? = null
-	private val stateMutex = Mutex()
+	private val activeRetryJobs = CopyOnWriteArrayList<Job>()
+	private val searchGeneration = AtomicLong(0L)
 
 	init {
 		loadRecentQueries()
 		viewModelScope.launch {
-			favouritesRepository.observeAll(ListSortOrder.ALPHABETIC, emptySet(), Int.MAX_VALUE)
-				.map { list -> list.mapTo(HashSet()) { it.id } }
+			favouritesRepository.observeAllMangaIds()
 				.flowOn(Dispatchers.IO)
 				.catch { }
 				.collect { ids ->
@@ -137,12 +147,30 @@ class GlobalSearchViewModel @Inject constructor(
 	fun batchAddToLibrary(mangas: Collection<Manga>, categoryIds: Set<Long>) {
 		val list = mangas.toList()
 		if (list.isEmpty()) return
+		val activeQuery = _uiState.value.activeQuery
+		val activeAliases = _uiState.value.expandedAliases
 		viewModelScope.launch(Dispatchers.IO) {
 			val addedCount = runCatchingCancellable {
 				favouritesRepository.batchAddToCategories(list, categoryIds)
 			}.getOrDefault(0)
 			viewModelScope.launch(Dispatchers.IO) {
 				runCatchingCancellable { crosswalkResolver.matchLibraryTitlesInMemory() }
+				val queryPool = (listOfNotNull(activeQuery.takeIf(String::isNotBlank)) + activeAliases).distinct()
+				for (manga in list) {
+					val matchingPreResolved = if (queryPool.isNotEmpty() &&
+						SmartAliasHelper.matchesQueryLocally(activeQuery, manga.title, manga.altTitles, activeAliases)
+					) {
+						queryPool
+					} else {
+						emptyList()
+					}
+					runCatchingCancellable {
+						crosswalkResolver.captureAliasesForManga(
+							manga = manga,
+							preResolvedAliases = matchingPreResolved,
+						)
+					}
+				}
 			}
 			toastManager.show(
 				if (addedCount > 0) {
@@ -203,11 +231,15 @@ class GlobalSearchViewModel @Inject constructor(
 	fun submitSearch(rawQuery: String = _uiState.value.query) {
 		val trimmed = rawQuery.trim()
 		if (trimmed.isEmpty()) {
+			searchGeneration.incrementAndGet()
 			searchJob?.cancel()
+			cancelRetries()
 			_uiState.update {
 				it.copy(
 					query = "",
 					activeQuery = "",
+					expandedAliases = emptyList(),
+					libraryResonanceHits = emptyList(),
 					sections = emptyList(),
 					sourceErrors = emptyList(),
 					isSearching = false,
@@ -218,17 +250,21 @@ class GlobalSearchViewModel @Inject constructor(
 			return
 		}
 
+		val generation = searchGeneration.incrementAndGet()
 		searchJob?.cancel()
-		searchJob = viewModelScope.launch(Dispatchers.IO) {
+		cancelRetries()
+		viewModelScope.launch(Dispatchers.IO) {
 			runCatching { searchRepository.saveSearchQuery(trimmed) }
 			loadRecentQueries()
+		}
 
+		searchJob = viewModelScope.launch(Dispatchers.IO) {
 			sourcesRepository.ensureMihonSourcesLoaded()
 			val pinned = sourcesRepository.getPinnedSources()
 			val scope = _uiState.value.scopeFilter
 			val kind = _uiState.value.searchKind
 
-			val candidates = sourcesRepository.getEnabledSources()
+			val filtered = sourcesRepository.getEnabledSources()
 				.filter { source ->
 					when (scope) {
 						SearchScopeFilter.ALL -> true
@@ -237,45 +273,116 @@ class GlobalSearchViewModel @Inject constructor(
 						SearchScopeFilter.NOVELS -> source.isNovelSource
 					}
 				}
-				.sortedByDescending { it in pinned }
+			val candidates = searchCache.sortSources(filtered, pinned)
 
-			val aliases = runCatchingCancellable {
-				crosswalkResolver.expandSearchAliases(trimmed, maxAliases = 3)
-			}.getOrDefault(emptyList())
-			val resonanceHits = runCatchingCancellable {
-				storyResonanceUseCase.searchLibraryByResonance(trimmed)
-			}.getOrDefault(emptyList())
+			val cachedSections = ArrayList<GlobalSearchSourceSection>()
+			val uncachedCandidates = ArrayList<MangaSource>(candidates.size)
+			val emptySources = CopyOnWriteArrayList<MangaSource>()
+			var cachedHits = 0
 
-			_uiState.update {
-				it.copy(
-					query = trimmed,
-					activeQuery = trimmed,
-					expandedAliases = aliases,
-					libraryResonanceHits = resonanceHits,
-					sections = emptyList(),
-					sourceErrors = emptyList(),
-					isSearching = candidates.isNotEmpty(),
-					completedCount = 0,
-					totalCount = candidates.size,
-				)
+			for (source in candidates) {
+				val cached = searchCache.get(source.name, trimmed, kind)
+				if (cached != null) {
+					cachedHits++
+					if (cached.isNotEmpty()) {
+						cachedSections += GlobalSearchSourceSection(
+							source = source,
+							sourceName = source.name,
+							sourceTitle = source.getTitle(context),
+							isNovel = source.isNovelSource,
+							items = cached,
+						)
+					} else {
+						emptySources += source
+					}
+				} else {
+					uncachedCandidates += source
+				}
 			}
 
-			if (candidates.isEmpty()) {
-				return@launch
+			_uiState.update { state ->
+				if (searchGeneration.get() != generation) {
+					state
+				} else {
+					state.copy(
+						query = trimmed,
+						activeQuery = trimmed,
+						expandedAliases = emptyList(),
+						libraryResonanceHits = emptyList(),
+						sections = cachedSections,
+						sourceErrors = emptyList(),
+						isSearching = uncachedCandidates.isNotEmpty(),
+						completedCount = cachedHits,
+						totalCount = candidates.size,
+					)
+				}
 			}
 
-			val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
 			supervisorScope {
-				candidates.map { source ->
+				launch {
+					val resonanceHits = runCatchingCancellable {
+						storyResonanceUseCase.searchLibraryByResonance(trimmed)
+					}.getOrDefault(emptyList())
+					_uiState.update { state ->
+						if (searchGeneration.get() != generation) state else state.copy(libraryResonanceHits = resonanceHits)
+					}
+				}
+
+				if (candidates.isEmpty()) {
+					return@supervisorScope
+				}
+
+				val aliasesDeferred = async {
+					val plan = runCatchingCancellable {
+						crosswalkResolver.resolveSmartSearchAliases(trimmed)
+					}.getOrDefault(org.nemuri.app.core.crosswalk.SmartSearchAliasPlan())
+					_uiState.update { state ->
+						if (searchGeneration.get() != generation) state else state.copy(expandedAliases = plan.displayChips)
+					}
+					plan
+				}
+
+				val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
+				uncachedCandidates.map { source ->
 					async {
 						semaphore.withPermit {
-							queryOneSource(source, trimmed, kind, fallbackAliases = aliases)
+							queryOneSource(
+								generation = generation,
+								source = source,
+								query = trimmed,
+								kind = kind,
+								emptySources = emptySources,
+							)
 						}
 					}
 				}.awaitAll()
+
+				val aliasPlan = aliasesDeferred.await()
+				val fallbackQueries = aliasPlan.autoFallbackQueries
+				if (
+					fallbackQueries.isNotEmpty() &&
+					searchGeneration.get() == generation &&
+					emptySources.isNotEmpty()
+				) {
+					emptySources.take(ALIAS_FALLBACK_MAX_SOURCES).map { source ->
+						async {
+							semaphore.withPermit {
+								runAliasFallback(
+									generation = generation,
+									source = source,
+									primaryQuery = trimmed,
+									fallbackQueries = fallbackQueries,
+									kind = kind,
+								)
+							}
+						}
+					}.awaitAll()
+				}
 			}
 
-			_uiState.update { it.copy(isSearching = false) }
+			_uiState.update { state ->
+				if (searchGeneration.get() != generation) state else state.copy(isSearching = false)
+			}
 		}
 	}
 
@@ -283,116 +390,322 @@ class GlobalSearchViewModel @Inject constructor(
 		val activeQuery = _uiState.value.activeQuery
 		val kind = _uiState.value.searchKind
 		if (activeQuery.isBlank()) return
+		val generation = searchGeneration.get()
 
-		viewModelScope.launch(Dispatchers.IO) {
-			stateMutex.withLock {
-				_uiState.update { state ->
-					state.copy(sourceErrors = state.sourceErrors.filterNot { it.source == source })
+		launchRetryJob {
+			searchCache.invalidateSource(source.name)
+			searchCache.clearCooldown(source.name)
+			_uiState.update { state ->
+				if (searchGeneration.get() != generation) {
+					state
+				} else {
+					state.copy(sourceErrors = state.sourceErrors.filterNot { it.sourceName == source.name })
 				}
 			}
-			val outcome = runCatchingCancellable {
-				searchV2HelperFactory.create(source).invoke(activeQuery, kind)
+			val foundItems = executeAndApplyRetry(
+				generation = generation,
+				source = source,
+				activeQuery = activeQuery,
+				kind = kind,
+				incrementProgress = false,
+			)
+			if (foundItems == false && searchGeneration.get() == generation) {
+				toastManager.show("No results from ${source.getTitle(context)}")
 			}
-			outcome.fold(
-				onSuccess = { results ->
-					if (results != null && results.manga.isNotEmpty()) {
-						val section = GlobalSearchSourceSection(
-							source = source,
-							sourceName = source.name,
-							sourceTitle = source.getTitle(context),
-							isNovel = source.isNovelSource,
-							items = results.manga.distinctBy { it.id },
-						)
-						stateMutex.withLock {
-							_uiState.update { state ->
-								state.copy(
-									sections = (state.sections.filterNot { it.source == source } + section),
+		}
+	}
+
+	fun retryAllFailedSources() {
+		val activeQuery = _uiState.value.activeQuery
+		val kind = _uiState.value.searchKind
+		if (activeQuery.isBlank()) return
+		val generation = searchGeneration.get()
+
+		val retryTargets = _uiState.value.sourceErrors
+			.filter { it.cloudFlareException == null && it.interactiveException == null }
+			.map { it.source }
+		if (retryTargets.isEmpty()) return
+
+		val targetNames = retryTargets.mapTo(HashSet()) { it.name }
+		retryTargets.forEach { source ->
+			searchCache.invalidateSource(source.name)
+			searchCache.clearCooldown(source.name)
+		}
+		_uiState.update { state ->
+			if (searchGeneration.get() != generation) {
+				state
+			} else {
+				state.copy(
+					sourceErrors = state.sourceErrors.filterNot { it.sourceName in targetNames },
+					completedCount = (state.completedCount - retryTargets.size).coerceAtLeast(0),
+					isSearching = true,
+				)
+			}
+		}
+
+		launchRetryJob {
+			try {
+				val semaphore = Semaphore(MAX_CONCURRENT_SOURCES)
+				val matchedCount = AtomicInteger(0)
+				supervisorScope {
+					retryTargets.map { source ->
+						async {
+							semaphore.withPermit {
+								val found = executeAndApplyRetry(
+									generation = generation,
+									source = source,
+									activeQuery = activeQuery,
+									kind = kind,
+									incrementProgress = true,
 								)
+								if (found == true) {
+									matchedCount.incrementAndGet()
+								}
 							}
 						}
-					} else {
-						toastManager.show("No results from ${source.getTitle(context)}")
+					}.awaitAll()
+				}
+				if (matchedCount.get() == 0 && searchGeneration.get() == generation) {
+					toastManager.show("No results from retried sources")
+				}
+			} finally {
+				if (searchGeneration.get() == generation && searchJob?.isActive != true) {
+					_uiState.update { state ->
+						if (searchGeneration.get() != generation) state else state.copy(isSearching = false)
 					}
-				},
-				onFailure = { error ->
-					val errEntry = GlobalSearchSourceError(
+				}
+			}
+		}
+	}
+
+	private fun launchRetryJob(block: suspend () -> Unit) {
+		val job = viewModelScope.launch(Dispatchers.IO) {
+			block()
+		}
+		activeRetryJobs.add(job)
+		job.invokeOnCompletion { activeRetryJobs.remove(job) }
+	}
+
+	private fun cancelRetries() {
+		activeRetryJobs.forEach { it.cancel() }
+		activeRetryJobs.clear()
+	}
+
+	private suspend fun executeAndApplyRetry(
+		generation: Long,
+		source: MangaSource,
+		activeQuery: String,
+		kind: SearchKind,
+		incrementProgress: Boolean,
+	): Boolean? {
+		val startMs = System.nanoTime() / 1_000_000L
+		val outcome = executeSourceSearch(source, activeQuery, kind, RETRY_TIMEOUT_MS)
+		val elapsedMs = (System.nanoTime() / 1_000_000L) - startMs
+		return outcome.fold(
+			onSuccess = { results ->
+				searchCache.recordSuccess(source.name, elapsedMs)
+				val items = results?.manga.orEmpty().distinctBy { it.id }
+				searchCache.put(source.name, activeQuery, kind, items)
+				if (items.isNotEmpty()) {
+					val section = GlobalSearchSourceSection(
 						source = source,
 						sourceName = source.name,
 						sourceTitle = source.getTitle(context),
-						message = error.getDisplayMessage(context.resources),
-						cloudFlareException = error as? CloudFlareProtectedException,
-						interactiveException = error as? InteractiveActionRequiredException,
+						isNovel = source.isNovelSource,
+						items = items,
 					)
-					stateMutex.withLock {
-						_uiState.update { state ->
-							state.copy(sourceErrors = state.sourceErrors + errEntry)
+					_uiState.update { state ->
+						if (searchGeneration.get() != generation) {
+							state
+						} else {
+							state.copy(
+								sections = state.sections.filterNot { it.sourceName == section.sourceName } + section,
+								completedCount = if (incrementProgress) {
+									(state.completedCount + 1).coerceAtMost(state.totalCount)
+								} else {
+									state.completedCount
+								},
+							)
 						}
 					}
-				},
-			)
-		}
+					true
+				} else {
+					if (incrementProgress) {
+						_uiState.update { state ->
+							if (searchGeneration.get() != generation) {
+								state
+							} else {
+								state.copy(completedCount = (state.completedCount + 1).coerceAtMost(state.totalCount))
+							}
+						}
+					}
+					false
+				}
+			},
+			onFailure = { error ->
+				searchCache.recordFailure(source.name, isSevereFailure(error))
+				val errEntry = buildErrorEntry(source, error)
+				_uiState.update { state ->
+					if (searchGeneration.get() != generation) {
+						state
+					} else {
+						state.copy(
+							sourceErrors = state.sourceErrors.filterNot { it.sourceName == errEntry.sourceName } + errEntry,
+							completedCount = if (incrementProgress) {
+								(state.completedCount + 1).coerceAtMost(state.totalCount)
+							} else {
+								state.completedCount
+							},
+						)
+					}
+				}
+				null
+			},
+		)
 	}
 
 	private suspend fun queryOneSource(
+		generation: Long,
 		source: MangaSource,
 		query: String,
 		kind: SearchKind,
-		fallbackAliases: List<String> = emptyList(),
+		emptySources: CopyOnWriteArrayList<MangaSource>,
 	) {
-		var result = runCatchingCancellable {
-			searchV2HelperFactory.create(source).invoke(query, kind)
-		}
-		val primaryEmpty = result.getOrNull()?.manga.isNullOrEmpty()
-		if (result.isSuccess && primaryEmpty && fallbackAliases.isNotEmpty()) {
-			val fallbackResult = runCatchingCancellable {
-				searchV2HelperFactory.create(source).invoke(fallbackAliases.first(), kind)
-			}
-			if (fallbackResult.getOrNull()?.manga?.isNotEmpty() == true) {
-				result = fallbackResult
-			}
-		}
-		stateMutex.withLock {
-			result.fold(
-				onSuccess = { searchResults ->
-					if (searchResults != null && searchResults.manga.isNotEmpty()) {
-						val section = GlobalSearchSourceSection(
-							source = source,
-							sourceName = source.name,
-							sourceTitle = source.getTitle(context),
-							isNovel = source.isNovelSource,
-							items = searchResults.manga.distinctBy { it.id },
-						)
-						_uiState.update { state ->
-							state.copy(
-								sections = state.sections + section,
-								completedCount = state.completedCount + 1,
-							)
-						}
-					} else {
-						_uiState.update { state ->
-							state.copy(completedCount = state.completedCount + 1)
-						}
-					}
-				},
-				onFailure = { error ->
-					val errEntry = GlobalSearchSourceError(
+		val startMs = System.nanoTime() / 1_000_000L
+		val result = executeSourceSearch(source, query, kind, SOURCE_SEARCH_TIMEOUT_MS)
+		val elapsedMs = (System.nanoTime() / 1_000_000L) - startMs
+		result.fold(
+			onSuccess = { searchResults ->
+				searchCache.recordSuccess(source.name, elapsedMs)
+				val items = searchResults?.manga.orEmpty().distinctBy { it.id }
+				searchCache.put(source.name, query, kind, items)
+				if (items.isNotEmpty()) {
+					val section = GlobalSearchSourceSection(
 						source = source,
 						sourceName = source.name,
 						sourceTitle = source.getTitle(context),
-						message = error.getDisplayMessage(context.resources),
-						cloudFlareException = error as? CloudFlareProtectedException,
-						interactiveException = error as? InteractiveActionRequiredException,
+						isNovel = source.isNovelSource,
+						items = items,
 					)
 					_uiState.update { state ->
+						if (searchGeneration.get() != generation) {
+							state
+						} else {
+							val nextSections = if (state.sections.any { it.sourceName == section.sourceName }) {
+								state.sections
+							} else {
+								state.sections + section
+							}
+							state.copy(
+								sections = nextSections,
+								completedCount = state.completedCount + 1,
+							)
+						}
+					}
+				} else {
+					emptySources += source
+					_uiState.update { state ->
+						if (searchGeneration.get() != generation) state else state.copy(completedCount = state.completedCount + 1)
+					}
+				}
+			},
+			onFailure = { error ->
+				searchCache.recordFailure(source.name, isSevereFailure(error))
+				val errEntry = buildErrorEntry(source, error)
+				_uiState.update { state ->
+					if (searchGeneration.get() != generation) {
+						state
+					} else {
 						state.copy(
-							sourceErrors = state.sourceErrors + errEntry,
+							sourceErrors = state.sourceErrors.filterNot { it.sourceName == errEntry.sourceName } + errEntry,
 							completedCount = state.completedCount + 1,
 						)
 					}
-				},
+				}
+			},
+		)
+	}
+
+	private suspend fun runAliasFallback(
+		generation: Long,
+		source: MangaSource,
+		primaryQuery: String,
+		fallbackQueries: List<String>,
+		kind: SearchKind,
+	) {
+		for (aliasQuery in fallbackQueries) {
+			if (searchGeneration.get() != generation) return
+			val fallbackResult = executeSourceSearch(source, aliasQuery, kind, ALIAS_FALLBACK_TIMEOUT_MS)
+			val items = fallbackResult.getOrNull()?.manga.orEmpty().distinctBy { it.id }
+			if (items.isEmpty()) continue
+			searchCache.put(source.name, primaryQuery, kind, items)
+			val section = GlobalSearchSourceSection(
+				source = source,
+				sourceName = source.name,
+				sourceTitle = source.getTitle(context),
+				isNovel = source.isNovelSource,
+				items = items,
+				matchedAlias = aliasQuery,
 			)
+			_uiState.update { state ->
+				if (searchGeneration.get() != generation || state.sections.any { it.sourceName == section.sourceName }) {
+					state
+				} else {
+					state.copy(sections = state.sections + section)
+				}
+			}
+			return
 		}
 	}
+
+	private suspend fun executeSourceSearch(
+		source: MangaSource,
+		query: String,
+		kind: SearchKind,
+		timeoutMs: Long,
+	): Result<SearchResults?> {
+		return try {
+			val results = withTimeout(timeoutMs) {
+				searchV2HelperFactory.create(source).invoke(query, kind)
+			}
+			Result.success(results)
+		} catch (_: TimeoutCancellationException) {
+			currentCoroutineContext().ensureActive()
+			Result.failure(SourceSearchTimeoutException(timeoutMs))
+		} catch (e: CancellationException) {
+			throw e
+		} catch (e: Throwable) {
+			Result.failure(e)
+		}
+	}
+
+	private fun isSevereFailure(error: Throwable): Boolean = when (error) {
+		is SourceSearchTimeoutException,
+		is CloudFlareProtectedException,
+		is CloudFlareBlockedException,
+		is TooManyRequestExceptions,
+		is InteractiveActionRequiredException,
+		-> true
+
+		else -> false
+	}
+
+	private fun buildErrorEntry(source: MangaSource, error: Throwable): GlobalSearchSourceError =
+		GlobalSearchSourceError(
+			source = source,
+			sourceName = source.name,
+			sourceTitle = source.getTitle(context),
+			message = if (error is SourceSearchTimeoutException) {
+				error.message ?: "Timed out"
+			} else {
+				error.getDisplayMessage(context.resources)
+			},
+			cloudFlareException = error as? CloudFlareProtectedException,
+			interactiveException = error as? InteractiveActionRequiredException,
+		)
+
+	private class SourceSearchTimeoutException(val timeoutMs: Long) :
+		Exception("Timed out after ${timeoutMs / 1000}s — tap Retry")
 
 	private fun loadRecentQueries() {
 		viewModelScope.launch(Dispatchers.IO) {
@@ -402,6 +715,10 @@ class GlobalSearchViewModel @Inject constructor(
 	}
 
 	private companion object {
-		const val MAX_CONCURRENT_SOURCES = 4
+		const val MAX_CONCURRENT_SOURCES = 10
+		const val SOURCE_SEARCH_TIMEOUT_MS = 12_000L
+		const val ALIAS_FALLBACK_TIMEOUT_MS = 8_000L
+		const val RETRY_TIMEOUT_MS = 25_000L
+		const val ALIAS_FALLBACK_MAX_SOURCES = 20
 	}
 }

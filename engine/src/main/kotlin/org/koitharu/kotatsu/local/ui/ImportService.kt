@@ -15,7 +15,6 @@ import androidx.core.content.ContextCompat
 import coil3.ImageLoader
 import coil3.request.ImageRequest
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.runBlocking
 import org.koitharu.kotatsu.R
 import org.koitharu.kotatsu.core.model.isNsfw
 import org.koitharu.kotatsu.core.nav.AppRouter
@@ -66,8 +65,7 @@ class ImportService : CoroutineIntentService() {
 
 	override fun IntentJobContext.onError(error: Throwable) {
 		if (applicationContext.checkNotificationPermission(CHANNEL_ID)) {
-			val notification = runBlocking { buildNotification(startId, Result.failure(error)) }
-			notificationManager.notify(TAG, startId, notification)
+			notificationManager.notify(TAG, startId, buildErrorNotification(error))
 		}
 	}
 
@@ -102,7 +100,19 @@ class ImportService : CoroutineIntentService() {
 		)
 	}
 
+	private fun buildErrorNotification(error: Throwable): Notification =
+		NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+			.setPriority(NotificationCompat.PRIORITY_DEFAULT)
+			.setDefaults(0)
+			.setSilent(true)
+			.setAutoCancel(true)
+			.setContentTitle(applicationContext.getString(R.string.error_occurred))
+			.setContentText(error.getDisplayMessage(applicationContext.resources))
+			.setSmallIcon(R.drawable.general_notification)
+			.build()
+
 	private suspend fun buildNotification(startId: Int, result: Result<List<Manga>>): Notification {
+		result.exceptionOrNull()?.let { return buildErrorNotification(it) }
 		val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
 			.setPriority(NotificationCompat.PRIORITY_DEFAULT)
 			.setDefaults(0)
@@ -148,10 +158,6 @@ class ImportService : CoroutineIntentService() {
 				.setSmallIcon(R.drawable.general_notification)
 			NotificationCompat.BigTextStyle(notification)
 				.bigText(applicationContext.getString(R.string.import_completed_hint))
-		}.onFailure { error ->
-			notification.setContentTitle(applicationContext.getString(R.string.error_occurred))
-				.setContentText(error.getDisplayMessage(applicationContext.resources))
-				.setSmallIcon(R.drawable.general_notification)
 		}
 		return notification.build()
 	}

@@ -41,6 +41,7 @@ class LazyMihonMangaRepository(
 	private val extensionManager: MihonExtensionManager,
 	private val cache: MemoryContentCache,
 	private val context: Context,
+	private val sourceMetadata: MihonSourceMetadataStore,
 ) : MangaRepository, FreshMangaDetailsRepository, MihonFilterHost {
 
 	@Volatile
@@ -116,7 +117,7 @@ class LazyMihonMangaRepository(
 					"Install the matching Mihon extension to read this manga",
 					manga,
 				)
-			val real = MihonMangaRepository(mihonSource, cache, context)
+			val real = MihonMangaRepository(mihonSource, cache, context, sourceMetadata)
 			delegate = real
 			real
 		}

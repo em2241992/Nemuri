@@ -1,135 +1,103 @@
 package tachiyomi.domain.chapter.service
 
+import java.text.Normalizer
+
 /**
- * Verbatim port of Mihon's ChapterRecognition (mihon/domain/.../ChapterRecognition.kt). Used by the
- * Mihon compat layer to derive a chapter number from the chapter name when the extension didn't
- * provide one — matching Mihon exactly instead of falling back to a synthetic sequential index.
- *
- * -R> = regex conversion.
+ * Enhanced port of Mihon's ChapterRecognition used by the Mihon compat layer and backup restore
+ * to derive a chapter number from the chapter name when the source didn't provide one.
  */
 object ChapterRecognition {
 
 	private const val NUMBER_PATTERN = """([0-9]+)(\.[0-9]+)?(\.?[a-z]+)?"""
 
-	/**
-	 * All cases with Ch.xx
-	 * Mokushiroku Alice Vol.1 Ch. 4: Misrepresentation -R> 4
-	 */
-	private val basic = Regex("""(?<=ch\.) *$NUMBER_PATTERN""")
-
-	/**
-	 * Example: Bleach 567: Down With Snowwhite -R> 567
-	 */
+	private val basic = Regex("""(?:\bch(?:apter)?\.?|\bep(?:isode)?\.?|\bno\.?|#)\s*$NUMBER_PATTERN""")
+	private val cjkChapter = Regex("""(?:第\s*)?([0-9]+(?:\.[0-9]+)?)\s*[話话화章回장]""")
+	private val multiPart = Regex("""(?:\bch(?:apter)?\.?|\bep(?:isode)?\.?|第|#)?\s*([0-9]+)\s*[-:.]?\s*(?:part|pt\.?)\s*([0-9]+)\b""")
 	private val number = Regex(NUMBER_PATTERN)
-
-	/**
-	 * Regex used to remove unwanted tags
-	 * Example Prison School 12 v.1 vol004 version1243 volume64 -R> Prison School 12
-	 */
-	private val unwanted = Regex("""\b(?:v|ver|vol|version|volume|season|s)[^a-z]?[0-9]+""")
-
-	/**
-	 * Regex used to remove unwanted whitespace
-	 * Example One Piece 12 special -R> One Piece 12special
-	 */
-	private val unwantedWhiteSpace = Regex("""\s(?=extra|special|omake)""")
+	private val unwanted = Regex("""\b(?:v|ver|vol|version|volume|season|s|part|arc|book|act|stage)[^a-z0-9]?[0-9]+\b|\((?:19|20)[0-9]{2}\)|\[(?:19|20)[0-9]{2}\]""")
+	private val unwantedWhiteSpace = Regex("""\s+(?=extra|special|omake)""")
+	private val isoDateHyphen = Regex("""\b([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})\b""")
+	private val subChapterHyphen = Regex("""([0-9]+)\s*-\s*([0-9]{1,2})\b""")
+	private val trailingRangeHyphen = Regex("""([0-9]+)\s*-\s*([0-9]{3,})\b""")
+	private val unitTokenBlacklist = setOf("3d", "2b", "5g", "4g", "4k", "8k", "1080p", "720p")
 
 	fun parseChapterNumber(
 		mangaTitle: String,
 		chapterName: String,
 		chapterNumber: Double? = null,
 	): Double {
-		// If chapter number is known return.
 		if (chapterNumber != null && (chapterNumber == -2.0 || chapterNumber > -1.0)) {
 			return chapterNumber
 		}
 
-		// Get chapter title with lower case
-		val cleanChapterName = chapterName.lowercase()
-			// Remove manga title from chapter title.
-			.replace(mangaTitle.lowercase(), "").trim()
-			// Remove comma's or hyphens.
+		val normalizedName = Normalizer.normalize(chapterName, Normalizer.Form.NFKC).lowercase()
+		val normalizedManga = Normalizer.normalize(mangaTitle, Normalizer.Form.NFKC).lowercase()
+		val cleanChapterName = normalizedName
+			.let { if (normalizedManga.isNotBlank()) it.replace(normalizedManga, "") else it }
+			.trim()
+			.replace(isoDateHyphen, " ")
 			.replace(',', '.')
-			.replace('-', '.')
-			// Remove unwanted white spaces.
+			.replace(subChapterHyphen) { m -> "${m.groupValues[1]}.${m.groupValues[2]}" }
+			.replace(trailingRangeHyphen) { m -> "${m.groupValues[1]} ${m.groupValues[2]}" }
 			.replace(unwantedWhiteSpace, "")
 
-		val numberMatch = number.findAll(cleanChapterName)
-
-		when {
-			numberMatch.none() -> {
-				return chapterNumber ?: -1.0
-			}
-			numberMatch.count() > 1 -> {
-				// Remove unwanted tags.
-				unwanted.replace(cleanChapterName, "").let { name ->
-					// Check base case ch.xx
-					basic.find(name)?.let { return getChapterNumberFromMatch(it) }
-
-					// need to find again first number might already removed
-					number.find(name)?.let { return getChapterNumberFromMatch(it) }
-				}
+		multiPart.find(cleanChapterName)?.let { match ->
+			val major = match.groupValues[1].toDoubleOrNull()
+			val part = match.groupValues[2].toIntOrNull()
+			if (major != null && part != null && part in 1..99) {
+				return major + (part / if (part < 10) 10.0 else 100.0)
 			}
 		}
 
-		// return the first number encountered
-		return getChapterNumberFromMatch(numberMatch.first())
-	}
+		val strippedUnwanted = unwanted.replace(cleanChapterName, " ").trim()
+		val working = strippedUnwanted.takeIf { number.containsMatchIn(it) } ?: cleanChapterName
 
-	/**
-	 * Check if chapter number is found and return it
-	 * @param match result of regex
-	 * @return chapter number if found else null
-	 */
-	private fun getChapterNumberFromMatch(match: MatchResult): Double {
-		return match.let {
-			val initial = it.groups[1]?.value?.toDouble()!!
-			val subChapterDecimal = it.groups[2]?.value
-			val subChapterAlpha = it.groups[3]?.value
-			val addition = checkForDecimal(subChapterDecimal, subChapterAlpha)
-			initial.plus(addition)
+		basic.find(working)?.let { return getChapterNumberFromMatch(it, working) }
+		cjkChapter.find(working)?.let { match ->
+			match.groupValues[1].toDoubleOrNull()?.let { return it }
 		}
+
+		val matches = number.findAll(working).toList()
+		if (matches.isEmpty()) {
+			return chapterNumber ?: -1.0
+		}
+		return getChapterNumberFromMatch(matches.first(), working)
 	}
 
-	/**
-	 * Check for decimal in received strings
-	 * @param decimal decimal value of regex
-	 * @param alpha alpha value of regex
-	 * @return decimal/alpha float value
-	 */
-	private fun checkForDecimal(decimal: String?, alpha: String?): Double {
+	private fun getChapterNumberFromMatch(match: MatchResult, source: String): Double {
+		val initial = match.groups[1]?.value?.toDoubleOrNull() ?: return -1.0
+		val subChapterDecimal = match.groups[2]?.value
+		val subChapterAlpha = match.groups[3]?.value
+		val wholeToken = match.value
+		val addition = checkForDecimal(subChapterDecimal, subChapterAlpha, wholeToken, source)
+		return initial + addition
+	}
+
+	private fun checkForDecimal(
+		decimal: String?,
+		alpha: String?,
+		wholeToken: String,
+		source: String,
+	): Double {
 		if (!decimal.isNullOrEmpty()) {
-			return decimal.toDouble()
+			return decimal.toDoubleOrNull() ?: 0.0
 		}
-
 		if (!alpha.isNullOrEmpty()) {
-			if (alpha.contains("extra")) {
-				return 0.99
-			}
-
-			if (alpha.contains("omake")) {
-				return 0.98
-			}
-
-			if (alpha.contains("special")) {
-				return 0.97
-			}
+			if ("extra" in alpha) return 0.99
+			if ("omake" in alpha) return 0.98
+			if ("special" in alpha) return 0.97
 
 			val trimmedAlpha = alpha.trimStart('.')
-			if (trimmedAlpha.length == 1) {
+			if (trimmedAlpha.length == 1 && wholeToken !in unitTokenBlacklist && !("." !in alpha && trimmedAlpha[0] in setOf('d', 'b', 'g', 'k', 'h') && source.contains("$wholeToken ", ignoreCase = true))) {
 				return parseAlphaPostFix(trimmedAlpha[0])
 			}
 		}
-
 		return 0.0
 	}
 
-	/**
-	 * x.a -> x.1, x.b -> x.2, etc
-	 */
 	private fun parseAlphaPostFix(alpha: Char): Double {
 		val number = alpha.code - ('a'.code - 1)
-		if (number >= 10) return 0.0
+		if (number !in 1..9) return 0.0
 		return number / 10.0
 	}
 }

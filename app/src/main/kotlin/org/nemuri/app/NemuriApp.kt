@@ -17,13 +17,14 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import okhttp3.internal.platform.PlatformRegistry
 import java.util.concurrent.atomic.AtomicBoolean
-import org.koitharu.kotatsu.ai.domain.LocalLlmClient
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.logs.AppLogger
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.EngineRuntimeConfig
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
+import org.koitharu.kotatsu.download.ui.worker.DownloadQueueManager
 import org.koitharu.kotatsu.lnreader.LnPluginManager
 import org.koitharu.kotatsu.local.data.LocalStorageChanges
 import org.koitharu.kotatsu.local.data.index.LocalMangaIndex
@@ -32,7 +33,6 @@ import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.reader.domain.PageUpscaleEngine
 import org.koitharu.kotatsu.settings.sources.catalog.EXTENSION_APK_PREFIX
 import org.koitharu.kotatsu.settings.work.WorkScheduleManager
-import org.nemuri.app.core.diagnostics.NemuriCrashLogger
 import org.nemuri.app.crash.GlobalExceptionHandler
 import org.nemuri.app.security.AppLockManager
 import javax.inject.Inject
@@ -63,6 +63,9 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 	lateinit var workScheduleManager: Provider<WorkScheduleManager>
 
 	@Inject
+	lateinit var downloadQueueManagerProvider: Provider<DownloadQueueManager>
+
+	@Inject
 	lateinit var localMangaIndexProvider: Provider<LocalMangaIndex>
 
 	@Inject
@@ -84,9 +87,6 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 	@Inject
 	lateinit var appLockManager: Provider<AppLockManager>
 
-	@Inject
-	lateinit var localLlmClient: Provider<LocalLlmClient>
-
 	private val extensionsInitStarted = AtomicBoolean(false)
 
 	override val workManagerConfiguration: Configuration
@@ -102,11 +102,6 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 			return
 		}
 		GlobalExceptionHandler.install(this)
-		NemuriCrashLogger.install(
-			context = this,
-			versionName = BuildConfig.VERSION_NAME,
-			buildType = BuildConfig.BUILD_TYPE,
-		)
 		EngineRuntimeConfig.init(
 			applicationId = BuildConfig.APPLICATION_ID,
 			versionCode = BuildConfig.VERSION_CODE,
@@ -120,11 +115,18 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 		processLifecycleScope.launch(Dispatchers.IO) {
 			cleanupDownloadedExtensionApks()
 		}
-		workScheduleManager.get().init()
 		processLifecycleScope.launch(Dispatchers.Default) {
-			runCatching {
-				pageUpscaleEngine.get().activeDelegateLabel.collect { label ->
-					GlobalExceptionHandler.activeDelegateHint = label
+			workScheduleManager.get().init()
+		}
+		processLifecycleScope.launch(Dispatchers.Default) {
+			downloadQueueManagerProvider.get().dispatch()
+		}
+		if (settings.isNeuralUpscaleEnabled) {
+			processLifecycleScope.launch(Dispatchers.Default) {
+				runCatching {
+					pageUpscaleEngine.get().activeDelegateLabel.collect { label ->
+						GlobalExceptionHandler.activeDelegateHint = label
+					}
 				}
 			}
 		}
@@ -134,8 +136,11 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 			ensureExtensionsInitialized()
 		}
 		processLifecycleScope.launch(Dispatchers.Default) {
-			val tracker = database.get().invalidationTracker
-			databaseObserversProvider.get().forEach(tracker::addObserver)
+			val observers = databaseObserversProvider.get()
+			if (observers.isNotEmpty()) {
+				val tracker = database.get().invalidationTracker
+				observers.forEach(tracker::addObserver)
+			}
 			localStorageChanges.collect(localMangaIndexProvider.get())
 		}
 	}
@@ -153,20 +158,14 @@ class NemuriApp : Application(), Configuration.Provider, SingletonImageLoader.Fa
 	override fun onTrimMemory(level: Int) {
 		super.onTrimMemory(level)
 		if (isCrashProcess()) return
-		if (::localLlmClient.isInitialized) {
-			runCatching { localLlmClient.get().onTrimMemory(level) }
-		}
-		if (::pageUpscaleEngine.isInitialized) {
-			runCatching { pageUpscaleEngine.get().onTrimMemory(level) }
-		}
+		MemoryTrimmableRegistry.dispatchTrimMemory(level)
 	}
 
 	@Suppress("DEPRECATION")
 	override fun onLowMemory() {
 		super.onLowMemory()
-		if (!isCrashProcess() && ::localLlmClient.isInitialized) {
-			runCatching { localLlmClient.get().unloadAsync() }
-		}
+		if (isCrashProcess()) return
+		MemoryTrimmableRegistry.dispatchLowMemory()
 	}
 
 	private fun cleanupDownloadedExtensionApks() {

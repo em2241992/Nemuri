@@ -135,6 +135,16 @@ object SyncTriggers {
 		}
 	}
 
+	/** Removes sync triggers when sync is unavailable on this flavor so writes avoid trigger overhead. */
+	fun drop(db: SupportSQLiteDatabase) {
+		for (t in tracked) {
+			db.execSQL("DROP TRIGGER IF EXISTS sync_${t.table}_ins")
+			db.execSQL("DROP TRIGGER IF EXISTS sync_${t.table}_upd")
+			db.execSQL("DROP TRIGGER IF EXISTS sync_${t.table}_del")
+			db.execSQL("DROP TRIGGER IF EXISTS sync_${t.table}_gc")
+		}
+	}
+
 	/**
 	 * Not `INSERT OR IGNORE`: SQLite replaces a trigger statement's conflict clause with the one of the statement
 	 * that fired it, so a Room `@Insert`/`@Upsert` (OR ABORT) re-adding a row that left a tombstone failed.

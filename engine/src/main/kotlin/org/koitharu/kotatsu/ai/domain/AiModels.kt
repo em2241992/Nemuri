@@ -68,6 +68,10 @@ data class LocalLlmCatalogEntry(
 	val isRecommended: Boolean = false,
 	val requiredSocModel: String? = null,
 	val hardwareBadge: String = "[NPU / GPU]",
+	val supportsVision: Boolean = false,
+	val isEmbeddingModel: Boolean = false,
+	val isRecommendedForRecaps: Boolean = true,
+	val expectedSha256: String? = null,
 ) {
 	val isGguf: Boolean
 		get() = fileName.endsWith(".gguf", ignoreCase = true)

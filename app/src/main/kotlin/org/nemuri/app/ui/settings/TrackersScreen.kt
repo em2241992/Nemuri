@@ -37,14 +37,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import org.nemuri.app.BuildConfig
 import org.koitharu.kotatsu.scrobbling.common.domain.model.ScrobblerService
 import org.nemuri.app.navigation.SettingsSection
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.theme.NemuriTheme
 
@@ -57,6 +60,7 @@ fun TrackersScreen(
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
 	var showKitsuDialog by remember { mutableStateOf(false) }
 	var showDiscordTokenDialog by remember { mutableStateOf(false) }
+	var pendingDisconnectService by remember { mutableStateOf<ScrobblerService?>(null) }
 
 	SettingsLazyPage(
 		title = SettingsSection.TRACKERS.title,
@@ -81,37 +85,39 @@ fun TrackersScreen(
 									}
 								}
 							},
-							onLogout = { viewModel.logout(item.service) },
+							onLogout = { pendingDisconnectService = item.service },
 						)
 					}
 				}
 			}
 		}
 
-		item {
-			SettingsGroupCard("Discord Rich Presence") {
-				SettingsToggleRow(
-					title = "Enable Discord Rich Presence",
-					subtitle = "Show your currently active manga or novel on your Discord profile",
-					checked = state.isDiscordRpcEnabled,
-					onCheckedChange = viewModel::setDiscordRpcEnabled,
-				)
-				SettingsRowDivider()
-				SettingsToggleRow(
-					title = "Hide 18+ Titles from RPC",
-					subtitle = "Do not broadcast adult titles to Discord",
-					checked = state.isDiscordRpcSkipNsfw,
-					enabled = state.isDiscordRpcEnabled,
-					onCheckedChange = viewModel::setDiscordRpcSkipNsfw,
-				)
-				SettingsRowDivider()
-				SettingsChoiceRow(
-					icon = Icons.Default.Key,
-					title = "Discord User Token",
-					subtitle = if (state.hasDiscordToken) "Token configured on device" else "Required to send Rich Presence updates",
-					currentLabel = if (state.hasDiscordToken) "Set" else "Not set",
-					onClick = { showDiscordTokenDialog = true },
-				)
+		if (BuildConfig.DEBUG) {
+			item {
+				SettingsGroupCard("Discord Rich Presence (Debug Preview)") {
+					SettingsToggleRow(
+						title = "Enable Discord Rich Presence",
+						subtitle = "Show your currently active manga or novel on your Discord profile",
+						checked = state.isDiscordRpcEnabled,
+						onCheckedChange = viewModel::setDiscordRpcEnabled,
+					)
+					SettingsRowDivider()
+					SettingsToggleRow(
+						title = "Hide 18+ Titles from RPC",
+						subtitle = "Do not broadcast adult titles to Discord",
+						checked = state.isDiscordRpcSkipNsfw,
+						enabled = state.isDiscordRpcEnabled,
+						onCheckedChange = viewModel::setDiscordRpcSkipNsfw,
+					)
+					SettingsRowDivider()
+					SettingsChoiceRow(
+						icon = Icons.Default.Key,
+						title = "Discord User Token",
+						subtitle = if (state.hasDiscordToken) "Token configured on device" else "Required to send Rich Presence updates",
+						currentLabel = if (state.hasDiscordToken) "Set" else "Not set",
+						onClick = { showDiscordTokenDialog = true },
+					)
+				}
 			}
 		}
 	}
@@ -126,7 +132,45 @@ fun TrackersScreen(
 		)
 	}
 
-	if (showDiscordTokenDialog) {
+	pendingDisconnectService?.let { service ->
+		val serviceTitle = stringResource(service.titleResId)
+		NemuriCenteredDialog(
+			title = "Disconnect $serviceTitle?",
+			subtitle = "Tracker session",
+			onDismiss = { pendingDisconnectService = null },
+			footer = {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+				) {
+					TextButton(onClick = { pendingDisconnectService = null }) {
+						Text("Cancel", color = NemuriTheme.colors.textMuted)
+					}
+					Button(
+						onClick = {
+							val target = service
+							pendingDisconnectService = null
+							viewModel.logout(target)
+						},
+						colors = ButtonDefaults.buttonColors(
+							containerColor = NemuriTheme.colors.danger,
+							contentColor = MaterialTheme.colorScheme.onError,
+						),
+					) {
+						Text("Disconnect", fontWeight = FontWeight.Bold)
+					}
+				}
+			},
+		) {
+			Text(
+				text = "This removes your saved $serviceTitle session from this device. You can reconnect anytime.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
+	}
+
+	if (BuildConfig.DEBUG && showDiscordTokenDialog) {
 		DiscordTokenDialog(
 			initialToken = state.discordToken,
 			onSave = { token ->

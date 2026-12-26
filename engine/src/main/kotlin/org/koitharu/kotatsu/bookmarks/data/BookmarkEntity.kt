@@ -3,11 +3,15 @@ package org.koitharu.kotatsu.bookmarks.data
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Index
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
 
 @Entity(
 	tableName = "bookmarks",
 	primaryKeys = ["manga_id", "page_id"],
+	indices = [
+		Index(value = ["manga_id", "chapter_id", "page"]),
+	],
 	foreignKeys = [
 		ForeignKey(
 			entity = MangaEntity::class,
@@ -18,7 +22,7 @@ import org.koitharu.kotatsu.core.db.entity.MangaEntity
 	]
 )
 data class BookmarkEntity(
-	@ColumnInfo(name = "manga_id", index = true) val mangaId: Long,
+	@ColumnInfo(name = "manga_id") val mangaId: Long,
 	@ColumnInfo(name = "page_id", index = true) val pageId: Long,
 	@ColumnInfo(name = "chapter_id") val chapterId: Long,
 	@ColumnInfo(name = "page") val page: Int,

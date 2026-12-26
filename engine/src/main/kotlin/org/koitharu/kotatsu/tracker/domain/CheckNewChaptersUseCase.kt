@@ -107,8 +107,7 @@ class CheckNewChaptersUseCase @Inject constructor(
 			result.isNotEmpty() ||
 			details.title != track.manga.title ||
 			details.coverUrl != track.manga.coverUrl ||
-			details.state != track.manga.state ||
-			details.tags.size != track.manga.tags.size
+			details.state != track.manga.state
 		if (shouldStoreDetails && !details.isLocal) {
 			mangaDataRepository.storeManga(
 				details,

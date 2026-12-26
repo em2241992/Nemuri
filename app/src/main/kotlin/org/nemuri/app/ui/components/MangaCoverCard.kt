@@ -2,6 +2,7 @@ package org.nemuri.app.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,7 +32,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -149,6 +149,9 @@ fun MangaCoverImage(
 	modifier: Modifier = Modifier,
 	contentScale: ContentScale = ContentScale.Crop,
 	useShelfThumb: Boolean = true,
+	persistShelfThumb: Boolean = false,
+	targetWidthPx: Int = NemuriTuningDefaults.COVER_THUMB_WIDTH,
+	targetHeightPx: Int = NemuriTuningDefaults.COVER_THUMB_HEIGHT,
 ) {
 	val context = LocalContext.current
 	val isPreview = LocalInspectionMode.current
@@ -165,23 +168,14 @@ fun MangaCoverImage(
 			}.getOrNull()
 		}
 	}
-	val shelfThumbFile = remember(coverVault, coverUrl, useShelfThumb) {
-		if (useShelfThumb) coverVault?.getShelfThumbFile(coverUrl) else null
-	}
-	val gradientPair = remember(coverVault, coverUrl) {
-		coverVault?.getCoverGradient(coverUrl)
+	val (shelfThumbFile, gradientPair) = remember(coverVault, coverUrl, useShelfThumb) {
+		coverVault?.getShelfThumbAndGradient(coverUrl, useShelfThumb) ?: (null to null)
 	}
 	val gradientColors = remember(gradientPair) {
 		if (gradientPair != null) {
 			listOf(Color(gradientPair.first), Color(gradientPair.second))
 		} else {
 			listOf(Color(0xFF141824), Color(0xFF0B0E14))
-		}
-	}
-
-	if (!isPreview && useShelfThumb && manga != null && !coverUrl.isNullOrBlank() && shelfThumbFile == null) {
-		LaunchedEffect(manga.id, coverUrl) {
-			coverVault?.schedulePassiveThumbTranscode(manga, coverUrl)
 		}
 	}
 
@@ -196,7 +190,16 @@ fun MangaCoverImage(
 			?: "?"
 	}
 
-	val imageRequest = remember(context, shelfThumbFile, coverUrl, useShelfThumb, manga?.id, manga?.coverUrl) {
+	val imageRequest = remember(
+		context,
+		shelfThumbFile,
+		coverUrl,
+		useShelfThumb,
+		targetWidthPx,
+		targetHeightPx,
+		manga?.id,
+		manga?.coverUrl,
+	) {
 		if (coverUrl.isNullOrBlank()) {
 			null
 		} else {
@@ -204,7 +207,7 @@ fun MangaCoverImage(
 				.data(shelfThumbFile ?: coverUrl)
 				.size(
 					if (useShelfThumb) {
-						Size(NemuriTuningDefaults.COVER_THUMB_WIDTH, NemuriTuningDefaults.COVER_THUMB_HEIGHT)
+						Size(targetWidthPx, targetHeightPx)
 					} else {
 						Size.ORIGINAL
 					},
@@ -217,12 +220,16 @@ fun MangaCoverImage(
 		}
 	}
 
-	var showMonogram by remember(shelfThumbFile, coverUrl) {
-		mutableStateOf(imageRequest == null)
+	val gradientBrush = remember(gradientColors) {
+		Brush.verticalGradient(colors = gradientColors)
 	}
+	var loadFailed by remember(shelfThumbFile, coverUrl) {
+		mutableStateOf(false)
+	}
+	val showMonogram = imageRequest == null || loadFailed
 
 	Box(
-		modifier = modifier.background(Brush.verticalGradient(colors = gradientColors)),
+		modifier = modifier.background(gradientBrush),
 		contentAlignment = Alignment.Center,
 	) {
 		if (showMonogram) {
@@ -237,14 +244,26 @@ fun MangaCoverImage(
 				model = imageRequest,
 				contentDescription = manga?.title,
 				contentScale = contentScale,
-				onLoading = { showMonogram = true },
-				onSuccess = { showMonogram = false },
-				onError = { showMonogram = true },
+				onSuccess = {
+					if (loadFailed) loadFailed = false
+					if (!isPreview && useShelfThumb && persistShelfThumb && manga != null && !coverUrl.isNullOrBlank() && shelfThumbFile == null) {
+						coverVault?.schedulePassiveThumbTranscode(manga, coverUrl)
+					}
+				},
+				onError = { loadFailed = true },
 				modifier = Modifier.fillMaxSize(),
 			)
 		}
 	}
 }
+
+private val CompactCoverScrimBrush = Brush.verticalGradient(
+	colors = listOf(
+		Color.Transparent,
+		Color.Black.copy(alpha = 0.72f),
+		Color.Black.copy(alpha = 0.92f),
+	),
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -265,6 +284,7 @@ fun MangaCompactGridCard(
 	showDownloadedBadge: Boolean = LocalLayoutStudioPrefs.current.showDownloadedBadge,
 	showSourceBadge: Boolean = LocalLayoutStudioPrefs.current.showSourceBadge,
 	showProgressBar: Boolean = LocalLayoutStudioPrefs.current.showBottomProgressBar,
+	persistShelfThumb: Boolean = false,
 	sharedCoverKey: String? = null,
 	modifier: Modifier = Modifier,
 ) {
@@ -277,7 +297,7 @@ fun MangaCompactGridCard(
 		targetValue = when {
 			isSelected -> NemuriTheme.colors.cyan
 			isSharp -> NemuriTheme.colors.border
-			else -> Color.White.copy(alpha = 0.1f)
+			else -> NemuriTheme.colors.border.copy(alpha = 0.40f)
 		},
 		label = "compactCardBorder",
 	)
@@ -309,6 +329,7 @@ fun MangaCompactGridCard(
 		MangaCoverImage(
 			manga = manga,
 			coverUrl = manga.coverUrl,
+			persistShelfThumb = persistShelfThumb,
 			modifier = Modifier
 				.fillMaxSize()
 				.nemuriSharedCover(sharedCoverKey, safeCorner.dp),
@@ -318,15 +339,7 @@ fun MangaCompactGridCard(
 			modifier = Modifier
 				.fillMaxWidth()
 				.align(Alignment.BottomCenter)
-				.background(
-					Brush.verticalGradient(
-						colors = listOf(
-							Color.Transparent,
-							Color.Black.copy(alpha = 0.72f),
-							Color.Black.copy(alpha = 0.92f),
-						),
-					),
-				)
+				.background(CompactCoverScrimBrush)
 				.padding(
 					start = hInset,
 					end = hInset,
@@ -417,8 +430,9 @@ fun MangaCompactGridCard(
 			}
 			if (showDownloadedBadge && isDownloaded) {
 				Surface(
-					color = Color.Black.copy(alpha = 0.68f),
+					color = Color.Black.copy(alpha = 0.72f),
 					shape = badgeDotShape,
+					border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.35f)),
 					modifier = Modifier.size(20.dp),
 				) {
 					Box(contentAlignment = Alignment.Center) {
@@ -431,10 +445,11 @@ fun MangaCompactGridCard(
 					}
 				}
 			}
-			if (showSourceBadge && !sourceBadge.isNullOrBlank()) {
+			if (showSourceBadge && !sourceBadge.isNullOrBlank() && !isSelected) {
 				Surface(
-					color = Color.Black.copy(alpha = 0.7f),
+					color = Color.Black.copy(alpha = 0.72f),
 					shape = badgeRectShape,
+					border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.35f)),
 				) {
 					NonWrappingBadgeText(
 						text = sourceBadge,
@@ -479,6 +494,7 @@ fun MangaComfortableGridCard(
 	showDownloadedBadge: Boolean = LocalLayoutStudioPrefs.current.showDownloadedBadge,
 	showSourceBadge: Boolean = LocalLayoutStudioPrefs.current.showSourceBadge,
 	showProgressBar: Boolean = LocalLayoutStudioPrefs.current.showBottomProgressBar,
+	persistShelfThumb: Boolean = false,
 	sharedCoverKey: String? = null,
 	modifier: Modifier = Modifier,
 ) {
@@ -488,7 +504,11 @@ fun MangaComfortableGridCard(
 	val badgeRectShape = NemuriTheme.shape(6.dp)
 	val badgeDotShape = NemuriTheme.pillShape()
 	val borderColor by animateColorAsState(
-		targetValue = if (isSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+		targetValue = when {
+			isSelected -> NemuriTheme.colors.cyan
+			isSharp -> NemuriTheme.colors.border
+			else -> NemuriTheme.colors.border.copy(alpha = 0.40f)
+		},
 		label = "comfortableCardBorder",
 	)
 	val scale by animateFloatAsState(
@@ -506,6 +526,7 @@ fun MangaComfortableGridCard(
 				scaleY = scale
 			}
 			.fillMaxWidth()
+			.clip(coverShape)
 			.combinedClickable(
 				onClick = onClick,
 				onLongClick = onLongClick,
@@ -522,6 +543,7 @@ fun MangaComfortableGridCard(
 			MangaCoverImage(
 				manga = manga,
 				coverUrl = manga.coverUrl,
+				persistShelfThumb = persistShelfThumb,
 				modifier = Modifier
 					.fillMaxSize()
 					.nemuriSharedCover(sharedCoverKey, safeCorner.dp),
@@ -597,8 +619,9 @@ fun MangaComfortableGridCard(
 				}
 				if (showDownloadedBadge && isDownloaded) {
 					Surface(
-						color = Color.Black.copy(alpha = 0.68f),
+						color = Color.Black.copy(alpha = 0.72f),
 						shape = badgeDotShape,
+						border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.35f)),
 						modifier = Modifier.size(20.dp),
 					) {
 						Box(contentAlignment = Alignment.Center) {
@@ -611,10 +634,11 @@ fun MangaComfortableGridCard(
 						}
 					}
 				}
-				if (showSourceBadge && !sourceBadge.isNullOrBlank()) {
+				if (showSourceBadge && !sourceBadge.isNullOrBlank() && !isSelected) {
 					Surface(
-						color = Color.Black.copy(alpha = 0.7f),
+						color = Color.Black.copy(alpha = 0.72f),
 						shape = badgeRectShape,
+						border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.35f)),
 					) {
 						NonWrappingBadgeText(
 							text = sourceBadge,
@@ -669,6 +693,7 @@ fun MangaListRow(
 	showUnreadBadge: Boolean = LocalLayoutStudioPrefs.current.showUnreadBadge,
 	showDownloadedBadge: Boolean = LocalLayoutStudioPrefs.current.showDownloadedBadge,
 	showProgressBar: Boolean = LocalLayoutStudioPrefs.current.showBottomProgressBar,
+	persistShelfThumb: Boolean = false,
 	sharedCoverKey: String? = null,
 	modifier: Modifier = Modifier,
 ) {
@@ -684,7 +709,11 @@ fun MangaListRow(
 			.fillMaxWidth()
 			.border(
 				width = if (isSelected) 2.dp else 1.dp,
-				color = if (isSelected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+				color = when {
+					isSelected -> NemuriTheme.colors.cyan
+					isSharp -> NemuriTheme.colors.border
+					else -> NemuriTheme.colors.border.copy(alpha = 0.40f)
+				},
 				shape = rowShape,
 			)
 			.clip(rowShape)
@@ -701,6 +730,9 @@ fun MangaListRow(
 			MangaCoverImage(
 				manga = manga,
 				coverUrl = manga.coverUrl,
+				persistShelfThumb = persistShelfThumb,
+				targetWidthPx = 160,
+				targetHeightPx = 224,
 				modifier = Modifier
 					.size(width = 52.dp, height = 74.dp)
 					.clip(thumbShape)

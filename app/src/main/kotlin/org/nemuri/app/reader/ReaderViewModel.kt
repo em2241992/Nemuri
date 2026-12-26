@@ -6,19 +6,18 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.LruCache
 import android.util.Size
-import androidx.appcompat.app.AppCompatDelegate
-import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import androidx.core.net.toFile
 import androidx.core.net.toUri
-import androidx.core.text.HtmlCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -68,6 +67,7 @@ import org.nemuri.app.core.cover.CoverVaultManager
 import org.nemuri.app.core.os.HapticStrength
 import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.exceptions.InteractiveActionRequiredException
+import org.koitharu.kotatsu.core.model.getLocale
 import org.koitharu.kotatsu.core.model.getLocalizedTitle
 import org.koitharu.kotatsu.core.model.getPreferredBranch
 import org.koitharu.kotatsu.core.model.getTitle
@@ -95,6 +95,7 @@ import org.koitharu.kotatsu.details.data.MangaDetails
 import org.koitharu.kotatsu.details.domain.DetailsLoadUseCase
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.local.data.isEpub
+import org.koitharu.kotatsu.local.ui.LocalStorageCleanupWorker
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaPage
@@ -125,151 +126,6 @@ import java.io.File
 import java.time.Instant
 import java.util.zip.ZipFile
 import javax.inject.Inject
-
-@Immutable
-sealed interface NovelBlock {
-	val id: String
-
-	@Immutable
-	data class Heading(override val id: String, val text: String, val level: Int) : NovelBlock
-
-	@Immutable
-	data class Paragraph(override val id: String, val text: String) : NovelBlock
-
-	@Immutable
-	data class Divider(override val id: String) : NovelBlock
-
-	@Immutable
-	data class Image(override val id: String, val url: String) : NovelBlock
-}
-
-@Immutable
-data class ReaderChapterItem(
-	val chapter: MangaChapter,
-	val title: String,
-	val isCurrent: Boolean,
-)
-
-enum class ReaderChapterSortMode(val label: String) {
-	SOURCE("Source"),
-	NUMBER("Number"),
-	NAME("Name"),
-}
-
-@Immutable
-data class ReaderUiState(
-	val manga: Manga? = null,
-	val details: MangaDetails? = null,
-	val title: String = "",
-	val sourceTitle: String = "",
-	val chapterTitle: String = "",
-	val currentChapterId: Long = 0L,
-	val chapters: List<ReaderChapterItem> = emptyList(),
-	val isTextMode: Boolean = false,
-	val readerMode: ReaderMode = ReaderMode.STANDARD,
-	val pages: List<ReaderPage> = emptyList(),
-	val currentPageIndex: Int = 0,
-	val pageJumpToken: Int = 0,
-	val novelBlocks: List<NovelBlock> = emptyList(),
-	val novelInitialBlockIndex: Int = 0,
-	val novelScrollToken: Int = 0,
-	val novelCurrentBlockIndex: Int = 0,
-	val hasPrevChapter: Boolean = false,
-	val hasNextChapter: Boolean = false,
-	val isBookmarked: Boolean = false,
-	val mangaBookmarks: List<Bookmark> = emptyList(),
-	val isChaptersReversed: Boolean = false,
-	val chapterSortMode: ReaderChapterSortMode = ReaderChapterSortMode.SOURCE,
-	val pagesGridColumns: Int = 3,
-	val colorFilter: ReaderColorFilter = ReaderColorFilter.EMPTY,
-	val colorWarmth: Float = 0f,
-	val isAutoScrollEnabled: Boolean = false,
-	val isAutoScrollPaused: Boolean = false,
-	val autoScrollSpeed: Float = AppSettings.DEFAULT_AUTOSCROLL_SPEED,
-	val autoScrollPageDelaySec: Int = AppSettings.DEFAULT_AUTOSCROLL_PAGE_DELAY,
-	val isIncognito: Boolean = false,
-	val keepScreenOn: Boolean = true,
-	val volumeButtonsEnabled: Boolean = false,
-	val is32BitColors: Boolean = false,
-	val shaderConfig: ReaderShaderConfig = ReaderShaderConfig(),
-	val isAmoledNightMode: Boolean = false,
-	val isAmbientGlowEnabled: Boolean = false,
-	val coverGradientColors: Pair<Int, Int>? = null,
-	val isNeuralUpscaleSupported: Boolean = false,
-	val isNeuralUpscaleEnabled: Boolean = false,
-	val neuralAccelerator: NeuralAccelerator = NeuralAccelerator.AUTO,
-	val selectedNeuralModelId: String = "",
-	val hasReadyNeuralModel: Boolean = false,
-	val activeNeuralModelLabel: String = "",
-	val activeNeuralDelegate: String = "Idle (Ready)",
-	val isNeuralPreloadEnabled: Boolean = true,
-	val neuralCatalog: List<NeuralModelUiItem> = emptyList(),
-	val neuralDownloadState: NeuralModelDownloadState = NeuralModelDownloadState(),
-	val neuralCacheBytes: Long = 0L,
-	val neuralRevision: Int = 0,
-	val isSeamlessStitchEnabled: Boolean = true,
-	val tapZoneMode: ReaderTapZoneMode = ReaderTapZoneMode.DEFAULT,
-	val isDoubleTapSmartZoom: Boolean = true,
-	val scrubberEdge: ReaderScrubberEdge = ReaderScrubberEdge.RIGHT,
-	val selectionMenuStyle: SelectionMenuStyle = SelectionMenuStyle.VISUAL_DIAGRAM,
-	val defaultWebtoonZoomOutPercent: Int = 0,
-	val isWebtoonGapsEnabled: Boolean = false,
-	val isDoubleOnLandscape: Boolean = true,
-	val isDoubleOnFoldable: Boolean = true,
-	val isManualDoublePageEnabled: Boolean = false,
-	val isDoublePageShiftCover: Boolean = false,
-	val doublePagesSensitivity: Float = 0.5f,
-	val screenBrightnessOverride: Float? = null,
-	val wideSplitMode: WideSplitMode = WideSplitMode.MANUAL,
-	val manualSplitPageIds: Set<Long> = emptySet(),
-	val manualWholePageIds: Set<Long> = emptySet(),
-	val isHapticsEnabled: Boolean = true,
-	val hapticStrength: HapticStrength = HapticStrength.STRONG,
-	val chapterCrossoverTitle: String? = null,
-	val chapterCrossoverToken: Int = 0,
-	val isRecapCardEnabled: Boolean = true,
-	val isCharacterCodexEnabled: Boolean = true,
-	val isOcrLensEnabled: Boolean = true,
-	val codexContext: CodexContextSlice? = null,
-	val codexAnswer: CharacterCodexAnswer? = null,
-	val isLoadingCodex: Boolean = false,
-	val aiRecap: MangaAiRecapEntity? = null,
-	val recapDepth: RecapDepth = RecapDepth.BRIEF,
-	val recapEngineBadgeLabel: String = "Auto",
-	val isGeneratingRecap: Boolean = false,
-	val isStatusHudEnabled: Boolean = true,
-	val isStatusHudPinned: Boolean = false,
-	val isTopInfoStripEnabled: Boolean = true,
-	val isOcrLensActive: Boolean = false,
-	val isFullPageTranslateVisible: Boolean = false,
-	val isTranslatingSpot: Boolean = false,
-	val isTranslatingFullPage: Boolean = false,
-	val spotOcrTranslation: SpotOcrTranslation? = null,
-	val fullPageOcrResult: FullPageOcrResult? = null,
-	val boundsRevision: Int = 0,
-	val showPageNumbers: Boolean = false,
-	val isZoomButtonsEnabled: Boolean = false,
-	val chapterStartPageNumber: Int = 1,
-	val chapterEndPageNumber: Int = 1,
-	val chapterTotalPages: Int = 0,
-	val chapterStartGlobalIndex: Int = 0,
-	val chapterLogicalCount: Int = 0,
-	val epubTheme: String = "system",
-	val epubFontSize: Int = 100,
-	val epubLineHeight: Int = 160,
-	val epubFontFamily: String = "serif",
-	val epubHorizontalPadding: Int = 20,
-	val isLoading: Boolean = true,
-	val isChapterLoading: Boolean = false,
-	val errorMessage: String? = null,
-	val pendingCloudFlare: CloudFlareProtectedException? = null,
-	val pendingInteractive: InteractiveActionRequiredException? = null,
-	val pendingChallengeUrl: String? = null,
-	val pageRetrySignal: Int = 0,
-	val appThemeMode: Int = AppCompatDelegate.MODE_NIGHT_YES,
-	val isAppAmoled: Boolean = false,
-	val appColorScheme: ColorScheme = ColorScheme.DEFAULT,
-)
 
 @HiltViewModel
 class ReaderViewModel @Inject constructor(
@@ -383,6 +239,7 @@ class ReaderViewModel @Inject constructor(
 	private var chapterLoadJob: Job? = null
 	private var autosaveJob: Job? = null
 	private var neuralPreloadJob: Job? = null
+	private var nextChapterPreloadJob: Job? = null
 	private var lastPreloadGlobalIndex: Int = -1
 	private var spotOcrJob: Job? = null
 	private var fullPageOcrJob: Job? = null
@@ -395,7 +252,9 @@ class ReaderViewModel @Inject constructor(
 	@Volatile
 	private var isProgressDirty: Boolean = false
 	private val rawPagesByChapter = java.util.concurrent.ConcurrentHashMap<Long, List<MangaPage>>()
-	private val pageBoundsCache = java.util.concurrent.ConcurrentHashMap<Long, Size>()
+	private val pageBoundsCache = LruCache<Long, Size>(512)
+	private val _boundsRevision = MutableStateFlow(0)
+	val boundsRevisionFlow: StateFlow<Int> = _boundsRevision.asStateFlow()
 	private val prebufferedChapterIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 	@Volatile
 	private var loadedMangaId: Long = -1L
@@ -449,15 +308,19 @@ class ReaderViewModel @Inject constructor(
 					AppSettings.KEY_READER_WIDE_SPLIT_MANUAL,
 					AppSettings.KEY_HAPTIC_FEEDBACK,
 					AppSettings.KEY_HAPTIC_STRENGTH,
+					AppSettings.KEY_AI_SHOW_RECAP_CARD,
+					AppSettings.KEY_AI_RECAP_DEPTH,
 					AppSettings.KEY_AI_CHARACTER_CODEX_ENABLED,
 					AppSettings.KEY_AI_OCR_LENS_ENABLED,
 					AppSettings.KEY_READER_SCREEN_ON,
 					AppSettings.KEY_READER_VOLUME_BUTTONS,
 					AppSettings.KEY_READER_TOP_INFO_STRIP,
+					AppSettings.KEY_READER_STATUS_HUD_ENABLED,
 					AppSettings.KEY_PAGES_NUMBERS,
 					AppSettings.KEY_READER_ZOOM_BUTTONS,
 					AppSettings.KEY_THEME,
 					AppSettings.KEY_THEME_AMOLED,
+					AppSettings.KEY_32BIT_COLOR,
 					AppSettings.KEY_COLOR_THEME -> syncGlobalReaderSettingsFromPrefs()
 
 					AppSettings.KEY_NEURAL_UPSCALE_ENABLED,
@@ -655,6 +518,7 @@ class ReaderViewModel @Inject constructor(
 		when (mode) {
 			WideSplitMode.OFF -> {
 				settings.isReaderWideSplit = false
+				settings.isReaderWideSplitManual = false
 			}
 			WideSplitMode.AUTO -> {
 				settings.isReaderWideSplit = true
@@ -741,6 +605,7 @@ class ReaderViewModel @Inject constructor(
 				isTopInfoStripEnabled = settings.isReaderTopInfoStripEnabled,
 				showPageNumbers = settings.isPagesNumbersEnabled,
 				isZoomButtonsEnabled = settings.isReaderZoomButtonsEnabled,
+				is32BitColors = settings.is32BitColorsEnabled,
 				appThemeMode = settings.theme,
 				isAppAmoled = settings.isAmoledTheme,
 				appColorScheme = settings.colorScheme,
@@ -753,11 +618,6 @@ class ReaderViewModel @Inject constructor(
 			val cur = _uiState.value.colorFilter
 			setColorFilter(cur.copy(contrast = cur.contrast.coerceAtLeast(0.14f), isBookBackground = true))
 			setColorWarmth(0.55f)
-			if (UpscaleEffect.isSupported) {
-				setShaderPreset(ReaderShaderPreset.FSR_1)
-				setShaderInkLevels(true)
-				setShaderDescreen(false)
-			}
 		} else {
 			val cur = _uiState.value.colorFilter
 			if (cur.isBookBackground || _uiState.value.colorWarmth > WARMTH_SYNC_THRESHOLD) {
@@ -773,20 +633,8 @@ class ReaderViewModel @Inject constructor(
 		_uiState.update { it.copy(volumeButtonsEnabled = enabled) }
 	}
 
-	fun setHapticFeedbackEnabled(enabled: Boolean) {
-		settings.isHapticFeedbackEnabled = enabled
-		val strength = settings.hapticStrength
-		_uiState.update {
-			it.copy(
-				isHapticsEnabled = enabled && strength != HapticStrength.OFF,
-				hapticStrength = strength,
-			)
-		}
-	}
-
 	fun setHapticStrength(strength: HapticStrength) {
 		settings.hapticStrength = strength
-		settings.isHapticFeedbackEnabled = strength != HapticStrength.OFF
 		_uiState.update {
 			it.copy(
 				hapticStrength = strength,
@@ -841,23 +689,8 @@ class ReaderViewModel @Inject constructor(
 		rawDetails: MangaDetails,
 		branch: String?,
 		mode: ReaderChapterSortMode,
-	): Pair<MangaDetails, List<MangaChapter>> {
-		val engineOrder = when (mode) {
-			ReaderChapterSortMode.NAME -> ChaptersSortOrder.NAME
-			else -> ChaptersSortOrder.SOURCE
-		}
-		val detailsOrdered = rawDetails.withChaptersOrder(engineOrder)
-		val baseList = (detailsOrdered.chapters[branch] ?: detailsOrdered.allChapters).distinctBy { it.id }
-		val finalChapters = if (mode == ReaderChapterSortMode.NUMBER) {
-			baseList.sortedWith(
-				compareBy<MangaChapter> { ch -> ch.volume.takeIf { v -> v > 0 } ?: 0 }
-					.thenBy { ch -> if (ch.number > 0f) ch.number else Float.MAX_VALUE },
-			)
-		} else {
-			baseList
-		}
-		return detailsOrdered to finalChapters
-	}
+	): Pair<MangaDetails, List<MangaChapter>> =
+		ReaderChapterSortHelper.resolveSortedBranchChapters(rawDetails, branch, mode)
 
 	fun toggleAutoScroll() {
 		_uiState.update {
@@ -909,7 +742,13 @@ class ReaderViewModel @Inject constructor(
 		}
 		val toPersist = normalized.takeUnless { it.isEmpty }
 		settings.readerColorFilter = toPersist
-		_uiState.update { it.copy(colorFilter = normalized, colorWarmth = nextWarmth) }
+		_uiState.update {
+			it.copy(
+				colorFilter = normalized,
+				hasPerMangaColorFilter = toPersist != null,
+				colorWarmth = nextWarmth,
+			)
+		}
 		val manga = _uiState.value.manga ?: return
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatching { mangaDataRepository.saveColorFilter(manga, toPersist) }
@@ -926,7 +765,13 @@ class ReaderViewModel @Inject constructor(
 		val updated = current.copy(isBookBackground = isWarm)
 		val toPersist = updated.takeUnless { it.isEmpty }
 		settings.readerColorFilter = toPersist
-		_uiState.update { it.copy(colorFilter = updated, colorWarmth = clamped) }
+		_uiState.update {
+			it.copy(
+				colorFilter = updated,
+				hasPerMangaColorFilter = toPersist != null,
+				colorWarmth = clamped,
+			)
+		}
 		val manga = _uiState.value.manga ?: return
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatching { mangaDataRepository.saveColorFilter(manga, toPersist) }
@@ -935,7 +780,13 @@ class ReaderViewModel @Inject constructor(
 
 	fun resetColorFilter() {
 		settings.readerColorFilter = null
-		_uiState.update { it.copy(colorFilter = ReaderColorFilter.EMPTY, colorWarmth = 0f) }
+		_uiState.update {
+			it.copy(
+				colorFilter = ReaderColorFilter.EMPTY,
+				hasPerMangaColorFilter = false,
+				colorWarmth = 0f,
+			)
+		}
 		val manga = _uiState.value.manga ?: return
 		viewModelScope.launch(Dispatchers.IO) {
 			runCatching { mangaDataRepository.saveColorFilter(manga, null) }
@@ -987,13 +838,18 @@ class ReaderViewModel @Inject constructor(
 		val chapterDisplay = activeChapter?.let { chapterDisplayName(it) }
 		val cachedFullPage = pageOcrTranslationEngine.getCachedFullPage(page.chapterId, page.index)
 		_uiState.update { state ->
+			val nextChapters = if (switchedChapter || state.chapters.isEmpty()) {
+				activeBranchChapters.map { c ->
+					ReaderChapterItem(c, chapterDisplayName(c), c.id == page.chapterId)
+				}
+			} else {
+				state.chapters
+			}
 			state.copy(
 				currentPageIndex = globalIndex,
 				currentChapterId = page.chapterId,
 				chapterTitle = chapterDisplay ?: state.chapterTitle,
-				chapters = activeBranchChapters.map { c ->
-					ReaderChapterItem(c, chapterDisplayName(c), c.id == page.chapterId)
-				},
+				chapters = nextChapters,
 				hasPrevChapter = chIdx > 0,
 				hasNextChapter = chIdx in 0 until activeBranchChapters.lastIndex,
 				chapterStartPageNumber = (page.index + 1).coerceIn(1, rawTotal.coerceAtLeast(1)),
@@ -1025,22 +881,32 @@ class ReaderViewModel @Inject constructor(
 			val existingNextHead = pages.filter { it.chapterId == nextChapter.id }.take(2)
 			if (existingNextHead.isNotEmpty()) {
 				prebufferChapterHead(nextChapter.id, existingNextHead)
-			} else if (!stateHasChapterAfter(pages, globalIndex)) {
-				viewModelScope.launch(Dispatchers.IO) {
+			} else if (!stateHasChapterAfter(pages, globalIndex) && nextChapterPreloadJob?.isActive != true) {
+				nextChapterPreloadJob = viewModelScope.launch(Dispatchers.IO) {
 					if (chaptersLoader.loadPrevNextChapter(details, page.chapterId, isNext = true)) {
 						val rawNext = chaptersLoader.snapshot().distinctBy { it.id }
 						val isWebtoonNow = _uiState.value.readerMode == ReaderMode.WEBTOON
 						val grouped = buildAllLoadedChaptersGrouped(rawNext, isWebtoonNow)
+						var shiftedToIndex: Int? = null
 						_uiState.update { cur ->
 							val curChId = cur.currentChapterId
 							val curChCount = grouped.count { it.chapterId == curChId }
 							val curChStart = grouped.indexOfFirst { it.chapterId == curChId }.coerceAtLeast(0)
+							val curPage = cur.pages.getOrNull(cur.currentPageIndex)
+							val newIndex = curPage?.let { cp ->
+								grouped.indexOfFirst { it.id == cp.id && it.index == cp.index }
+							}?.takeIf { it >= 0 } ?: cur.currentPageIndex.coerceIn(0, (grouped.size - 1).coerceAtLeast(0))
+							if (newIndex != cur.currentPageIndex) {
+								shiftedToIndex = newIndex
+							}
 							cur.copy(
 								pages = grouped,
+								currentPageIndex = newIndex,
 								chapterStartGlobalIndex = curChStart,
 								chapterLogicalCount = curChCount,
 							)
 						}
+						shiftedToIndex?.let { _pagerJumpCommand.tryEmit(it) }
 						prebufferChapterHead(
 							nextChapter.id,
 							grouped.filter { it.chapterId == nextChapter.id }.take(2),
@@ -1124,7 +990,8 @@ class ReaderViewModel @Inject constructor(
 	fun toggleQuickUpscale() {
 		val state = _uiState.value
 		val isNeuralActive = state.isNeuralUpscaleEnabled && state.hasReadyNeuralModel
-		val isAnyActive = state.shaderConfig.isActive || isNeuralActive
+		val isWarmActive = state.colorFilter.isBookBackground
+		val isAnyActive = state.shaderConfig.isActive || isNeuralActive || isWarmActive
 		if (isAnyActive) {
 			rememberedQuickShaderConfig = state.shaderConfig
 			rememberedQuickNeuralEnabled = isNeuralActive
@@ -1145,6 +1012,9 @@ class ReaderViewModel @Inject constructor(
 					isNeuralUpscaleEnabled = false,
 					neuralRevision = if (wasNeuralEnabled) it.neuralRevision + 1 else it.neuralRevision,
 				)
+			}
+			if (isWarmActive) {
+				applyBedtimeWarmPreset(false)
 			}
 			toastManager.show("Upscale disabled")
 		} else {
@@ -1222,7 +1092,13 @@ class ReaderViewModel @Inject constructor(
 	}
 
 	fun selectNeuralModel(modelId: String) {
-		settings.neuralUpscaleModelId = modelId
+		val normalized = NeuralUpscaleModelManager.normalizeModelId(modelId)
+		settings.neuralUpscaleModelId = normalized
+		if (_uiState.value.readerMode == ReaderMode.WEBTOON) {
+			settings.neuralWebtoonDefaultModelId = normalized
+		} else {
+			settings.neuralMangaDefaultModelId = normalized
+		}
 		refreshNeuralUiState(bumpRevision = settings.isNeuralUpscaleEnabled)
 	}
 
@@ -1274,6 +1150,9 @@ class ReaderViewModel @Inject constructor(
 	) {
 		viewModelScope.launch(Dispatchers.IO) {
 			val selectedId = settings.neuralUpscaleModelId
+			val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
+			val ready = upscaleModelManager.resolveActiveReadyModel(isWebtoon = isWebtoon)?.first
+			val activeRowId = ready?.id ?: selectedId
 			val items = upscaleModelManager.catalog.map { entry ->
 				val file = upscaleModelManager.getModelFile(entry.id)
 				val bytes = file?.length() ?: entry.approxSizeBytes
@@ -1283,12 +1162,10 @@ class ReaderViewModel @Inject constructor(
 					subtitle = entry.subtitle,
 					isDownloadable = entry.downloadUrl != null,
 					isDownloaded = file != null,
-					isSelected = selectedId == entry.id,
+					isSelected = activeRowId == entry.id,
 					sizeLabel = formatCompactBytes(bytes),
 				)
 			}
-			val isWebtoon = _uiState.value.readerMode == ReaderMode.WEBTOON
-			val ready = upscaleModelManager.resolveActiveReadyModel(isWebtoon = isWebtoon)?.first
 			val cacheBytes = pageUpscaleEngine.computeCacheSizeBytes()
 			_uiState.update { state ->
 				state.copy(
@@ -1377,11 +1254,8 @@ class ReaderViewModel @Inject constructor(
 		}
 	}
 
-	private fun formatCompactBytes(bytes: Long): String {
-		if (bytes <= 0L) return "Custom"
-		val mb = bytes.toFloat() / (1024f * 1024f)
-		return if (mb >= 10f) "${mb.toInt()} MB" else String.format("%.1f MB", mb)
-	}
+	private fun formatCompactBytes(bytes: Long): String =
+		ReaderChapterSortHelper.formatCompactBytes(bytes)
 
 	fun onPauseReading() {
 		autosaveJob?.cancel()
@@ -1426,14 +1300,19 @@ class ReaderViewModel @Inject constructor(
 		}
 		activeDetails?.id?.let { statsCollector.onPauseOrClose(it) }
 		val shouldFlushProgress = isProgressDirty
+		val shouldRunAutoCleanup = settings.isAutoLocalChaptersCleanupEnabled
 		val shouldUnloadLlm = LocalLlmRamResidency.fromKey(settings.localLlmRamResidencyKey) == LocalLlmRamResidency.UNLOAD_IN_READER
 		CoroutineScope(SupervisorJob() + Dispatchers.IO + NonCancellable).launch {
 			if (shouldFlushProgress) {
 				persistProgressNow()
 			}
 			pageUpscaleEngine.onReaderClosed()
+			runCatching { pageOcrTranslationEngine.release() }
 			if (shouldUnloadLlm) {
 				runCatching { localLlmClient.unloadNow() }
+			}
+			if (shouldRunAutoCleanup) {
+				runCatching { LocalStorageCleanupWorker.enqueue(context) }
 			}
 		}
 		super.onCleared()
@@ -1593,9 +1472,9 @@ class ReaderViewModel @Inject constructor(
 		val state = _uiState.value
 		val page = targetPage ?: state.pages.getOrNull(state.currentPageIndex) ?: return
 		val safeTitle = state.title
-			.replace(Regex("[^A-Za-z0-9._ -]"), "")
+			.replace(SAVE_TITLE_STRIP_REGEX, "")
 			.trim()
-			.replace(Regex("\\s+"), "_")
+			.replace(WHITESPACE_COLLAPSE_REGEX, "_")
 			.take(36)
 			.ifBlank { "Nemuri" }
 		val pageNum = page.index + 1
@@ -1964,14 +1843,16 @@ class ReaderViewModel @Inject constructor(
 		spotOcrJob?.cancel()
 		spotOcrJob = viewModelScope.launch(Dispatchers.IO) {
 			_uiState.update { it.copy(isTranslatingSpot = true) }
-			val bmp = decodePageBitmap(page)
-			if (bmp == null) {
+			val decodedPair = decodeSpotRegionBitmap(page, normRect)
+			if (decodedPair == null) {
 				_uiState.update { it.copy(isTranslatingSpot = false) }
 				toastManager.show("Page not ready for OCR")
 				return@launch
 			}
+			val (bmp, effectiveNormRect) = decodedPair
 			try {
-				val res = pageOcrTranslationEngine.translateRegion(bmp, normRect)
+				val locale = _uiState.value.manga?.source?.getLocale()?.language
+				val res = pageOcrTranslationEngine.translateRegion(bmp, effectiveNormRect, sourceLocale = locale)
 				val current = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)
 				if (current?.id == page.id) {
 					_uiState.update { it.copy(isTranslatingSpot = false, spotOcrTranslation = res) }
@@ -2012,7 +1893,13 @@ class ReaderViewModel @Inject constructor(
 				return@launch
 			}
 			try {
-				val res = pageOcrTranslationEngine.translateFullPage(page.chapterId, page.index, bmp)
+				val locale = _uiState.value.manga?.source?.getLocale()?.language
+				val res = pageOcrTranslationEngine.translateFullPage(
+					page.chapterId,
+					page.index,
+					bmp,
+					sourceLocale = locale,
+				)
 				val current = _uiState.value.pages.getOrNull(_uiState.value.currentPageIndex)
 				if (current?.id == page.id) {
 					_uiState.update {
@@ -2046,9 +1933,23 @@ class ReaderViewModel @Inject constructor(
 			val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 			BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
 			var sample = 1
-			val maxDim = 2048
-			while ((bounds.outWidth / sample) > maxDim || (bounds.outHeight / sample) > maxDim) {
-				sample *= 2
+			val maxWidth = 2048
+			val maxPixels = 6_000_000L
+			val hardMaxPixels = 12_000_000L
+			val minReadableWidth = bounds.outWidth.coerceAtMost(720)
+			while (bounds.outWidth > 0 && bounds.outHeight > 0) {
+				val w = (bounds.outWidth / sample).coerceAtLeast(1)
+				val h = (bounds.outHeight / sample).coerceAtLeast(1)
+				val px = w.toLong() * h.toLong()
+				val nextW = bounds.outWidth / (sample * 2)
+				val mustShrinkForWidth = w > maxWidth
+				val mustShrinkForHardPixels = px > hardMaxPixels
+				val shouldShrinkForPixels = px > maxPixels && nextW >= minReadableWidth
+				if (mustShrinkForWidth || mustShrinkForHardPixels || shouldShrinkForPixels) {
+					sample *= 2
+				} else {
+					break
+				}
 			}
 			BitmapFactory.decodeByteArray(
 				bytes,
@@ -2057,6 +1958,69 @@ class ReaderViewModel @Inject constructor(
 				BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) },
 			)
 		}.getOrNull()
+	}
+
+	private suspend fun decodeSpotRegionBitmap(
+		page: ReaderPage,
+		normRect: NormalizedRectF,
+	): Pair<Bitmap, NormalizedRectF>? = withContext(Dispatchers.IO) {
+		val (bytes, _, _) = runCatchingCancellable { readExportablePageBytes(page) }.getOrNull()
+			?: return@withContext null
+		val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+		BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+		val outW = bounds.outWidth
+		val outH = bounds.outHeight
+		if (outW > 0 && outH > 0) {
+			val l = normRect.left.coerceIn(0f, 1f)
+			val t = normRect.top.coerceIn(0f, 1f)
+			val r = normRect.right.coerceIn(l, 1f)
+			val b = normRect.bottom.coerceIn(t, 1f)
+			val margin = 0.04f
+			val padLeft = (l - margin).coerceIn(0f, 1f)
+			val padTop = (t - margin).coerceIn(0f, 1f)
+			val padRight = (r + margin).coerceIn(padLeft, 1f)
+			val padBottom = (b + margin).coerceIn(padTop, 1f)
+			val pxLeft = (padLeft * outW).toInt().coerceIn(0, outW - 1)
+			val pxTop = (padTop * outH).toInt().coerceIn(0, outH - 1)
+			val pxRight = (padRight * outW).toInt().coerceIn(pxLeft + 1, outW)
+			val pxBottom = (padBottom * outH).toInt().coerceIn(pxTop + 1, outH)
+			val regionW = pxRight - pxLeft
+			val regionH = pxBottom - pxTop
+			if (regionW >= 16 && regionH >= 16) {
+				var decoder: BitmapRegionDecoder? = null
+				try {
+					val regionDecoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+						BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
+					} else {
+						@Suppress("DEPRECATION")
+						BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+					}
+					decoder = regionDecoder
+					var cropSample = 1
+					while ((regionW / cropSample) > 2048 || (regionH / cropSample) > 2048) {
+						cropSample *= 2
+					}
+					val opts = BitmapFactory.Options().apply { inSampleSize = cropSample.coerceAtLeast(1) }
+					val cropBmp = regionDecoder.decodeRegion(Rect(pxLeft, pxTop, pxRight, pxBottom), opts)
+					if (cropBmp != null) {
+						val padW = (padRight - padLeft).coerceAtLeast(1e-4f)
+						val padH = (padBottom - padTop).coerceAtLeast(1e-4f)
+						val adjusted = NormalizedRectF(
+							left = ((l - padLeft) / padW).coerceIn(0f, 1f),
+							top = ((t - padTop) / padH).coerceIn(0f, 1f),
+							right = ((r - padLeft) / padW).coerceIn(0f, 1f),
+							bottom = ((b - padTop) / padH).coerceIn(0f, 1f),
+						)
+						return@withContext cropBmp to adjusted
+					}
+				} catch (_: Throwable) {
+					// Fall back to full page decode below if codec does not support region decoding.
+				} finally {
+					runCatching { decoder?.recycle() }
+				}
+			}
+		}
+		decodePageBitmap(page)?.let { it to normRect }
 	}
 
 	suspend fun loadRawPage(page: ReaderPage, force: Boolean = false): Result<Pair<Uri, Rect?>> =
@@ -2164,8 +2128,8 @@ class ReaderViewModel @Inject constructor(
 					autoSwitchToWebtoonOnSliceDetected()
 				}
 			}
-			if (prevSize == null) {
-				_uiState.update { it.copy(boundsRevision = it.boundsRevision + 1) }
+			if (prevSize == null && _uiState.value.readerMode != ReaderMode.WEBTOON) {
+				_boundsRevision.update { it + 1 }
 			}
 		}
 		return uri to bounds
@@ -2243,12 +2207,6 @@ class ReaderViewModel @Inject constructor(
 		_pagerJumpCommand.tryEmit(newGlobalIdx)
 	}
 
-	fun flushProgress() {
-		viewModelScope.launch(Dispatchers.IO + NonCancellable) {
-			persistProgressNow()
-		}
-	}
-
 	private suspend fun persistProgressNow() {
 		val state = _uiState.value
 		val manga = activeDetails?.toManga() ?: state.manga ?: return
@@ -2319,7 +2277,8 @@ class ReaderViewModel @Inject constructor(
 					activeMangaFlow.value = manga
 					MangaTransferCache.put(manga)
 					effectiveIncognito = extraIncognito || settings.isIncognitoModeEnabled(manga.isNsfw())
-					val savedColorFilter = runCatchingCancellable { mangaDataRepository.getColorFilter(manga.id) }.getOrNull()
+					val perMangaColorFilter = runCatchingCancellable { mangaDataRepository.getColorFilter(manga.id) }.getOrNull()
+					val savedColorFilter = perMangaColorFilter
 						?: settings.readerColorFilter
 						?: ReaderColorFilter.EMPTY
 					val restoredWarmth = when {
@@ -2344,6 +2303,7 @@ class ReaderViewModel @Inject constructor(
 					_uiState.update {
 						it.copy(
 							colorFilter = savedColorFilter,
+							hasPerMangaColorFilter = perMangaColorFilter != null,
 							colorWarmth = restoredWarmth,
 							chapterSortMode = effectiveSortMode,
 							coverGradientColors = coverGradient,
@@ -2397,6 +2357,8 @@ class ReaderViewModel @Inject constructor(
 						errorMessage = e.getDisplayMessage(context.resources),
 					)
 				}
+			} catch (e: kotlinx.coroutines.CancellationException) {
+				throw e
 			} catch (e: Throwable) {
 				val challenge = e.toWebViewChallengeAction(
 					fallbackUrl = cachedManga?.publicUrl ?: activeDetails?.sourceManga?.publicUrl,
@@ -2509,6 +2471,10 @@ class ReaderViewModel @Inject constructor(
 					}
 					val rawChapterList = rawSnapshot.filter { it.chapterId == chapter.id }.map { it.toMangaPage() }
 					rawPagesByChapter[chapter.id] = rawChapterList
+					if (rawPagesByChapter.size > 8) {
+						val activeChapterIds = rawSnapshot.mapTo(HashSet()) { it.chapterId }
+						rawPagesByChapter.keys.retainAll { it in activeChapterIds || it == chapter.id }
+					}
 					val snapshot = buildAllLoadedChaptersGrouped(rawSnapshot, isWebtoon = resolvedMode == ReaderMode.WEBTOON)
 
 					val firstIndexOfChapter = snapshot.indexOfFirst { it.chapterId == chapter.id }.coerceAtLeast(0)
@@ -2570,6 +2536,8 @@ class ReaderViewModel @Inject constructor(
 						errorMessage = e.getDisplayMessage(context.resources),
 					)
 				}
+			} catch (e: kotlinx.coroutines.CancellationException) {
+				throw e
 			} catch (e: Throwable) {
 				val challenge = e.toWebViewChallengeAction(
 					fallbackUrl = manga.publicUrl,
@@ -2666,134 +2634,8 @@ class ReaderViewModel @Inject constructor(
 		mangaRepositoryFactory.create(chapter.source).getChapterHtml(chapter).orEmpty()
 	}
 
-	private fun parseHtmlToBlocks(rawHtml: String, chapterUrl: String): List<NovelBlock> {
-		if (rawHtml.isBlank()) {
-			return listOf(NovelBlock.Paragraph("empty", "Chapter content is empty."))
-		}
-		val cleaned = rawHtml
-			.replace(Regex("(?is)<!--.*?-->"), "")
-			.replace(Regex("(?is)<(head|style|script|title)[^>]*>.*?</\\1>"), "")
-
-		val body = Regex("(?is)<body[^>]*>(.*?)</body>").find(cleaned)?.groupValues?.get(1) ?: cleaned
-
-		val baseZipUrl = chapterUrl.toUri().takeIf {
-			it.isZipUri() || chapterUrl.substringBefore('#').endsWith(".epub", ignoreCase = true)
-		}
-		val zipPath = baseZipUrl?.let {
-			it.path?.takeIf { p -> p.isNotBlank() } ?: it.schemeSpecificPart.substringBefore('#').removePrefix("//")
-		}
-		val entryDir = baseZipUrl?.fragment?.removePrefix("/")?.substringBeforeLast('/', "")
-
-		val result = ArrayList<NovelBlock>()
-		val blockPattern = Regex(
-			"(?is)<(h[1-6]|p|blockquote|li|pre|div)[^>]*>(.*?)</\\1>|<hr[^>]*/?>|<img[^>]+src\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>|<image[^>]+(?:xlink:href|href)\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>",
-		)
-
-		var lastIndex = 0
-		var seq = 0
-		for (match in blockPattern.findAll(body)) {
-			val prefixRaw = body.substring(lastIndex, match.range.first)
-			val prefixText = htmlToPlain(prefixRaw)
-			if (prefixText.isNotBlank()) {
-				prefixText.split(Regex("\\n{2,}")).forEach { part ->
-					val trimmed = part.trim()
-					if (trimmed.isNotEmpty()) {
-						result.add(NovelBlock.Paragraph("p_${seq++}", trimmed))
-					}
-				}
-			}
-			lastIndex = match.range.last + 1
-
-			val whole = match.value.lowercase()
-			when {
-				whole.startsWith("<hr") -> result.add(NovelBlock.Divider("hr_${seq++}"))
-				whole.startsWith("<img") || whole.startsWith("<image") -> {
-					val src = (match.groupValues.getOrNull(3)?.takeIf { it.isNotBlank() }
-						?: match.groupValues.getOrNull(4)?.takeIf { it.isNotBlank() })
-					if (!src.isNullOrBlank()) {
-						val resolvedSrc = resolveAssetUrl(src, zipPath, entryDir)
-						if (resolvedSrc != null) {
-							result.add(NovelBlock.Image("img_${seq++}", resolvedSrc))
-						}
-					}
-				}
-				else -> {
-					val tag = match.groupValues[1].lowercase()
-					val inner = match.groupValues[2]
-					// Also extract nested <img> inside <p> / <div>
-					val nestedImg = Regex("(?is)<img[^>]+src\\s*=\\s*[\"']([^\"']+)[\"']").find(inner)
-					if (nestedImg != null) {
-						val resolved = resolveAssetUrl(nestedImg.groupValues[1], zipPath, entryDir)
-						if (resolved != null) {
-							result.add(NovelBlock.Image("img_${seq++}", resolved))
-						}
-					}
-					val text = htmlToPlain(inner)
-					if (text.isNotBlank()) {
-						if (tag.startsWith("h")) {
-							val level = tag.drop(1).toIntOrNull()?.coerceIn(1, 6) ?: 2
-							result.add(NovelBlock.Heading("h_${seq++}", text, level))
-						} else {
-							result.add(NovelBlock.Paragraph("p_${seq++}", text))
-						}
-					}
-				}
-			}
-		}
-
-		if (lastIndex < body.length) {
-			val tailText = htmlToPlain(body.substring(lastIndex))
-			if (tailText.isNotBlank()) {
-				tailText.split(Regex("\\n{2,}")).forEach { part ->
-					val trimmed = part.trim()
-					if (trimmed.isNotEmpty()) {
-						result.add(NovelBlock.Paragraph("p_${seq++}", trimmed))
-					}
-				}
-			}
-		}
-
-		return if (result.isEmpty()) {
-			val plain = htmlToPlain(body)
-			if (plain.isBlank()) {
-				listOf(NovelBlock.Paragraph("empty", "Chapter has no readable text."))
-			} else {
-				plain.split(Regex("\\n{2,}")).mapIndexed { i, p -> NovelBlock.Paragraph("p_$i", p.trim()) }
-			}
-		} else {
-			result
-		}
-	}
-
-	private fun htmlToPlain(fragment: String): String {
-		if (fragment.isBlank()) return ""
-		return HtmlCompat.fromHtml(fragment, HtmlCompat.FROM_HTML_MODE_COMPACT)
-			.toString()
-			.replace('\u00A0', ' ')
-			.replace(Regex("[ \t]+\\n"), "\n")
-			.replace(Regex("\\n{3,}"), "\n\n")
-			.trim()
-	}
-
-	private fun resolveAssetUrl(src: String, zipPath: String?, entryDir: String?): String? {
-		if (src.startsWith("http://", ignoreCase = true) || src.startsWith("https://", ignoreCase = true)) {
-			return src
-		}
-		if (zipPath == null) return null
-		val segments = ArrayList<String>()
-		if (!entryDir.isNullOrEmpty() && !src.startsWith('/')) {
-			segments.addAll(entryDir.split('/'))
-		}
-		src.substringBefore('#').trimStart('/').split('/').forEach { part ->
-			when (part) {
-				"", "." -> Unit
-				".." -> segments.removeLastOrNull()
-				else -> segments.add(part)
-			}
-		}
-		val resolvedPath = segments.joinToString("/")
-		return if (resolvedPath.isNotEmpty()) "file+zip://$zipPath#$resolvedPath" else null
-	}
+	private fun parseHtmlToBlocks(rawHtml: String, chapterUrl: String): List<NovelBlock> =
+		NovelHtmlParser.parseHtmlToBlocks(rawHtml, chapterUrl)
 
 	private fun stateHasChapterAfter(pages: List<ReaderPage>, index: Int): Boolean {
 		val currentId = pages.getOrNull(index)?.chapterId ?: return false
@@ -2808,5 +2650,7 @@ class ReaderViewModel @Inject constructor(
 	private companion object {
 		const val DEFAULT_WARMTH_LEVEL = 0.45f
 		const val WARMTH_SYNC_THRESHOLD = 0.05f
+		val SAVE_TITLE_STRIP_REGEX = Regex("[^A-Za-z0-9._ -]")
+		val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
 	}
 }

@@ -11,18 +11,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.ai.domain.LibraryResonanceHit
 import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
@@ -50,6 +54,8 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaState
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.koitharu.kotatsu.tracker.work.TrackWorker
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.crosswalk.SmartAliasHelper
 import org.nemuri.app.ui.components.NemuriToastManager
 import javax.inject.Inject
 
@@ -71,6 +77,7 @@ data class LibraryMangaItem(
 	val isCaughtUp: Boolean,
 	val isDownloaded: Boolean,
 	val resonanceMatchPercent: Int? = null,
+	val tagsSummary: String? = null,
 )
 
 @Immutable
@@ -79,6 +86,7 @@ data class LibraryUiState(
 	val categoryCounts: Map<Long, Int> = emptyMap(),
 	val selectedCategoryId: Long = LibraryViewModel.ALL_CATEGORIES_ID,
 	val items: List<LibraryMangaItem> = emptyList(),
+	val itemsByCategory: Map<Long, List<LibraryMangaItem>> = emptyMap(),
 	val totalLibraryCount: Int = 0,
 	val query: String = "",
 	val isResonanceSearchActive: Boolean = false,
@@ -123,8 +131,15 @@ private data class LibrarySupplementary(
 	val newChaptersByManga: Map<Long, Int>,
 	val downloadedIds: Set<Long>,
 	val isTrackerRunning: Boolean,
+	val aliasesByManga: Map<Long, List<String>> = emptyMap(),
 )
 
+private data class LibraryCategoryCache(
+	val signature: Int = 0,
+	val itemsByCategory: Map<Long, List<LibraryMangaItem>> = emptyMap(),
+)
+
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
 	@ApplicationContext private val context: Context,
@@ -136,6 +151,7 @@ class LibraryViewModel @Inject constructor(
 	private val trackScheduler: TrackWorker.Scheduler,
 	private val appUpdateRepository: AppUpdateRepository,
 	private val storyResonanceUseCase: StoryResonanceUseCase,
+	private val crosswalkResolver: CrosswalkResolver,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -143,11 +159,13 @@ class LibraryViewModel @Inject constructor(
 	private val controls = MutableStateFlow(LibraryControls())
 	private val selectedIdsFlow = MutableStateFlow<Set<Long>>(emptySet())
 	private val resonanceHitsFlow = MutableStateFlow<Map<Long, LibraryResonanceHit>>(emptyMap())
+	private val categoryCacheFlow = MutableStateFlow(LibraryCategoryCache())
+	private var prewarmNeighborsJob: kotlinx.coroutines.Job? = null
+
+	@Volatile
+	private var latestLibrarySnapshot: List<Manga>? = null
 
 	init {
-		viewModelScope.launch(Dispatchers.IO) {
-			appUpdateRepository.fetchUpdate(force = false)
-		}
 		viewModelScope.launch(Dispatchers.IO) {
 			val resonanceEnabledFlow = settings.observeChanges()
 				.filter { it == null || it == AppSettings.KEY_AI_RESONANCE_ENABLED }
@@ -158,12 +176,12 @@ class LibraryViewModel @Inject constructor(
 				controls.map { it.query.trim() }.distinctUntilChanged().debounce(240L),
 				resonanceEnabledFlow,
 			) { q, enabled -> q to enabled }
-				.collect { (q, enabled) ->
-					if (!enabled || q.length < 3 || (!q.contains(' ') && q.length < 6)) {
+				.collectLatest { (q, enabled) ->
+					if (!enabled || q.length < 3) {
 						resonanceHitsFlow.value = emptyMap()
 					} else {
 						val hits = runCatching {
-							storyResonanceUseCase.searchLibraryByResonance(q)
+							storyResonanceUseCase.searchLibraryByResonance(q, librarySnapshot = latestLibrarySnapshot)
 						}.getOrDefault(emptyList())
 						resonanceHitsFlow.value = hits.associateBy { it.manga.id }
 					}
@@ -223,8 +241,11 @@ class LibraryViewModel @Inject constructor(
 			.map { rows -> rows.associate { it.mangaId to it.chaptersNew } },
 		db.getLocalMangaIndexDao().observeAllMangaIds()
 			.map { ids -> ids.toHashSet() },
-		trackScheduler.observeIsRunning(),
-	) { (categories, totalCount, catCounts), progress, newChapters, downloaded, running ->
+		combine(
+			trackScheduler.observeIsRunning(),
+			crosswalkResolver.observeLibrarySearchAliasMap(),
+		) { running, aliases -> running to aliases },
+	) { (categories, totalCount, catCounts), progress, newChapters, downloaded, (running, aliases) ->
 		LibrarySupplementary(
 			categories = categories,
 			categoryCounts = catCounts,
@@ -233,48 +254,53 @@ class LibraryViewModel @Inject constructor(
 			newChaptersByManga = newChapters,
 			downloadedIds = downloaded,
 			isTrackerRunning = running,
+			aliasesByManga = aliases,
 		)
 	}.shareIn(
 		scope = viewModelScope,
-		started = SharingStarted.WhileSubscribed(5_000L),
+		started = SharingStarted.WhileSubscribed(60_000L),
 		replay = 1,
 	)
 
-	private val mangaListFlow = combine(controls, prefsFlow, supplementaryFlow) { ctrl, prefs, supp ->
-		val effectiveCatId = resolveCategoryId(ctrl.categoryId, supp.categories, prefs.showAllTab)
-		val catSort = supp.categories.firstOrNull { it.id == effectiveCatId }?.order ?: prefs.allSortOrder
-		val filterSet = setOfNotNull(ctrl.quickFilter.option)
-		Triple(effectiveCatId, catSort, filterSet)
-	}.distinctUntilChanged().flatMapLatest { (catId, order, filterSet) ->
-		if (catId == ALL_CATEGORIES_ID) {
-			favouritesRepository.observeAll(order, filterSet, Int.MAX_VALUE)
-		} else {
-			favouritesRepository.observeAll(catId, order, filterSet, Int.MAX_VALUE)
-		}
+	private fun computeCacheSignature(
+		supp: LibrarySupplementary,
+		prefs: LibraryPrefSnapshot,
+		ctrl: LibraryControls,
+		resonanceHits: Map<Long, LibraryResonanceHit>,
+	): Int {
+		var result = ctrl.query.trim().hashCode()
+		result = 31 * result + ctrl.quickFilter.hashCode()
+		result = 31 * result + prefs.allSortOrder.hashCode()
+		result = 31 * result + supp.categories.hashCode()
+		result = 31 * result + supp.progressByManga.hashCode()
+		result = 31 * result + supp.newChaptersByManga.hashCode()
+		result = 31 * result + supp.downloadedIds.hashCode()
+		result = 31 * result + supp.aliasesByManga.hashCode()
+		result = 31 * result + resonanceHits.hashCode()
+		return result
 	}
 
-	private val mappedStateFlow = combine(
-		combine(mangaListFlow, supplementaryFlow, prefsFlow) { list, supp, prefs ->
-			Triple(list, supp, prefs)
-		},
-		controls,
-		resonanceHitsFlow,
-	) { (list, supp, prefs), ctrl, resonanceHits ->
-		val effectiveCatId = resolveCategoryId(ctrl.categoryId, supp.categories, prefs.showAllTab)
-		val effectiveSort = supp.categories.firstOrNull { it.id == effectiveCatId }?.order ?: prefs.allSortOrder
-		val q = ctrl.query.trim()
-		val hasResonanceMatches = q.isNotEmpty() && resonanceHits.isNotEmpty()
+	private fun mapLibraryItems(
+		list: List<Manga>,
+		supp: LibrarySupplementary,
+		queryTrimmed: String,
+		resonanceHits: Map<Long, LibraryResonanceHit>,
+	): Pair<List<LibraryMangaItem>, Boolean> {
+		val hasResonanceMatches = queryTrimmed.isNotEmpty() && resonanceHits.isNotEmpty()
 		val filtered = list.filter { manga ->
-			q.isEmpty() ||
-				manga.title.contains(q, ignoreCase = true) ||
-				manga.altTitles.any { it.contains(q, ignoreCase = true) } ||
-				manga.authors.any { it.contains(q, ignoreCase = true) } ||
-				manga.tags.any { it.title.contains(q, ignoreCase = true) } ||
+			SmartAliasHelper.matchesQueryLocally(
+				query = queryTrimmed,
+				title = manga.title,
+				altTitles = manga.altTitles,
+				extraAliases = supp.aliasesByManga[manga.id].orEmpty(),
+			) ||
+				manga.authors.any { it.contains(queryTrimmed, ignoreCase = true) } ||
+				manga.tags.any { it.title.contains(queryTrimmed, ignoreCase = true) } ||
 				manga.id in resonanceHits
 		}
 		val orderedList = if (hasResonanceMatches) {
 			filtered.sortedByDescending { manga ->
-				val directBoost = if (manga.title.contains(q, ignoreCase = true)) 1_000 else 0
+				val directBoost = if (manga.title.contains(queryTrimmed, ignoreCase = true)) 1_000 else 0
 				directBoost + (resonanceHits[manga.id]?.matchPercent ?: 0)
 			}
 		} else {
@@ -294,14 +320,115 @@ class LibraryViewModel @Inject constructor(
 				isCaughtUp = unread == 0 && ReadingProgress.isCompleted(pct),
 				isDownloaded = manga.id in supp.downloadedIds,
 				resonanceMatchPercent = resonanceHits[manga.id]?.matchPercent,
+				tagsSummary = manga.tags.take(3).joinToString(" • ") { it.title }.takeIf { it.isNotBlank() },
 			)
 		}
+		return mapped to hasResonanceMatches
+	}
+
+	private fun scheduleNeighborPrewarm(
+		ctrl: LibraryControls,
+		prefs: LibraryPrefSnapshot,
+		supp: LibrarySupplementary,
+		resHits: Map<Long, LibraryResonanceHit>,
+		effectiveCatId: Long,
+		signature: Int,
+	) {
+		val orderedIds = buildList {
+			if (prefs.showAllTab || supp.categories.isEmpty()) add(ALL_CATEGORIES_ID)
+			supp.categories.forEach { add(it.id) }
+		}
+		if (orderedIds.size <= 1) return
+		val curIdx = orderedIds.indexOf(effectiveCatId).coerceAtLeast(0)
+		val targets = buildSet {
+			orderedIds.getOrNull(curIdx - 1)?.let(::add)
+			orderedIds.getOrNull(curIdx + 1)?.let(::add)
+			if (ALL_CATEGORIES_ID in orderedIds) add(ALL_CATEGORIES_ID)
+			remove(effectiveCatId)
+		}
+		val filterSet = setOfNotNull(ctrl.quickFilter.option)
+		val q = ctrl.query.trim()
+		val uncachedTargets = targets.filter { targetId ->
+			val existing = categoryCacheFlow.value
+			existing.signature != signature || targetId !in existing.itemsByCategory
+		}
+		if (uncachedTargets.isEmpty()) return
+		prewarmNeighborsJob?.cancel()
+		prewarmNeighborsJob = viewModelScope.launch(Dispatchers.IO) {
+			for (targetId in uncachedTargets) {
+				val existing = categoryCacheFlow.value
+				if (existing.signature == signature && targetId in existing.itemsByCategory) continue
+				val order = supp.categories.firstOrNull { it.id == targetId }?.order ?: prefs.allSortOrder
+				val targetList = runCatching {
+					if (targetId == ALL_CATEGORIES_ID) {
+						favouritesRepository.observeAll(order, filterSet, Int.MAX_VALUE).first()
+					} else {
+						favouritesRepository.observeAll(targetId, order, filterSet, Int.MAX_VALUE).first()
+					}
+				}.getOrNull() ?: continue
+				val (mapped, _) = mapLibraryItems(targetList, supp, q, resHits)
+				categoryCacheFlow.update { prev ->
+					if (prev.signature != signature) prev
+					else prev.copy(itemsByCategory = prev.itemsByCategory + (targetId to mapped))
+				}
+			}
+		}
+	}
+
+	private val mangaListFlow = combine(controls, prefsFlow, supplementaryFlow) { ctrl, prefs, supp ->
+		val effectiveCatId = resolveCategoryId(ctrl.categoryId, supp.categories, prefs.showAllTab)
+		val catSort = supp.categories.firstOrNull { it.id == effectiveCatId }?.order ?: prefs.allSortOrder
+		val filterSet = setOfNotNull(ctrl.quickFilter.option)
+		Triple(effectiveCatId, catSort, filterSet)
+	}.distinctUntilChanged().flatMapLatest { (catId, order, filterSet) ->
+		val flow = if (catId == ALL_CATEGORIES_ID) {
+			favouritesRepository.observeAll(order, filterSet, Int.MAX_VALUE)
+		} else {
+			favouritesRepository.observeAll(catId, order, filterSet, Int.MAX_VALUE)
+		}
+		flow.map { list -> catId to list }
+	}
+
+	private val mappedStateFlow = combine(
+		combine(mangaListFlow.onEach { (_, list) -> latestLibrarySnapshot = list }, supplementaryFlow, prefsFlow) { (fetchedCatId, list), supp, prefs ->
+			Triple(fetchedCatId to list, supp, prefs)
+		},
+		controls,
+		resonanceHitsFlow,
+	) { (fetchedPair, supp, prefs), ctrl, resonanceHits ->
+		val (fetchedCatId, list) = fetchedPair
+		val effectiveCatId = resolveCategoryId(ctrl.categoryId, supp.categories, prefs.showAllTab)
+		val effectiveSort = supp.categories.firstOrNull { it.id == effectiveCatId }?.order ?: prefs.allSortOrder
+		val q = ctrl.query.trim()
+		val signature = computeCacheSignature(supp, prefs, ctrl, resonanceHits)
+		val (fetchedMapped, hasResonanceMatches) = mapLibraryItems(list, supp, q, resonanceHits)
+		val updatedCache = categoryCacheFlow.updateAndGet { prev ->
+			val base = if (prev.signature == signature) prev.itemsByCategory else emptyMap()
+			prev.copy(
+				signature = signature,
+				itemsByCategory = base + (fetchedCatId to fetchedMapped),
+			)
+		}
+		val displayItems = if (fetchedCatId == effectiveCatId) {
+			fetchedMapped
+		} else {
+			updatedCache.itemsByCategory[effectiveCatId] ?: emptyList()
+		}
+		scheduleNeighborPrewarm(
+			ctrl = ctrl,
+			prefs = prefs,
+			supp = supp,
+			resHits = resonanceHits,
+			effectiveCatId = effectiveCatId,
+			signature = signature,
+		)
 
 		LibraryUiState(
 			categories = supp.categories,
 			categoryCounts = supp.categoryCounts,
 			selectedCategoryId = effectiveCatId,
-			items = mapped,
+			items = displayItems,
+			itemsByCategory = updatedCache.itemsByCategory,
 			totalLibraryCount = supp.totalLibraryCount,
 			query = ctrl.query,
 			isResonanceSearchActive = hasResonanceMatches,
@@ -311,16 +438,18 @@ class LibraryViewModel @Inject constructor(
 			sortOrder = effectiveSort,
 			isTrackerRunning = supp.isTrackerRunning,
 			showAllCategoryTab = prefs.showAllTab,
-			isLoaded = true,
+			isLoaded = fetchedCatId == effectiveCatId || effectiveCatId in updatedCache.itemsByCategory,
 		)
 	}.flowOn(Dispatchers.IO)
 
 	val uiState: StateFlow<LibraryUiState> = combine(
 		mappedStateFlow,
+		categoryCacheFlow,
 		selectedIdsFlow,
 		updateFlow,
-	) { base, selected, upd ->
+	) { base, cache, selected, upd ->
 		base.copy(
+			itemsByCategory = cache.itemsByCategory,
 			selectedIds = selected,
 			availableUpdate = upd.availableUpdate,
 			isDownloadingUpdate = upd.isDownloading,
@@ -328,7 +457,7 @@ class LibraryViewModel @Inject constructor(
 		)
 	}.stateIn(
 			scope = viewModelScope,
-			started = SharingStarted.WhileSubscribed(5_000L),
+			started = SharingStarted.WhileSubscribed(60_000L),
 			initialValue = LibraryUiState(
 				listMode = settings.favoritesListMode,
 				gridColumns = gridColumnsFromPref(settings.gridSize),
@@ -347,6 +476,10 @@ class LibraryViewModel @Inject constructor(
 				toastManager.show(err.localizedMessage ?: "Failed to download update")
 			}
 		}
+	}
+
+	fun openAvailableUpdatePrompt() {
+		uiState.value.availableUpdate?.let(appUpdateRepository::openUpdatePrompt)
 	}
 
 	fun dismissAvailableUpdate() {

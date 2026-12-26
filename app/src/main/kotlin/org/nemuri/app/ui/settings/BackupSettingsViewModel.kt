@@ -7,7 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,7 +26,11 @@ import org.koitharu.kotatsu.backup.local.domain.BackupSection
 import org.koitharu.kotatsu.backup.local.domain.BackupUtils
 import org.koitharu.kotatsu.backup.local.domain.ExternalBackupStorage
 import org.koitharu.kotatsu.backup.local.ui.periodical.PeriodicalBackupWorker
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceManager
+import org.koitharu.kotatsu.core.db.SafetyBackupEntry
 import org.koitharu.kotatsu.core.prefs.AppSettings
+import org.koitharu.kotatsu.kotatsumigration.domain.KotatsuMigrationUseCase
+import org.koitharu.kotatsu.kotatsumigration.ui.KotatsuMigrationService
 import org.nemuri.app.ui.components.NemuriToastManager
 import java.io.IOException
 import java.util.zip.ZipInputStream
@@ -32,11 +38,13 @@ import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Provider
 
+@androidx.compose.runtime.Immutable
 data class MihonBackupPreview(
 	val uri: Uri,
 	val report: MihonBackupManager.RestoreReport,
 )
 
+@androidx.compose.runtime.Immutable
 data class BackupSettingsUiState(
 	val isWorking: Boolean = false,
 	val workingMessage: String? = null,
@@ -50,6 +58,7 @@ data class BackupSettingsUiState(
 	val periodicalFrequencyIndex: Int = 3,
 	val isPeriodicalTrimEnabled: Boolean = true,
 	val periodicalKeepCount: Int = 10,
+	val safetyBackups: List<SafetyBackupEntry> = emptyList(),
 )
 
 @HiltViewModel
@@ -61,6 +70,8 @@ class BackupSettingsViewModel @Inject constructor(
 	private val mihonBackupExporterProvider: Provider<MihonBackupExporter>,
 	private val externalBackupStorageProvider: Provider<ExternalBackupStorage>,
 	private val periodicalBackupScheduler: PeriodicalBackupWorker.Scheduler,
+	private val kotatsuMigrationUseCaseProvider: Provider<KotatsuMigrationUseCase>,
+	private val databaseMaintenanceManager: DatabaseMaintenanceManager,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
@@ -75,11 +86,92 @@ class BackupSettingsViewModel @Inject constructor(
 	)
 
 	private val workingState = MutableStateFlow(WorkingState())
+	private val safetyBackupsFlow = MutableStateFlow<List<SafetyBackupEntry>>(emptyList())
+	private var activeBackupJob: Job? = null
+
+	init {
+		refreshSafetyBackups()
+	}
+
+	fun refreshSafetyBackups() {
+		viewModelScope.launch(Dispatchers.IO) {
+			safetyBackupsFlow.value = databaseMaintenanceManager.listSafetyBackups()
+		}
+	}
+
+	fun beginSafetyBackupRestore(entry: SafetyBackupEntry) {
+		beginNemuriRestore(Uri.fromFile(entry.file))
+	}
+
+	fun exportSafetyBackup(entry: SafetyBackupEntry, destinationUri: Uri) {
+		if (workingState.value.isWorking) return
+		activeBackupJob = viewModelScope.launch {
+			workingState.value = workingState.value.copy(
+				isWorking = true,
+				workingMessage = "Exporting safety backup…",
+				progressFraction = null,
+			)
+			val result = runCatching {
+				withContext(Dispatchers.IO) {
+					val output = context.contentResolver.openOutputStream(destinationUri)
+						?: throw IOException("Could not open destination file")
+					entry.file.inputStream().use { input ->
+						output.use { out -> input.copyTo(out) }
+					}
+				}
+			}
+			result.onSuccess {
+				workingState.value = workingState.value.copy(
+					isWorking = false,
+					workingMessage = null,
+					progressFraction = null,
+					lastSummary = "Safety backup exported (${entry.name}).",
+					isErrorSummary = false,
+				)
+				toastManager.show("Safety backup exported")
+			}.onFailure { err ->
+				if (err is CancellationException) throw err
+				val msg = err.localizedMessage ?: "Failed to export safety backup"
+				workingState.value = workingState.value.copy(
+					isWorking = false,
+					workingMessage = null,
+					progressFraction = null,
+					lastSummary = msg,
+					isErrorSummary = true,
+				)
+				toastManager.show(msg)
+			}
+		}
+	}
+
+	fun deleteSafetyBackup(entry: SafetyBackupEntry) {
+		viewModelScope.launch(Dispatchers.IO) {
+			val deleted = databaseMaintenanceManager.deleteSafetyBackup(entry.file)
+			safetyBackupsFlow.value = databaseMaintenanceManager.listSafetyBackups()
+			toastManager.show(
+				if (deleted) "Deleted safety backup" else "Could not delete safety backup",
+			)
+		}
+	}
+
+	fun cancelActiveOperation() {
+		activeBackupJob?.cancel()
+		activeBackupJob = null
+		workingState.value = workingState.value.copy(
+			isWorking = false,
+			workingMessage = null,
+			progressFraction = null,
+			lastSummary = "Backup operation cancelled.",
+			isErrorSummary = false,
+		)
+		toastManager.show("Operation cancelled")
+	}
 
 	val uiState: StateFlow<BackupSettingsUiState> = combine(
 		workingState,
+		safetyBackupsFlow,
 		settings.observeChanges().onStart { emit(null) },
-	) { work, _ ->
+	) { work, safetyBackups, _ ->
 		BackupSettingsUiState(
 			isWorking = work.isWorking,
 			workingMessage = work.workingMessage,
@@ -93,10 +185,11 @@ class BackupSettingsViewModel @Inject constructor(
 			periodicalFrequencyIndex = settings.periodicalBackupFrequencyIndex,
 			isPeriodicalTrimEnabled = settings.isPeriodicalBackupTrimEnabled,
 			periodicalKeepCount = settings.periodicalBackupKeepCount,
+			safetyBackups = safetyBackups,
 		)
 	}.stateIn(
 		scope = viewModelScope,
-		started = SharingStarted.WhileSubscribed(5_000),
+		started = SharingStarted.WhileSubscribed(60_000L),
 		initialValue = BackupSettingsUiState(),
 	)
 
@@ -106,7 +199,7 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun exportNemuriBackup(uri: Uri) {
 		if (workingState.value.isWorking) return
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			workingState.value = workingState.value.copy(
 				isWorking = true,
 				workingMessage = "Creating Nemuri backup…",
@@ -138,6 +231,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Backup exported")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Backup export failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -168,7 +262,7 @@ class BackupSettingsViewModel @Inject constructor(
 			workingMessage = "Restoring Nemuri backup…",
 			progressFraction = null,
 		)
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			val result = runCatching {
 				withContext(Dispatchers.IO) {
 					val input = context.contentResolver.openInputStream(uri)
@@ -180,16 +274,33 @@ class BackupSettingsViewModel @Inject constructor(
 						)
 					}
 					val sectionsToRestore = selectedSections + BackupSection.INDEX
-					input.buffered().use { stream ->
+					val composite = input.buffered().use { stream ->
 						ZipInputStream(stream).use { zip ->
 							localBackupRepositoryProvider.get().restoreBackup(zip, sectionsToRestore, collector)
 						}
 					}
+					val legacyKotatsuCount = if (!composite.isAllFailed) {
+						runCatching {
+							val candidates = kotatsuMigrationUseCaseProvider.get().scan()
+							if (candidates.isNotEmpty()) {
+								KotatsuMigrationService.start(context.applicationContext)
+							}
+							candidates.size
+						}.getOrDefault(0)
+					} else {
+						0
+					}
+					composite to legacyKotatsuCount
 				}
 			}
-			result.onSuccess { composite ->
+			result.onSuccess { (composite, legacyKotatsuCount) ->
+				val migrationNote = if (legacyKotatsuCount > 0) {
+					" Started migrating $legacyKotatsuCount legacy Kotatsu title(s) to Mihon extensions."
+				} else {
+					""
+				}
 				val summary = when {
-					composite.isAllSuccess -> "Restored backup (${composite.size} entries processed)."
+					composite.isAllSuccess -> "Restored backup (${composite.size} entries processed).$migrationNote"
 					composite.isAllFailed -> {
 						val reason = composite.failures.firstOrNull()?.localizedMessage
 						if (!reason.isNullOrBlank()) {
@@ -198,7 +309,7 @@ class BackupSettingsViewModel @Inject constructor(
 							"Restore failed (${composite.failures.size} error(s))."
 						}
 					}
-					else -> "Restored with ${composite.failures.size} warning(s) out of ${composite.size} entries."
+					else -> "Restored with ${composite.failures.size} warning(s) out of ${composite.size} entries.$migrationNote"
 				}
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -209,6 +320,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Backup restore finished")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Restore failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -224,7 +336,7 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun exportMihonBackup(uri: Uri) {
 		if (workingState.value.isWorking) return
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			workingState.value = workingState.value.copy(
 				isWorking = true,
 				workingMessage = "Exporting Mihon backup (.tachibk)…",
@@ -246,6 +358,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Mihon backup exported")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Mihon export failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -260,7 +373,7 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun analyzeMihonBackup(uri: Uri) {
 		if (workingState.value.isWorking) return
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			workingState.value = workingState.value.copy(
 				isWorking = true,
 				workingMessage = "Inspecting .tachibk backup…",
@@ -278,6 +391,7 @@ class BackupSettingsViewModel @Inject constructor(
 					pendingMihonPreview = MihonBackupPreview(uri = uri, report = report),
 				)
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Could not inspect .tachibk file"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -303,7 +417,7 @@ class BackupSettingsViewModel @Inject constructor(
 			workingMessage = "Importing Mihon backup…",
 			progressFraction = null,
 		)
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			val result = runCatching {
 				withContext(Dispatchers.IO) {
 					mihonBackupManagerProvider.get().restoreBackup(preview.uri, options)
@@ -324,6 +438,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Imported ${report.restoredMangaCount} titles")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Mihon import failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,
@@ -369,6 +484,11 @@ class BackupSettingsViewModel @Inject constructor(
 
 	fun setPeriodicalFrequencyIndex(index: Int) {
 		settings.setPeriodicalBackupFrequencyIndex(index)
+		if (settings.isPeriodicalBackupEnabled && settings.periodicalBackupDirectory != null) {
+			viewModelScope.launch {
+				runCatching { periodicalBackupScheduler.schedule() }
+			}
+		}
 	}
 
 	fun setPeriodicalTrim(enabled: Boolean, maxCount: Int) {
@@ -386,7 +506,7 @@ class BackupSettingsViewModel @Inject constructor(
 			workingMessage = "Running scheduled backup now…",
 			progressFraction = null,
 		)
-		viewModelScope.launch {
+		activeBackupJob = viewModelScope.launch {
 			val result = runCatching {
 				withContext(Dispatchers.IO) {
 					val tempFile = BackupUtils.createTempFile(context)
@@ -421,6 +541,7 @@ class BackupSettingsViewModel @Inject constructor(
 				)
 				toastManager.show("Auto-backup snapshot saved")
 			}.onFailure { err ->
+				if (err is CancellationException) throw err
 				val msg = err.localizedMessage ?: "Scheduled backup failed"
 				workingState.value = workingState.value.copy(
 					isWorking = false,

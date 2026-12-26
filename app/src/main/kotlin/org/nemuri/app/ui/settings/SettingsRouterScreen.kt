@@ -12,6 +12,7 @@ fun SettingsRouterScreen(
 	onBack: () -> Unit,
 	onOpenOnboarding: (() -> Unit)? = null,
 	onOpenEnhanceHub: (() -> Unit)? = null,
+	onOpenAiSettings: (() -> Unit)? = null,
 	settingsViewModel: SettingsViewModel = viewModel(),
 ) {
 	val handleRerunSetupWizard: () -> Unit = {
@@ -24,7 +25,7 @@ fun SettingsRouterScreen(
 			viewModel = settingsViewModel,
 			onNavigateSection = onNavigateSection,
 			onBack = onBack,
-			onRerunSetupWizard = handleRerunSetupWizard,
+			onOpenAiSettings = onOpenAiSettings,
 		)
 
 		SettingsSection.APPEARANCE -> AppearanceSettingsScreen(

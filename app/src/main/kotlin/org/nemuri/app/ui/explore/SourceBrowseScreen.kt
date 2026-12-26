@@ -1,4 +1,4 @@
-﻿package org.nemuri.app.ui.explore
+package org.nemuri.app.ui.explore
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
@@ -25,9 +25,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed as lazyColumnItemsIndexed
@@ -106,6 +108,7 @@ import org.nemuri.app.core.os.NemuriHaptics
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.BatchCategoryPickerDialog
 import org.nemuri.app.ui.components.BatchLibrarySelectionBar
+import org.nemuri.app.ui.components.DismissKeyboardOnScroll
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.MangaComfortableGridCard
 import org.nemuri.app.ui.components.MangaCompactGridCard
@@ -224,7 +227,7 @@ fun SourceBrowseScreen(
 						Box(modifier = Modifier.weight(1f)) {
 							if (queryField.fieldValue.text.isEmpty()) {
 								Text(
-									text = "Search ${uiState.sourceTitle}â€¦",
+									text = "Search ${uiState.sourceTitle}…",
 									style = MaterialTheme.typography.bodySmall,
 									color = NemuriTheme.colors.textDim,
 									maxLines = 1,
@@ -255,7 +258,7 @@ fun SourceBrowseScreen(
 									isSearchExpanded = false
 								}
 							},
-							modifier = Modifier.size(28.dp),
+							modifier = Modifier.size(40.dp),
 						) {
 							Icon(
 								imageVector = Icons.Default.Close,
@@ -403,6 +406,60 @@ fun SourceBrowseScreen(
 			}
 		}
 
+		if (uiState.query.isNotBlank() && (uiState.expandedAliases.isNotEmpty() || uiState.matchedAliasQuery != null)) {
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.horizontalScroll(rememberScrollState())
+					.padding(horizontal = 12.dp, vertical = 2.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(6.dp),
+			) {
+				if (uiState.matchedAliasQuery != null) {
+					Surface(
+						color = NemuriTheme.colors.tealContainer,
+						shape = NemuriTheme.pillShape(),
+					) {
+						Text(
+							text = "Matched via ${uiState.matchedAliasQuery}",
+							style = MaterialTheme.typography.labelSmall,
+							color = NemuriTheme.colors.cyan,
+							modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+							maxLines = 1,
+						)
+					}
+				}
+				if (uiState.expandedAliases.isNotEmpty()) {
+					Text(
+						text = "Aliases:",
+						style = MaterialTheme.typography.labelSmall,
+						color = NemuriTheme.colors.textMuted,
+					)
+					uiState.expandedAliases.forEach { alias ->
+						Surface(
+							color = NemuriTheme.colors.surfaceElevated,
+							shape = NemuriTheme.pillShape(),
+							modifier = Modifier
+								.border(1.dp, NemuriTheme.colors.border, NemuriTheme.pillShape())
+								.clip(NemuriTheme.pillShape())
+								.clickable {
+									NemuriHaptics.click(context)
+									viewModel.searchWithAlias(alias)
+								},
+						) {
+							Text(
+								text = alias,
+								style = MaterialTheme.typography.labelSmall,
+								color = NemuriTheme.colors.textSecondary,
+								modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+								maxLines = 1,
+							)
+						}
+					}
+				}
+			}
+		}
+
 		// Sort Order Chips + Grid/List View Toggle Pill (always expose Grid/List toggle)
 		Row(
 			modifier = Modifier
@@ -483,56 +540,65 @@ fun SourceBrowseScreen(
 
 		when {
 			uiState.isInitialLoading -> {
-				NemuriLoadingState(message = "Loading ${uiState.sourceTitle.ifBlank { "catalog" }}â€¦")
+				NemuriLoadingState(message = "Loading ${uiState.sourceTitle.ifBlank { "catalog" }}…")
 			}
 
 			uiState.items.isEmpty() && uiState.pendingCloudFlare != null -> {
-				val cf = uiState.pendingCloudFlare!!
-				ChallengeActionView(
-					title = "Cloudflare verification required",
-					message = uiState.errorMessage ?: "Solve the challenge in WebView to continue browsing.",
-					buttonLabel = "Solve in WebView",
-					onAction = { cfLauncher.launch(cf) },
-					onRetry = viewModel::retry,
-					onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
-				)
+				val cf = uiState.pendingCloudFlare
+				if (cf != null) {
+					ChallengeActionView(
+						title = "Cloudflare verification required",
+						message = uiState.errorMessage ?: "Solve the challenge in WebView to continue browsing.",
+						buttonLabel = "Solve in WebView",
+						onAction = { cfLauncher.launch(cf) },
+						onRetry = viewModel::retry,
+						onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
+					)
+				}
 			}
 
 			uiState.items.isEmpty() && uiState.pendingInteractive != null -> {
-				val interactive = uiState.pendingInteractive!!
-				ChallengeActionView(
-					title = "Login or action required",
-					message = uiState.errorMessage ?: "Complete login or verification in WebView, then close the page.",
-					buttonLabel = "Solve in WebView",
-					onAction = { browserLauncher.launch(interactive) },
-					onRetry = viewModel::retry,
-					onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
-				)
+				val interactive = uiState.pendingInteractive
+				if (interactive != null) {
+					ChallengeActionView(
+						title = "Login or action required",
+						message = uiState.errorMessage ?: "Complete login or verification in WebView, then close the page.",
+						buttonLabel = "Solve in WebView",
+						onAction = { browserLauncher.launch(interactive) },
+						onRetry = viewModel::retry,
+						onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
+					)
+				}
 			}
 
 			uiState.items.isEmpty() && uiState.pendingChallengeUrl != null -> {
-				val url = uiState.pendingChallengeUrl!!
-				ChallengeActionView(
-					title = "HTTP 403 / Verification required",
-					message = uiState.errorMessage ?: "Solve verification in WebView, retry, or search another source.",
-					buttonLabel = "Solve in WebView",
-					onAction = {
-						runCatching {
-							context.startActivity(
-								AppRouter.browserIntent(context, url, uiState.resolvedSource, uiState.sourceTitle),
-							)
-						}
-					},
-					onRetry = viewModel::retry,
-					onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
-				)
+				val url = uiState.pendingChallengeUrl
+				if (url != null) {
+					ChallengeActionView(
+						title = "HTTP 403 / Verification required",
+						message = uiState.errorMessage ?: "Solve verification in WebView, retry, or search another source.",
+						buttonLabel = "Solve in WebView",
+						onAction = {
+							runCatching {
+								context.startActivity(
+									AppRouter.browserIntent(context, url, uiState.resolvedSource, uiState.sourceTitle),
+								)
+							}
+						},
+						onRetry = viewModel::retry,
+						onFindAlternative = { onFindAlternative(uiState.query.ifBlank { uiState.sourceTitle }) },
+					)
+				}
 			}
 
 			uiState.items.isEmpty() && uiState.errorMessage != null -> {
-				NemuriErrorState(
-					message = uiState.errorMessage!!,
-					onRetry = viewModel::retry,
-				)
+				val errMessage = uiState.errorMessage
+				if (errMessage != null) {
+					NemuriErrorState(
+						message = errMessage,
+						onRetry = viewModel::retry,
+					)
+				}
 			}
 
 			uiState.items.isEmpty() -> {
@@ -552,14 +618,21 @@ fun SourceBrowseScreen(
 			uiState.isGridMode -> {
 				val useComfortable = layoutPrefs.cardStyle == MangaCardStyle.COMFORTABLE
 				val gridColumns = layoutPrefs.columnsForOrientation(isLandscape)
+				val browseGridState = rememberLazyGridState()
+				DismissKeyboardOnScroll { browseGridState.isScrollInProgress }
 				LazyVerticalGrid(
+					state = browseGridState,
 					columns = GridCells.Fixed(gridColumns),
 					modifier = Modifier.fillMaxSize(),
 					contentPadding = PaddingValues(layoutPrefs.gutterDensity.outerPaddingDp.dp),
 					horizontalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 					verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 				) {
-					itemsIndexed(uiState.items, key = { _, manga -> manga.id }) { index, manga ->
+					itemsIndexed(
+						items = uiState.items,
+						key = { _, manga -> manga.id },
+						contentType = { _, _ -> if (useComfortable) "browse_comfortable_card" else "browse_compact_card" },
+					) { index, manga ->
 						if (index >= uiState.items.lastIndex - 6 && uiState.hasMorePages && !uiState.isLoadingMore) {
 							LaunchedEffect(uiState.items.size) {
 								viewModel.loadNextPage()
@@ -603,27 +676,37 @@ fun SourceBrowseScreen(
 					}
 
 					if (uiState.isLoadingMore) {
-						item(span = { GridItemSpan(maxLineSpan) }) {
+						item(span = { GridItemSpan(maxLineSpan) }, contentType = "pagination_spinner") {
 							BrowsePaginationSpinner()
 						}
 					} else if (uiState.errorMessage != null) {
-						item(span = { GridItemSpan(maxLineSpan) }) {
-							BrowsePaginationRetryRow(
-								message = uiState.errorMessage!!,
-								onRetry = viewModel::loadNextPage,
-							)
+						val errMessage = uiState.errorMessage
+						if (errMessage != null) {
+							item(span = { GridItemSpan(maxLineSpan) }, contentType = "pagination_retry") {
+								BrowsePaginationRetryRow(
+									message = errMessage,
+									onRetry = viewModel::loadNextPage,
+								)
+							}
 						}
 					}
 				}
 			}
 
 			else -> {
+				val browseListState = rememberLazyListState()
+				DismissKeyboardOnScroll { browseListState.isScrollInProgress }
 				LazyColumn(
+					state = browseListState,
 					modifier = Modifier.fillMaxSize(),
 					contentPadding = PaddingValues(layoutPrefs.gutterDensity.outerPaddingDp.dp),
 					verticalArrangement = Arrangement.spacedBy(layoutPrefs.gutterDensity.spacingDp.dp),
 				) {
-					lazyColumnItemsIndexed(uiState.items, key = { _, manga -> manga.id }) { index, manga ->
+					lazyColumnItemsIndexed(
+						items = uiState.items,
+						key = { _, manga -> manga.id },
+						contentType = { _, _ -> "browse_list_row" },
+					) { index, manga ->
 						if (index >= uiState.items.lastIndex - 6 && uiState.hasMorePages && !uiState.isLoadingMore) {
 							LaunchedEffect(uiState.items.size) {
 								viewModel.loadNextPage()
@@ -634,12 +717,12 @@ fun SourceBrowseScreen(
 						val subtitle = buildString {
 							if (inLib) append("In Library")
 							if (authorsText.isNotBlank()) {
-								if (isNotEmpty()) append(" â€¢ ")
+								if (isNotEmpty()) append(" • ")
 								append(authorsText)
 							}
 							if (isEmpty()) append(uiState.sourceTitle)
 						}
-						val tagsText = manga.tags.take(4).joinToString(" â€¢ ") { it.title }.ifBlank { null }
+						val tagsText = manga.tags.take(4).joinToString(" • ") { it.title }.ifBlank { null }
 						val isSelected = selectedManga.containsKey(manga.id)
 						MangaListRow(
 							manga = manga,
@@ -664,13 +747,16 @@ fun SourceBrowseScreen(
 					}
 
 					if (uiState.isLoadingMore) {
-						item { BrowsePaginationSpinner() }
+						item(contentType = "pagination_spinner") { BrowsePaginationSpinner() }
 					} else if (uiState.errorMessage != null) {
-						item {
-							BrowsePaginationRetryRow(
-								message = uiState.errorMessage!!,
-								onRetry = viewModel::loadNextPage,
-							)
+						val errMessage = uiState.errorMessage
+						if (errMessage != null) {
+							item(contentType = "pagination_retry") {
+								BrowsePaginationRetryRow(
+									message = errMessage,
+									onRetry = viewModel::loadNextPage,
+								)
+							}
 						}
 					}
 				}
@@ -716,7 +802,7 @@ fun SourceBrowseScreen(
 	if (showLanguageVariantSheet && uiState.languageVariants.size > 1) {
 		NemuriModalSheet(
 			title = "Source Language",
-			subtitle = "${uiState.sourceTitle} â€¢ ${uiState.languageVariants.size} languages available",
+			subtitle = "${uiState.sourceTitle} • ${uiState.languageVariants.size} languages available",
 			onDismiss = { showLanguageVariantSheet = false },
 		) {
 			LazyColumn(
@@ -898,14 +984,20 @@ private fun SourceFilterSheetContent(
 										style = MaterialTheme.typography.labelSmall,
 										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
 									)
-									Icon(
-										imageVector = Icons.Default.Close,
-										contentDescription = "Remove genre",
-										tint = NemuriTheme.colors.textMuted,
+									Box(
 										modifier = Modifier
-											.size(14.dp)
+											.size(32.dp)
+											.clip(NemuriTheme.shapes.pillOrSquare)
 											.clickable { viewModel.removeCustomGenre(genre) },
-									)
+										contentAlignment = Alignment.Center,
+									) {
+										Icon(
+											imageVector = Icons.Default.Close,
+											contentDescription = "Remove genre",
+											tint = NemuriTheme.colors.textMuted,
+											modifier = Modifier.size(14.dp),
+										)
+									}
 								}
 							}
 						}
@@ -983,7 +1075,7 @@ private fun SourceFilterSheetContent(
 								value = genreQuery,
 								onValueChange = { genreQuery = it },
 								singleLine = true,
-								placeholder = { Text("Filter genresâ€¦") },
+								placeholder = { Text("Filter genres…") },
 								modifier = Modifier
 									.fillMaxWidth()
 									.padding(bottom = 6.dp),
@@ -1001,7 +1093,7 @@ private fun SourceFilterSheetContent(
 								val isIncluded = tag in sf.selectedTags
 								val isExcluded = tag in sf.excludedTags
 								StaticFilterChip(
-									label = if (isExcluded) "âˆ’ ${tag.title}" else tag.title,
+									label = if (isExcluded) "− ${tag.title}" else tag.title,
 									selected = isIncluded || isExcluded,
 									isExcluded = isExcluded,
 									onClick = { viewModel.toggleStaticTag(tag) },
@@ -1390,17 +1482,17 @@ private fun ChallengeActionView(
 
 private fun SortOrder.displayLabel(): String = when (this) {
 	SortOrder.POPULARITY -> "Popular"
-	SortOrder.POPULARITY_ASC -> "Popularity â†‘"
+	SortOrder.POPULARITY_ASC -> "Popularity ↑"
 	SortOrder.UPDATED -> "Latest"
 	SortOrder.UPDATED_ASC -> "Oldest Update"
 	SortOrder.NEWEST -> "Newest"
 	SortOrder.NEWEST_ASC -> "Oldest Added"
 	SortOrder.RATING -> "Top Rated"
 	SortOrder.RATING_ASC -> "Lowest Rated"
-	SortOrder.ALPHABETICAL -> "Aâ€“Z"
-	SortOrder.ALPHABETICAL_DESC -> "Zâ€“A"
+	SortOrder.ALPHABETICAL -> "A–Z"
+	SortOrder.ALPHABETICAL_DESC -> "Z–A"
 	SortOrder.ADDED -> "Recently Added"
-	SortOrder.ADDED_ASC -> "Added â†‘"
+	SortOrder.ADDED_ASC -> "Added ↑"
 	SortOrder.RELEVANCE -> "Relevance"
 	SortOrder.POPULARITY_HOUR -> "Popular (Hour)"
 	SortOrder.POPULARITY_TODAY -> "Popular (Today)"

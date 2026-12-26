@@ -130,19 +130,10 @@ fun OkHttpClient.Builder.dohQuad101() = dns(
 )
 
 /*
- * Mullvad DoH
- * without ad blocking option
- * Source: https://mullvad.net/en/help/dns-over-https-and-dns-over-tls
+ * Mullvad retired its public DoH servers; keep symbol for Mihon extension binary compatibility
+ * and route callers to Quad9.
  */
-fun OkHttpClient.Builder.dohMullvad() = dns(
-	DnsOverHttps.Builder().client(build())
-		.url("https://dns.mullvad.net/dns-query".toHttpUrl())
-		.bootstrapDnsHosts(
-			InetAddress.getByName("194.242.2.2"),
-			InetAddress.getByName("2a07:e340::2"),
-		)
-		.build(),
-)
+fun OkHttpClient.Builder.dohMullvad() = dohQuad9()
 
 /*
  * Control D

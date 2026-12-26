@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Process
 import android.system.Os
 import android.util.Log
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -65,6 +66,16 @@ class LocalLlmClient @Inject constructor(
 	private var loadedModelPath: String? = null
 	private var loadedBackendLabel: String = "NPU"
 	private var loadedRequestedAccel: LocalLlmAccelerator? = null
+	private var loadedVisionEnabled: Boolean = false
+
+	init {
+		MemoryTrimmableRegistry.register(
+			object : MemoryTrimmableRegistry.Listener {
+				override fun onTrimMemory(level: Int) = this@LocalLlmClient.onTrimMemory(level)
+				override fun onLowMemory() = unloadAsync()
+			},
+		)
+	}
 
 	fun hasReadyModel(): Boolean {
 		if (!isRuntimeSupported) return false
@@ -75,6 +86,20 @@ class LocalLlmClient @Inject constructor(
 		val resolved = modelManager.resolveActiveReadyModel()
 		return resolved != null && resolved.second.isFile
 	}
+
+	fun hasReadyVisionModel(): Boolean {
+		if (!isRuntimeSupported) return false
+		val resolved = modelManager.resolveReadyVisionModel()
+		return resolved != null && resolved.second.isFile
+	}
+
+	fun isActiveModelRecommendedForRecaps(): Boolean {
+		if (!isRuntimeSupported) return false
+		val resolved = modelManager.resolveActiveReadyModel() ?: return false
+		return resolved.second.isFile && resolved.first.isRecommendedForRecaps
+	}
+
+	fun isEngineWarm(): Boolean = loadedEngine != null && _isModelLoadedInRam.value
 
 	fun activeModelLabel(): String {
 		val (entry, file) = modelManager.resolveActiveReadyModel()
@@ -171,7 +196,7 @@ class LocalLlmClient @Inject constructor(
 				)
 			}
 			try {
-				val engine = getOrLoadEngineLocked(entry, modelFile, preferGpuOverride)
+				val engine = getOrLoadEngineLocked(entry, modelFile, preferGpuOverride, enableVision = false)
 				currentCoroutineContext().ensureActive()
 				val convConfig = ConversationConfig(
 					Contents.of(systemPrompt),
@@ -193,13 +218,93 @@ class LocalLlmClient @Inject constructor(
 						.filterIsInstance<Content.Text>()
 						.joinToString("") { it.text }
 						.trim()
-					THINK_BLOCK_REGEX.replace(raw, "").trim()
+					AiTextSanitizer.stripThinkingBlocks(raw)
 				}
 				currentCoroutineContext().ensureActive()
 				if (replyText.isEmpty()) {
 					Result.failure(IllegalStateException("Local model returned an empty response"))
 				} else {
 					Result.success(replyText to "Local ${entry.title} ($loadedBackendLabel)")
+				}
+			} catch (ce: CancellationException) {
+				throw ce
+			} catch (t: Throwable) {
+				closeLoadedEngineLocked()
+				Result.failure(mapFriendlyLiteRtError(t))
+			} finally {
+				if (loadedEngine != null) {
+					scheduleIdleUnloadLocked()
+				}
+			}
+		}
+	}
+
+	suspend fun generateWithImage(
+		systemPrompt: String,
+		userPrompt: String,
+		jpegBytes: ByteArray,
+		maxTokens: Int = 256,
+	): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+		if (!isRuntimeSupported) {
+			return@withContext Result.failure(
+				UnsupportedOperationException("On-device LiteRT-LM requires a 64-bit ARM/x86_64 CPU"),
+			)
+		}
+		val resolved = modelManager.resolveReadyVisionModel()
+			?: return@withContext Result.failure(
+				IllegalStateException("No Vision-capable local model downloaded (download Gemma 4 E2B or E4B IT in AI Settings)"),
+			)
+		val (entry, modelFile) = resolved
+
+		engineMutex.withLock {
+			currentCoroutineContext().ensureActive()
+			idleUnloadJob?.cancel()
+			if (!modelFile.isFile) {
+				closeLoadedEngineLocked()
+				return@withContext Result.failure(
+					IllegalStateException("Selected local vision .litertlm file is missing on disk"),
+				)
+			}
+			try {
+				val engine = getOrLoadEngineLocked(
+					entry = entry,
+					modelFile = modelFile,
+					preferGpuOverride = true,
+					enableVision = true,
+				)
+				currentCoroutineContext().ensureActive()
+				val convConfig = ConversationConfig(
+					Contents.of(systemPrompt),
+					emptyList(),
+					emptyList(),
+					SamplerConfig(40, 0.9, 0.2, 42),
+					false,
+					emptyList(),
+					emptyMap(),
+					null,
+					false,
+					maxTokens,
+					ThinkingConfig(false),
+				)
+				val replyText = engine.createConversation(convConfig).use { conversation ->
+					currentCoroutineContext().ensureActive()
+					val msg = conversation.sendMessage(
+						Contents.of(
+							Content.ImageBytes(jpegBytes),
+							Content.Text(userPrompt),
+						),
+					)
+					val raw = msg.contents.contents
+						.filterIsInstance<Content.Text>()
+						.joinToString("") { it.text }
+						.trim()
+					AiTextSanitizer.stripThinkingBlocks(raw)
+				}
+				currentCoroutineContext().ensureActive()
+				if (replyText.isEmpty()) {
+					Result.failure(IllegalStateException("Local vision model returned an empty response"))
+				} else {
+					Result.success(replyText to "Local ${entry.title} Vision ($loadedBackendLabel)")
 				}
 			} catch (ce: CancellationException) {
 				throw ce
@@ -259,21 +364,24 @@ class LocalLlmClient @Inject constructor(
 		entry: LocalLlmCatalogEntry,
 		modelFile: File,
 		preferGpuOverride: Boolean = false,
+		enableVision: Boolean = false,
 	): Engine {
 		if (!modelFile.isFile) {
 			throw IllegalStateException("Local .litertlm file not found on disk")
 		}
 		val configuredAccel = LocalLlmAccelerator.fromKey(settings.aiLocalAccelerator)
 		val isGgufModel = entry.isGguf || modelFile.name.endsWith(".gguf", ignoreCase = true)
-		val effectiveAccel = if (preferGpuOverride && entry.requiredSocModel.isNullOrBlank() && configuredAccel == LocalLlmAccelerator.GPU) {
+		val effectiveAccel = if (preferGpuOverride && entry.requiredSocModel.isNullOrBlank() && configuredAccel != LocalLlmAccelerator.CPU) {
 			LocalLlmAccelerator.GPU
 		} else {
 			configuredAccel
 		}
+		val wantVision = enableVision && entry.supportsVision
 		val existing = loadedEngine
 		if (existing != null &&
 			loadedModelPath == modelFile.absolutePath &&
-			loadedRequestedAccel == effectiveAccel
+			loadedRequestedAccel == effectiveAccel &&
+			(!wantVision || loadedVisionEnabled)
 		) {
 			return existing
 		}
@@ -295,13 +403,22 @@ class LocalLlmClient @Inject constructor(
 			)
 		var firstBackendFailure: Throwable? = null
 
+		fun buildEngineConfig(
+			backend: Backend,
+			maxTokensArg: Int?,
+			visionBackend: Backend?,
+		): EngineConfig = EngineConfig(
+			modelPath = modelFile.absolutePath,
+			backend = backend,
+			visionBackend = visionBackend,
+			maxNumTokens = maxTokensArg,
+			maxNumImages = if (visionBackend != null) 1 else null,
+			cacheDir = cacheDir.absolutePath,
+		)
+
 		fun buildCpuEngine(): Pair<Engine, String> {
-			val cpuCfg = EngineConfig(
-				modelPath = modelFile.absolutePath,
-				backend = Backend.CPU(threadCount = threads),
-				maxNumTokens = targetMaxTokens,
-				cacheDir = cacheDir.absolutePath,
-			)
+			val cpuVision = if (wantVision) Backend.CPU() else null
+			val cpuCfg = buildEngineConfig(Backend.CPU(threadCount = threads), targetMaxTokens, cpuVision)
 			return try {
 				Engine(cpuCfg).apply { initialize() } to "CPU"
 			} catch (t: Throwable) {
@@ -311,25 +428,24 @@ class LocalLlmClient @Inject constructor(
 		}
 
 		fun tryGpuEngine(): Pair<Engine, String>? = runCatching {
-			val cfg = EngineConfig(
-				modelPath = modelFile.absolutePath,
-				backend = Backend.GPU(),
-				maxNumTokens = targetMaxTokens,
-				cacheDir = cacheDir.absolutePath,
-			)
+			val gpuVision = if (wantVision) Backend.GPU() else null
+			val cfg = buildEngineConfig(Backend.GPU(), targetMaxTokens, gpuVision)
 			Engine(cfg).apply { initialize() } to "GPU"
 		}.onFailure { err ->
 			Log.w(LOG_TAG, "GPU backend init failed for ${modelFile.name}: ${err.message}", err)
 			if (firstBackendFailure == null) firstBackendFailure = err
-		}.getOrNull()
+		}.getOrNull() ?: if (wantVision) {
+			runCatching {
+				val cfg = buildEngineConfig(Backend.GPU(), targetMaxTokens, Backend.CPU())
+				Engine(cfg).apply { initialize() } to "GPU"
+			}.getOrNull()
+		} else {
+			null
+		}
 
 		fun initNpuWithTokenFallback(backend: Backend): Engine {
-			val autoTokenCfg = EngineConfig(
-				modelPath = modelFile.absolutePath,
-				backend = backend,
-				maxNumTokens = null,
-				cacheDir = cacheDir.absolutePath,
-			)
+			val visionBackend = if (wantVision) Backend.GPU() else null
+			val autoTokenCfg = buildEngineConfig(backend, null, visionBackend)
 			return try {
 				Engine(autoTokenCfg).apply { initialize() }
 			} catch (err: Throwable) {
@@ -338,12 +454,7 @@ class LocalLlmClient @Inject constructor(
 						LOG_TAG,
 						"Retrying NPU init for ${modelFile.name} with explicit maxNumTokens=$targetMaxTokens",
 					)
-					val explicitCfg = EngineConfig(
-						modelPath = modelFile.absolutePath,
-						backend = backend,
-						maxNumTokens = targetMaxTokens,
-						cacheDir = cacheDir.absolutePath,
-					)
+					val explicitCfg = buildEngineConfig(backend, targetMaxTokens, visionBackend)
 					Engine(explicitCfg).apply { initialize() }
 				} else {
 					throw err
@@ -396,6 +507,7 @@ class LocalLlmClient @Inject constructor(
 		loadedModelPath = modelFile.absolutePath
 		loadedBackendLabel = actualBackend
 		loadedRequestedAccel = effectiveAccel
+		loadedVisionEnabled = wantVision
 		_isModelLoadedInRam.value = true
 		_activeDelegateStatus.value = computeDelegateStatusLabel(effectiveAccel)
 		return engine
@@ -517,6 +629,7 @@ class LocalLlmClient @Inject constructor(
 		loadedEngine = null
 		loadedModelPath = null
 		loadedRequestedAccel = null
+		loadedVisionEnabled = false
 		_isModelLoadedInRam.value = false
 	}
 
@@ -526,6 +639,5 @@ class LocalLlmClient @Inject constructor(
 		private const val TTL_5_MIN_IDLE_UNLOAD_MS = 300_000L
 		private const val MAX_CONTEXT_TOKENS = 2048
 		private val EKV_TOKEN_REGEX = Regex("ekv(\\d+)", RegexOption.IGNORE_CASE)
-		private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
 	}
 }

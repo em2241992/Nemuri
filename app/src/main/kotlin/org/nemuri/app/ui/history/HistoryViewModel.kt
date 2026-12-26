@@ -8,12 +8,9 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -28,13 +25,14 @@ import org.koitharu.kotatsu.core.model.MangaHistory
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.prefs.AppSettings
-import org.koitharu.kotatsu.core.ui.util.ReversibleHandle
 import org.koitharu.kotatsu.core.ui.util.reverseAsync
 import org.koitharu.kotatsu.history.data.HistoryRepository
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.ReadingProgress
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
+import org.nemuri.app.core.crosswalk.SmartAliasHelper
 import org.nemuri.app.ui.components.NemuriToastManager
 import java.time.LocalDate
 import java.time.ZoneId
@@ -59,11 +57,6 @@ data class HistoryEntryItem(
 	val timeSummary: String,
 )
 
-data class HistoryUndoEvent(
-	val message: String,
-	val handle: ReversibleHandle,
-)
-
 @Immutable
 data class HistoryUiState(
 	val groups: Map<String, List<HistoryEntryItem>> = emptyMap(),
@@ -81,6 +74,7 @@ data class HistoryUiState(
 class HistoryViewModel @Inject constructor(
 	@ApplicationContext private val context: Context,
 	private val historyRepository: HistoryRepository,
+	private val crosswalkResolver: CrosswalkResolver,
 	private val settings: AppSettings,
 	private val toastManager: NemuriToastManager,
 ) : ViewModel() {
@@ -88,8 +82,6 @@ class HistoryViewModel @Inject constructor(
 	private val queryFlow = MutableStateFlow("")
 	private val quickFilterFlow = MutableStateFlow(HistoryQuickFilter.ALL)
 	private val selectedIdsFlow = MutableStateFlow<Set<Long>>(emptySet())
-	private val _undoEvents = MutableSharedFlow<HistoryUndoEvent>(extraBufferCapacity = 4)
-	val undoEvents: SharedFlow<HistoryUndoEvent> = _undoEvents.asSharedFlow()
 
 	private val prefStateFlow = settings.observeChanges()
 		.filter {
@@ -112,12 +104,15 @@ class HistoryViewModel @Inject constructor(
 		historyRepository.observeAllWithHistory(sortOrder, options, Int.MAX_VALUE)
 	}
 
+	private val aliasMapFlow = crosswalkResolver.observeLibrarySearchAliasMap()
+
 	private val mappedHistoryFlow = combine(
 		rawHistoryFlow,
 		queryFlow,
 		quickFilterFlow,
 		prefStateFlow,
-	) { items, query, filter, _ ->
+		aliasMapFlow,
+	) { items, query, filter, _, aliasesByManga ->
 		val sortOrder = settings.historySortOrder
 		val groupEnabled = settings.isHistoryGroupingEnabled &&
 			(sortOrder.type == ListSortOrder.Type.LAST_READ || sortOrder.type == ListSortOrder.Type.DATE_ADDED || sortOrder.type == ListSortOrder.Type.PROGRESS)
@@ -129,9 +124,12 @@ class HistoryViewModel @Inject constructor(
 
 		val filtered = items
 			.filter { entry ->
-				q.isEmpty() ||
-					entry.manga.title.contains(q, ignoreCase = true) ||
-					entry.manga.altTitles.any { it.contains(q, ignoreCase = true) }
+				SmartAliasHelper.matchesQueryLocally(
+					query = q,
+					title = entry.manga.title,
+					altTitles = entry.manga.altTitles,
+					extraAliases = aliasesByManga[entry.manga.id].orEmpty(),
+				)
 			}
 			.map { entry ->
 				val updatedDate = entry.history.updatedAt.atZone(zone).toLocalDate()
@@ -203,7 +201,7 @@ class HistoryViewModel @Inject constructor(
 	}
 		.stateIn(
 			scope = viewModelScope,
-			started = SharingStarted.WhileSubscribed(5_000L),
+			started = SharingStarted.WhileSubscribed(60_000L),
 			initialValue = HistoryUiState(),
 		)
 
@@ -265,10 +263,6 @@ class HistoryViewModel @Inject constructor(
 				onAction = { handle.reverseAsync() },
 			)
 		}
-	}
-
-	fun undoDelete(handle: ReversibleHandle) {
-		handle.reverseAsync()
 	}
 
 	fun clearAllHistory() {

@@ -20,8 +20,7 @@ class MangaSourceHeaderInterceptor(
 
 	private val lnUserAgent: String by lazy {
 		(webViewExecutor.get().defaultUserAgent ?: UserAgents.FIREFOX_MOBILE)
-			.replace(Regex("; Android .*?\\)"), "; Android 10; K)")
-			.replace(Regex("Version/.* Chrome/"), "Chrome/")
+			.let { eu.kanade.tachiyomi.util.system.normalizeWebViewUserAgent(it) }
 	}
 
 	override suspend fun intercept(chain: Interceptor.Chain): ImageResult {

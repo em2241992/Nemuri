@@ -72,7 +72,7 @@ fun BookmarksScreen(
 	pendingClearGroup?.let { group ->
 		NemuriCenteredDialog(
 			title = "Clear Series Bookmarks?",
-			subtitle = "Remove all ${group.items.size} bookmark(s) for \"${group.manga.title}\"?",
+			subtitle = "${group.items.size} saved bookmark(s)",
 			onDismiss = { pendingClearGroup = null },
 			footer = {
 				Row(
@@ -96,7 +96,13 @@ fun BookmarksScreen(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "Remove all ${group.items.size} bookmark(s) for \"${group.manga.title}\"?",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	Column(
@@ -137,7 +143,7 @@ fun BookmarksScreen(
 		OutlinedTextField(
 			value = queryField.fieldValue,
 			onValueChange = queryField::onValueChange,
-			placeholder = { Text("Search bookmarks or highlightsâ€¦") },
+			placeholder = { Text("Search bookmarks or highlights…") },
 			leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
 			trailingIcon = {
 				if (queryField.fieldValue.text.isNotEmpty()) {
@@ -163,7 +169,7 @@ fun BookmarksScreen(
 
 		when {
 			!uiState.isLoaded -> {
-				NemuriLoadingState(message = "Loading bookmarksâ€¦")
+				NemuriLoadingState(message = "Loading bookmarks…")
 			}
 
 			uiState.groups.isEmpty() -> {
@@ -211,7 +217,7 @@ fun BookmarksScreen(
 										overflow = TextOverflow.Ellipsis,
 									)
 									Text(
-										text = "${group.sourceTitle} â€¢ ${group.items.size} bookmark(s)",
+										text = "${group.sourceTitle} • ${group.items.size} bookmark(s)",
 										style = MaterialTheme.typography.labelSmall,
 										color = NemuriTheme.colors.textMuted,
 									)
@@ -266,6 +272,8 @@ private fun BookmarkItemCard(
 			MangaCoverImage(
 				manga = item.bookmark.manga,
 				coverUrl = item.thumbnailUrl,
+				targetWidthPx = 160,
+				targetHeightPx = 224,
 				modifier = Modifier
 					.size(width = 48.dp, height = 68.dp)
 					.clip(NemuriTheme.shape(9.dp)),
@@ -283,7 +291,7 @@ private fun BookmarkItemCard(
 				)
 				if (!item.excerpt.isNullOrBlank()) {
 					Text(
-						text = "â€œ${item.excerpt}â€",
+						text = "“${item.excerpt}”",
 						style = MaterialTheme.typography.bodySmall,
 						fontStyle = FontStyle.Italic,
 						color = NemuriTheme.colors.textSecondary,

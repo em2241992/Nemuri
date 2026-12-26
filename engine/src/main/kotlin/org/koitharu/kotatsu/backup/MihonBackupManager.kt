@@ -33,6 +33,7 @@ import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.db.entity.ChapterEntity
 import org.koitharu.kotatsu.core.db.entity.MangaEntity
 import org.koitharu.kotatsu.core.db.entity.TagEntity
+import tachiyomi.domain.chapter.service.ChapterRecognition
 import org.koitharu.kotatsu.core.exceptions.BadBackupFormatException
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.SourceSettings
@@ -282,6 +283,7 @@ class MihonBackupManager @Inject constructor(
         categoryResolver: CategoryResolver,
     ) {
         val now = System.currentTimeMillis()
+        val scrobblersById = scrobblersProvider.get().associateBy { it.scrobblerService.id }
 
         val pending = backup.backupManga.map { item ->
             val sourceName = resolveStoredSourceName(item.source, backup.backupSources)
@@ -294,7 +296,7 @@ class MihonBackupManager @Inject constructor(
                     null
                 } else {
                     TagEntity(
-                        id = "${clean.lowercase(Locale.ROOT)}:$sourceName".longHashCode(),
+                        id = "${clean.lowercase(Locale.ROOT)}_$sourceName".longHashCode(),
                         title = clean,
                         key = clean.lowercase(Locale.ROOT),
                         source = sourceName,
@@ -309,11 +311,20 @@ class MihonBackupManager @Inject constructor(
                 compareByDescending<MihonBackupChapter> { it.sourceOrder }.thenBy { it.chapterNumber },
             )
             val chapters = orderedBackupChapters.mapIndexed { index, chapter ->
+                val resolvedNumber = if (chapter.chapterNumber >= 0f) {
+                    chapter.chapterNumber
+                } else {
+                    ChapterRecognition.parseChapterNumber(
+                        mangaTitle = item.title,
+                        chapterName = chapter.name,
+                        chapterNumber = chapter.chapterNumber.toDouble(),
+                    ).toFloat().coerceAtLeast(0f)
+                }
                 ChapterEntity(
                     chapterId = mihonChapterId(sourceName, chapter.url),
                     mangaId = mangaId,
                     title = chapter.name,
-                    number = chapter.chapterNumber,
+                    number = resolvedNumber,
                     volume = 0,
                     url = chapter.url,
                     scanlator = chapter.scanlator,
@@ -442,7 +453,7 @@ class MihonBackupManager @Inject constructor(
                         mangaId = mangaId,
                         targetId = targetId,
                         status = decodeTrackingStatus(tracking.syncId, tracking.status)?.let { status ->
-                            scrobblersProvider.get().find { it.scrobblerService.id == scrobblerId }?.remoteStatus(status)
+                            scrobblersById[scrobblerId]?.remoteStatus(status)
                         },
                         chapter = tracking.lastChapterRead.toInt().coerceAtLeast(0),
                         comment = null,
@@ -511,6 +522,7 @@ class MihonBackupManager @Inject constructor(
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         prefs.edit {
             preferences.forEach { pref ->
+                if (!isSafeBackupPreferenceKey(pref.key)) return@forEach
                 when (val value = pref.value) {
                     is MihonBooleanPreferenceValue -> putBoolean(pref.key, value.value)
                     is MihonFloatPreferenceValue -> putFloat(pref.key, value.value)
@@ -521,6 +533,37 @@ class MihonBackupManager @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun isSafeBackupPreferenceKey(key: String): Boolean {
+        if (key.isBlank() || key.length > 128) return false
+        val lower = key.lowercase()
+        val blockedPrefixes = listOf(
+            "app_lock",
+            "biometric",
+            "pin_",
+            "security",
+            "ssl_",
+            "proxy_",
+            "doh",
+            "ai_",
+            "extension_store",
+            "extension_update",
+            "github_",
+            "update_",
+            "dismissed_update",
+            "last_update",
+            "onboarding_",
+            "crash_",
+            "incognito",
+            "tracker_",
+            "track_",
+        )
+        return blockedPrefixes.none { lower.startsWith(it) } &&
+            "token" !in lower &&
+            "secret" !in lower &&
+            "password" !in lower &&
+            "api_key" !in lower
     }
 
     private fun restoreSourcePreferences(preferences: List<MihonBackupSourcePreferences>, @Suppress("UNUSED_PARAMETER") diagnostics: RestoreAccumulator) {

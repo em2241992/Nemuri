@@ -1,7 +1,9 @@
 package org.koitharu.kotatsu.ai.domain
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.util.Base64
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -11,6 +13,7 @@ import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.nemuri.app.core.ai.AiPromptVault
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -57,9 +60,40 @@ class PageOcrTranslationEngine @Inject constructor(
 	private val settings: AppSettings,
 ) {
 
+	private val recognizerClients = ConcurrentHashMap<String, Any>()
+
+	init {
+		MemoryTrimmableRegistry.register(
+			object : MemoryTrimmableRegistry.Listener {
+				override fun onTrimMemory(level: Int) = this@PageOcrTranslationEngine.onTrimMemory(level)
+				override fun onLowMemory() = release()
+			},
+		)
+	}
+
 	private val pageOverlayCache = object : LinkedHashMap<String, FullPageOcrResult>(32, 0.75f, true) {
 		override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FullPageOcrResult>?): Boolean =
 			size > MAX_CACHED_PAGES
+	}
+
+	fun release() {
+		recognizerClients.values.forEach { client ->
+			runCatching { client.javaClass.getMethod("close").invoke(client) }
+		}
+		recognizerClients.clear()
+	}
+
+	@Suppress("DEPRECATION")
+	fun onTrimMemory(level: Int) {
+		if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+			release()
+			clearOverlayCache()
+		}
+	}
+
+	@Synchronized
+	private fun clearOverlayCache() {
+		pageOverlayCache.clear()
 	}
 
 	@Synchronized
@@ -74,6 +108,7 @@ class PageOcrTranslationEngine @Inject constructor(
 	suspend fun translateRegion(
 		pageBitmap: Bitmap,
 		normalizedCropRect: NormalizedRectF,
+		sourceLocale: String? = null,
 	): SpotOcrTranslation = withContext(Dispatchers.Default) {
 		val crop = cropNormalizedBitmap(pageBitmap, normalizedCropRect)
 			?: return@withContext SpotOcrTranslation(
@@ -85,9 +120,11 @@ class PageOcrTranslationEngine @Inject constructor(
 		try {
 			val sourceScript = settings.aiOcrSourceScript
 			val targetLanguage = settings.aiOcrTargetLanguage
-			val mlKitBlocks = tryReflectiveMlKitOcr(crop, sourceScript)
+			val mlKitBlocks = tryReflectiveMlKitOcr(crop, sourceScript, sourceLocale)
 			val rawText = mlKitBlocks.joinToString(" ") { it.first }.trim()
-			if (rawText.isNotBlank()) {
+			val preferVision = aiRouter.hasVisionBackendAvailable() &&
+				(rawText.isBlank() || shouldPreferVisionFallback(mlKitBlocks.map { it.first to it.second }))
+			if (rawText.isNotBlank() && !preferVision) {
 				if (aiRouter.isAiEnabled()) {
 					val (sys, usr) = AiPromptVault.buildOcrTranslationPrompt(
 						rawExtractedText = rawText,
@@ -95,7 +132,7 @@ class PageOcrTranslationEngine @Inject constructor(
 						targetLanguage = targetLanguage,
 					)
 					val aiRes = withTimeoutOrNull(24_000L) {
-						runCatchingCancellable { aiRouter.generate(sys, usr, maxTokens = 96).getOrNull() }.getOrNull()
+						runCatchingCancellable { aiRouter.generate(sys, usr, maxTokens = 140).getOrNull() }.getOrNull()
 					}
 					if (aiRes != null) {
 						val (reading, translation) = parseSpotLine(aiRes.text)
@@ -115,14 +152,14 @@ class PageOcrTranslationEngine @Inject constructor(
 				)
 			}
 
-			// Vision LLM direct fallback (handles stylized SFX brushes and works on F-Droid when remote/Gemini key set)
+			// Vision LLM direct fallback (handles stylized SFX brushes, garbled OCR, and F-Droid remote/Gemini)
 			val jpegBase64 = encodeJpegBase64(crop, maxDim = 960)
 			val (visSys, visUsr) = AiPromptVault.buildVisionOcrPrompt(
 				isSpotSfx = true,
 				targetLanguage = targetLanguage,
 			)
-			val visionRes = withTimeoutOrNull(22_000L) {
-				runCatchingCancellable { aiRouter.generateWithImage(visSys, visUsr, jpegBase64, maxTokens = 120).getOrNull() }.getOrNull()
+			val visionRes = withTimeoutOrNull(28_000L) {
+				runCatchingCancellable { aiRouter.generateWithImage(visSys, visUsr, jpegBase64, maxTokens = 160).getOrNull() }.getOrNull()
 			}
 			if (visionRes != null) {
 				val parts = visionRes.text.split('|').map { it.trim() }
@@ -142,7 +179,7 @@ class PageOcrTranslationEngine @Inject constructor(
 					else -> {
 						val (reading, meaning) = parseSpotLine(visionRes.text)
 						SpotOcrTranslation(
-							originalText = "(Recognized)",
+							originalText = rawText.ifBlank { "(Recognized)" },
 							pronunciation = reading,
 							translatedText = meaning,
 							engineUsed = visionRes.engineUsed,
@@ -151,10 +188,19 @@ class PageOcrTranslationEngine @Inject constructor(
 				}
 			}
 
+			if (rawText.isNotBlank()) {
+				return@withContext SpotOcrTranslation(
+					originalText = rawText,
+					pronunciation = "",
+					translatedText = rawText,
+					engineUsed = "On-Device ML Kit OCR",
+				)
+			}
+
 			SpotOcrTranslation(
 				originalText = "(No text recognized)",
 				pronunciation = "",
-				translatedText = "Configure Gemini/Vision AI in Enhance Hub -> Text & Vision AI for stylized SFX & handwriting.",
+				translatedText = "Download Gemma 4 E2B or configure Gemini/Vision AI in Enhance Hub -> Text & Vision AI for stylized SFX & handwriting.",
 				engineUsed = "OCR Lens",
 			)
 		} finally {
@@ -169,6 +215,7 @@ class PageOcrTranslationEngine @Inject constructor(
 		pageIndex: Int,
 		pageBitmap: Bitmap,
 		forceRefresh: Boolean = false,
+		sourceLocale: String? = null,
 	): FullPageOcrResult = withContext(Dispatchers.Default) {
 		if (!forceRefresh) {
 			getCachedFullPage(chapterId, pageIndex)?.let { return@withContext it }
@@ -176,11 +223,13 @@ class PageOcrTranslationEngine @Inject constructor(
 
 		val sourceScript = settings.aiOcrSourceScript
 		val targetLanguage = settings.aiOcrTargetLanguage
-		val ocrBlocks = tryReflectiveMlKitOcr(pageBitmap, sourceScript)
+		val ocrBlocks = tryReflectiveMlKitOcr(pageBitmap, sourceScript, sourceLocale)
 		val outBlocks = ArrayList<PageTextOverlayBlock>()
 		var usedEngine = "OCR Lens"
+		val preferVision = aiRouter.hasVisionBackendAvailable() &&
+			(ocrBlocks.isEmpty() || shouldPreferVisionFallback(ocrBlocks))
 
-		if (ocrBlocks.isNotEmpty()) {
+		if (!preferVision && ocrBlocks.isNotEmpty()) {
 			usedEngine = "On-Device ML Kit OCR"
 			if (aiRouter.isAiEnabled()) {
 				val joined = ocrBlocks.mapIndexed { i, (txt, _) -> "[${i + 1}] $txt" }.joinToString("\n")
@@ -189,8 +238,8 @@ class PageOcrTranslationEngine @Inject constructor(
 					isSpotSfx = false,
 					targetLanguage = targetLanguage,
 				)
-				val aiRes = withTimeoutOrNull(28_000L) {
-					runCatchingCancellable { aiRouter.generate(sys, usr, maxTokens = 450).getOrNull() }.getOrNull()
+				val aiRes = withTimeoutOrNull(35_000L) {
+					runCatchingCancellable { aiRouter.generate(sys, usr, maxTokens = 1024).getOrNull() }.getOrNull()
 				}
 				val translatedMap = if (aiRes != null) {
 					usedEngine = "ML Kit OCR + ${aiRes.engineUsed}"
@@ -211,18 +260,24 @@ class PageOcrTranslationEngine @Inject constructor(
 				}
 			}
 		} else {
-			// Vision LLM full-page detection fallback
+			// Vision LLM full-page detection fallback (or garbled OCR recovery)
 			val jpegBase64 = encodeJpegBase64(pageBitmap, maxDim = 1280)
 			val (visSys, visUsr) = AiPromptVault.buildVisionOcrPrompt(
 				isSpotSfx = false,
 				targetLanguage = targetLanguage,
 			)
-			val visionRes = withTimeoutOrNull(24_000L) {
-				runCatchingCancellable { aiRouter.generateWithImage(visSys, visUsr, jpegBase64, maxTokens = 650).getOrNull() }.getOrNull()
+			val visionRes = withTimeoutOrNull(35_000L) {
+				runCatchingCancellable { aiRouter.generateWithImage(visSys, visUsr, jpegBase64, maxTokens = 1200).getOrNull() }.getOrNull()
 			}
 			if (visionRes != null) {
 				usedEngine = visionRes.engineUsed
 				outBlocks.addAll(parseVisionJsonBlocks(visionRes.text))
+			}
+			if (outBlocks.isEmpty() && ocrBlocks.isNotEmpty()) {
+				usedEngine = "On-Device ML Kit OCR"
+				ocrBlocks.forEach { (rawTxt, box) ->
+					outBlocks += PageTextOverlayBlock(box = box, originalText = rawTxt, translatedText = rawTxt)
+				}
 			}
 		}
 
@@ -246,30 +301,85 @@ class PageOcrTranslationEngine @Inject constructor(
 	private suspend fun tryReflectiveMlKitOcr(
 		bitmap: Bitmap,
 		sourceScript: String = "AUTO",
+		sourceLocale: String? = null,
 	): List<Pair<String, NormalizedRectF>> {
-		val scriptsToTry = when (sourceScript.uppercase()) {
+		val normalizedExplicit = sourceScript.uppercase()
+		val localeMappedScript = mapLocaleToScript(sourceLocale)
+		val scriptsToTry = when (normalizedExplicit) {
 			"JAPANESE", "JA" -> listOf("JAPANESE", "LATIN")
 			"KOREAN", "KO" -> listOf("KOREAN", "LATIN")
 			"CHINESE", "ZH" -> listOf("CHINESE", "LATIN")
 			"LATIN", "EN" -> listOf("LATIN")
-			else -> listOf("JAPANESE", "KOREAN", "CHINESE", "LATIN")
+			else -> buildList {
+				localeMappedScript?.let(::add)
+				for (candidate in listOf("JAPANESE", "KOREAN", "CHINESE", "LATIN")) {
+					if (candidate !in this) add(candidate)
+				}
+			}
 		}
 		var best: List<Pair<String, NormalizedRectF>> = emptyList()
+		var bestScore = Int.MIN_VALUE
 		for (script in scriptsToTry) {
 			val found = runSingleScriptMlKitOcr(bitmap, script)
 			if (found.isNotEmpty()) {
-				val foundChars = found.sumOf { it.first.length }
-				val bestChars = best.sumOf { it.first.length }
-				if (foundChars > bestChars) {
+				val score = scoreScriptBlocks(found, script)
+				if (score > bestScore) {
+					bestScore = score
 					best = found
 				}
-				// Stop immediately if explicit script succeeded or AUTO found substantial text
-				if (sourceScript.uppercase() != "AUTO" || foundChars >= 4) {
+				val nativeHits = countNativeScriptChars(found, script)
+				if (normalizedExplicit != "AUTO" || (script == localeMappedScript && nativeHits >= 4)) {
 					return best
 				}
 			}
 		}
 		return best
+	}
+
+	private fun mapLocaleToScript(locale: String?): String? {
+		val code = locale?.trim()?.lowercase()?.substringBefore('-')?.substringBefore('_') ?: return null
+		return when (code) {
+			"ja", "jp" -> "JAPANESE"
+			"ko", "kr" -> "KOREAN"
+			"zh", "cn", "tw", "hk" -> "CHINESE"
+			"en", "es", "fr", "de", "it", "pt", "id", "vi", "pl", "tr", "tl" -> "LATIN"
+			else -> null
+		}
+	}
+
+	private fun countNativeScriptChars(blocks: List<Pair<String, NormalizedRectF>>, script: String): Int {
+		var count = 0
+		for ((txt, _) in blocks) {
+			for (ch in txt) {
+				val code = ch.code
+				val match = when (script) {
+					"JAPANESE" -> (code in 0x3040..0x30FF) || (code in 0x31F0..0x31FF)
+					"KOREAN" -> (code in 0xAC00..0xD7AF) || (code in 0x1100..0x11FF) || (code in 0x3130..0x318F)
+					"CHINESE" -> code in 0x4E00..0x9FFF
+					else -> ch.isLetter() && code < 0x0250
+				}
+				if (match) count++
+			}
+		}
+		return count
+	}
+
+	private fun scoreScriptBlocks(blocks: List<Pair<String, NormalizedRectF>>, script: String): Int {
+		val totalLetters = blocks.sumOf { (txt, _) -> txt.count { it.isLetter() } }
+		val nativeChars = countNativeScriptChars(blocks, script)
+		val totalPunct = blocks.sumOf { (txt, _) -> txt.count { !it.isLetterOrDigit() && !it.isWhitespace() } }
+		// Strongly reward native-script hits (e.g. Kana for JP, Hangul for KR, Hanzi for ZH) and penalize pure punctuation noise
+		return nativeChars * 4 + totalLetters - totalPunct
+	}
+
+	private fun shouldPreferVisionFallback(blocks: List<Pair<String, NormalizedRectF>>): Boolean {
+		if (blocks.isEmpty()) return true
+		val joined = blocks.joinToString("") { it.first }
+		if (joined.isBlank()) return true
+		val avgLen = joined.length.toFloat() / blocks.size.coerceAtLeast(1)
+		val symbolCount = joined.count { !it.isLetterOrDigit() && !it.isWhitespace() }
+		val nonSpaceCount = joined.count { !it.isWhitespace() }.coerceAtLeast(1)
+		return avgLen <= 1.2f || (symbolCount.toFloat() / nonSpaceCount.toFloat()) > 0.60f
 	}
 
 	private fun createMlKitOptionsReflective(script: String): Any? = runCatching {
@@ -296,45 +406,47 @@ class PageOcrTranslationEngine @Inject constructor(
 		}
 	}.getOrNull()
 
+	private fun getOrCreateRecognizerClient(script: String): Any? {
+		recognizerClients[script]?.let { return it }
+		val options = createMlKitOptionsReflective(script) ?: return null
+		val textRecClass = Class.forName("com.google.mlkit.vision.text.TextRecognition")
+		val optInterface = Class.forName("com.google.mlkit.vision.text.TextRecognizerOptionsInterface")
+		val created = textRecClass.getMethod("getClient", optInterface).invoke(null, options) ?: return null
+		return recognizerClients.putIfAbsent(script, created) ?: created
+	}
+
 	private suspend fun runSingleScriptMlKitOcr(
 		bitmap: Bitmap,
 		script: String,
 	): List<Pair<String, NormalizedRectF>> =
 		runCatchingCancellable {
-			val textRecClass = Class.forName("com.google.mlkit.vision.text.TextRecognition")
-			val optInterface = Class.forName("com.google.mlkit.vision.text.TextRecognizerOptionsInterface")
-			val options = createMlKitOptionsReflective(script) ?: return@runCatchingCancellable emptyList()
-			val client = textRecClass.getMethod("getClient", optInterface).invoke(null, options)
-			try {
-				val inputImageClass = Class.forName("com.google.mlkit.vision.common.InputImage")
-				val inputImage = inputImageClass
-					.getMethod("fromBitmap", Bitmap::class.java, Int::class.javaPrimitiveType)
-					.invoke(null, bitmap, 0)
-				val processMethod = client.javaClass.getMethod("process", inputImageClass)
-				val task = processMethod.invoke(client, inputImage) ?: return@runCatchingCancellable emptyList()
+			val client = getOrCreateRecognizerClient(script) ?: return@runCatchingCancellable emptyList()
+			val inputImageClass = Class.forName("com.google.mlkit.vision.common.InputImage")
+			val inputImage = inputImageClass
+				.getMethod("fromBitmap", Bitmap::class.java, Int::class.javaPrimitiveType)
+				.invoke(null, bitmap, 0)
+			val processMethod = client.javaClass.getMethod("process", inputImageClass)
+			val task = processMethod.invoke(client, inputImage) ?: return@runCatchingCancellable emptyList()
 
-				val textObj = awaitGmsTaskReflective(task) ?: return@runCatchingCancellable emptyList()
-				val blocksList = textObj.javaClass.getMethod("getTextBlocks").invoke(textObj) as? List<*> ?: return@runCatchingCancellable emptyList()
-				val bw = bitmap.width.toFloat().coerceAtLeast(1f)
-				val bh = bitmap.height.toFloat().coerceAtLeast(1f)
-				val out = ArrayList<Pair<String, NormalizedRectF>>(blocksList.size)
-				for (block in blocksList) {
-					if (block == null) continue
-					val txt = (block.javaClass.getMethod("getText").invoke(block) as? String)?.trim().orEmpty()
-					val rect = block.javaClass.getMethod("getBoundingBox").invoke(block) as? android.graphics.Rect ?: continue
-					if (txt.isEmpty()) continue
-					val norm = NormalizedRectF(
-						left = (rect.left / bw).coerceIn(0f, 1f),
-						top = (rect.top / bh).coerceIn(0f, 1f),
-						right = (rect.right / bw).coerceIn(0f, 1f),
-						bottom = (rect.bottom / bh).coerceIn(0f, 1f),
-					)
-					out += txt to norm
-				}
-				out
-			} finally {
-				runCatching { client.javaClass.getMethod("close").invoke(client) }
+			val textObj = awaitGmsTaskReflective(task) ?: return@runCatchingCancellable emptyList()
+			val blocksList = textObj.javaClass.getMethod("getTextBlocks").invoke(textObj) as? List<*> ?: return@runCatchingCancellable emptyList()
+			val bw = bitmap.width.toFloat().coerceAtLeast(1f)
+			val bh = bitmap.height.toFloat().coerceAtLeast(1f)
+			val out = ArrayList<Pair<String, NormalizedRectF>>(blocksList.size)
+			for (block in blocksList) {
+				if (block == null) continue
+				val txt = (block.javaClass.getMethod("getText").invoke(block) as? String)?.trim().orEmpty()
+				val rect = block.javaClass.getMethod("getBoundingBox").invoke(block) as? android.graphics.Rect ?: continue
+				if (txt.isEmpty()) continue
+				val norm = NormalizedRectF(
+					left = (rect.left / bw).coerceIn(0f, 1f),
+					top = (rect.top / bh).coerceIn(0f, 1f),
+					right = (rect.right / bw).coerceIn(0f, 1f),
+					bottom = (rect.bottom / bh).coerceIn(0f, 1f),
+				)
+				out += txt to norm
 			}
+			out
 		}.getOrDefault(emptyList())
 
 	private suspend fun awaitGmsTaskReflective(task: Any): Any? =
@@ -398,22 +510,47 @@ class PageOcrTranslationEngine @Inject constructor(
 	}
 
 	private fun parseSpotLine(raw: String): Pair<String, String> {
-		val clean = raw.trim().lineSequence().firstOrNull().orEmpty()
-		val sep = clean.indexOf('—').takeIf { it > 0 } ?: clean.indexOf('-').takeIf { it > 0 } ?: -1
-		return if (sep > 0) {
-			clean.substring(0, sep).trim() to clean.substring(sep + 1).trim()
-		} else {
-			"" to clean
+		val clean = AiTextSanitizer.stripThinkingBlocks(raw)
+			.lineSequence()
+			.map { it.trim() }
+			.firstOrNull { it.isNotEmpty() && !it.startsWith("```") }
+			.orEmpty()
+		val emIdx = clean.indexOf('—')
+		if (emIdx > 0) {
+			return clean.substring(0, emIdx).trim() to clean.substring(emIdx + 1).trim()
 		}
+		val enIdx = clean.indexOf(" – ")
+		if (enIdx > 0) {
+			return clean.substring(0, enIdx).trim() to clean.substring(enIdx + 3).trim()
+		}
+		val hyphenIdx = clean.indexOf(" - ")
+		if (hyphenIdx > 0) {
+			return clean.substring(0, hyphenIdx).trim() to clean.substring(hyphenIdx + 3).trim()
+		}
+		return "" to clean
 	}
 
 	private fun parseNumberedLines(raw: String): Map<Int, String> {
+		val cleaned = AiTextSanitizer.stripThinkingBlocks(raw)
+			.replace(CODE_FENCE_REGEX, "")
+			.replace("```", "")
 		val map = HashMap<Int, String>()
-		val regex = Regex("""^\[?(\d+)\]?[:.\s-]+(.+)$""")
-		raw.lineSequence().forEach { line ->
-			val m = regex.find(line.trim()) ?: return@forEach
-			val idx = m.groupValues[1].toIntOrNull() ?: return@forEach
-			map[idx] = m.groupValues[2].trim()
+		val regex = NUMBERED_LINE_REGEX
+		var currentIdx = -1
+		cleaned.lineSequence().forEach { line ->
+			val trimmed = line.trim()
+			if (trimmed.isEmpty()) return@forEach
+			val m = regex.find(trimmed)
+			if (m != null) {
+				val idx = m.groupValues[1].toIntOrNull()
+				if (idx != null) {
+					currentIdx = idx
+					map[idx] = m.groupValues[2].trim()
+				}
+			} else if (currentIdx > 0) {
+				val prev = map[currentIdx].orEmpty()
+				map[currentIdx] = if (prev.isEmpty()) trimmed else "$prev $trimmed"
+			}
 		}
 		return map
 	}
@@ -449,5 +586,7 @@ class PageOcrTranslationEngine @Inject constructor(
 
 	private companion object {
 		const val MAX_CACHED_PAGES = 24
+		val CODE_FENCE_REGEX = Regex("```[a-zA-Z]*\\s*")
+		val NUMBERED_LINE_REGEX = Regex("""^\[?(\d+)\]?[:.)\s-]+(.+)$""")
 	}
 }

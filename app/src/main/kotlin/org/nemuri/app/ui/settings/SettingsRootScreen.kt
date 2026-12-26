@@ -4,16 +4,15 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Update
@@ -21,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -37,9 +37,13 @@ fun SettingsRootScreen(
 	viewModel: SettingsViewModel,
 	onNavigateSection: (SettingsSection) -> Unit,
 	onBack: () -> Unit,
-	onRerunSetupWizard: () -> Unit = { viewModel.rerunSetupWizard() },
+	onOpenAiSettings: (() -> Unit)? = null,
 ) {
 	val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+	LaunchedEffect(Unit) {
+		viewModel.refreshSyncSnapshot()
+	}
 
 	val themeLabel = when (state.themeMode) {
 		AppCompatDelegate.MODE_NIGHT_NO -> "Light"
@@ -69,7 +73,7 @@ fun SettingsRootScreen(
 			if (isBetaBuild) {
 				Surface(
 					color = NemuriTheme.colors.amber.copy(alpha = 0.16f),
-					shape = RoundedCornerShape(999.dp),
+					shape = NemuriTheme.shapes.pillOrSquare,
 					border = BorderStroke(1.dp, NemuriTheme.colors.amber.copy(alpha = 0.6f)),
 					modifier = Modifier.padding(end = 8.dp),
 				) {
@@ -99,6 +103,15 @@ fun SettingsRootScreen(
 					subtitle = "Mode: ${state.defaultReaderMode.name.lowercase().replaceFirstChar { it.uppercase() }} • Novel font ${state.epubFontSize}%",
 					onClick = { onNavigateSection(SettingsSection.READING) },
 				)
+				if (onOpenAiSettings != null) {
+					SettingsRowDivider()
+					SettingsNavRow(
+						icon = Icons.Default.Psychology,
+						title = "AI Engines & API Keys",
+						subtitle = "Gemini Nano, Local LLM, Cloud API keys & OCR Lens",
+						onClick = onOpenAiSettings,
+					)
+				}
 				SettingsRowDivider()
 				SettingsNavRow(
 					icon = Icons.Default.Extension,
@@ -157,7 +170,11 @@ fun SettingsRootScreen(
 				SettingsNavRow(
 					icon = Icons.Default.Sync,
 					title = SettingsSection.TRACKERS.title,
-					subtitle = "AniList, MAL, Shikimori, Kitsu, MangaBaka, Comick & Discord RPC",
+					subtitle = if (BuildConfig.DEBUG) {
+						"AniList, MAL, Shikimori, Kitsu, MangaBaka, Comick & Discord RPC"
+					} else {
+						"AniList, MAL, Shikimori, Kitsu, MangaBaka & Comick"
+					},
 					onClick = { onNavigateSection(SettingsSection.TRACKERS) },
 				)
 			}

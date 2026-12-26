@@ -64,9 +64,9 @@ class JsHost @Inject constructor(
 	private val seq = AtomicLong()
 	private val pending = ConcurrentHashMap<Long, CompletableDeferred<String>>()
 	private val userAgent: String by lazy {
-		(webViewExecutor.defaultUserAgent ?: UserAgents.FIREFOX_MOBILE)
-			.replace(Regex("; Android .*?\\)"), "; Android 10; K)")
-			.replace(Regex("Version/.* Chrome/"), "Chrome/")
+		eu.kanade.tachiyomi.util.system.normalizeWebViewUserAgent(
+			webViewExecutor.defaultUserAgent ?: UserAgents.FIREFOX_MOBILE,
+		)
 	}
 
 	// A browser `fetch` resolves on 429 and lets the plugin decide; Kotatsu's app-wide limiter
@@ -241,8 +241,11 @@ class JsHost @Inject constructor(
 		}
 	}
 
-	private fun prefs(pluginId: String, ns: String) =
-		context.getSharedPreferences("ln_${pluginId}_$ns", Context.MODE_PRIVATE)
+	private fun prefs(pluginId: String, ns: String): android.content.SharedPreferences {
+		val safePlugin = pluginId.replace(SAFE_PREF_NAME_REGEX, "_").ifBlank { "default" }
+		val safeNs = ns.replace(SAFE_PREF_NAME_REGEX, "_").ifBlank { "default" }
+		return context.getSharedPreferences("ln_${safePlugin}_$safeNs", Context.MODE_PRIVATE)
+	}
 
 	private fun performRequest(spec: JSONObject): JSONObject {
 		val method = spec.optString("method", "GET").ifEmpty { "GET" }
@@ -352,3 +355,5 @@ private fun String.requireOk(): JSONObject {
 private fun List<Any?>.toJsonArrayString(): String = JSONArray().also { array ->
 	forEach { array.put(it ?: JSONObject.NULL) }
 }.toString()
+
+private val SAFE_PREF_NAME_REGEX = Regex("[^A-Za-z0-9._-]")

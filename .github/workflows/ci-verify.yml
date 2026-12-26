@@ -50,11 +50,21 @@ jobs:
         with:
           cache-provider: basic
 
+      - name: Cache CMake arm64-v8a native build
+        uses: actions/cache@v5
+        with:
+          path: engine/.cxx
+          key: cmake-arm64-release-${{ runner.os }}-${{ hashFiles('engine/src/main/cpp/**', 'engine/build.gradle', '.gitmodules') }}
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Export Room schemas (KSP)
-        run: ./gradlew :engine:kspGithubDebugKotlin --max-workers=2 --no-daemon --stacktrace
+        run: >
+          ./gradlew :engine:kspGithubDebugKotlin
+          -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g -Dkotlin.daemon.jvm.options=-Xmx3g"
+          --max-workers=4
+          --stacktrace
 
       - name: Commit exported Room schema JSON (workflow_dispatch)
         if: github.event_name == 'workflow_dispatch' && inputs.export_room_schema == true
@@ -70,10 +80,21 @@ jobs:
           fi
 
       - name: Run unit & Room schema parity tests
-        run: ./gradlew :engine:testGithubDebugUnitTest :app:testGithubDebugUnitTest --max-workers=2 --no-daemon --stacktrace
+        run: >
+          ./gradlew :engine:testGithubDebugUnitTest :app:testGithubDebugUnitTest :engine:testFdroidDebugUnitTest
+          -Dorg.gradle.jvmargs="-Xmx5g -XX:MaxMetaspaceSize=1g -Dkotlin.daemon.jvm.options=-Xmx3g"
+          --max-workers=4
+          --stacktrace
 
-      - name: Verify F-Droid flavor compilation
-        run: ./gradlew :app:compileFdroidReleaseKotlin --max-workers=2 --no-daemon --stacktrace
+      - name: Verify F-Droid release APK assembly & R8 shrinking
+        run: >
+          ./gradlew :app:assembleFdroidRelease
+          -x lintVitalAnalyzeFdroidRelease
+          -x lintVitalReportFdroidRelease
+          -x lintVitalFdroidRelease
+          -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dkotlin.daemon.jvm.options=-Xmx3g"
+          --max-workers=4
+          --stacktrace
 
       - name: Upload unit test reports
         if: always()

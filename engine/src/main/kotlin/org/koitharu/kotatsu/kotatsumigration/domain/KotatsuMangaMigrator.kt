@@ -138,6 +138,25 @@ class KotatsuMangaMigrator @Inject constructor(
 				scrobblingDao.delete(scrobbler, oldId)
 			}
 
+			// preferences — move reading mode/color filters/overrides onto the new id before cascade delete
+			val preferencesDao = database.getPreferencesDao()
+			if (preferencesDao.find(newId) == null) {
+				preferencesDao.find(oldId)?.let { p ->
+					preferencesDao.upsert(p.copy(mangaId = newId))
+				}
+			}
+
+			// Where Was I? AI recaps — preserve generated summary across migration
+			val recapDao = database.getMangaAiRecapDao()
+			if (recapDao.find(newId) == null) {
+				recapDao.find(oldId)?.let { r ->
+					recapDao.upsert(r.copy(mangaId = newId, lastChapterId = migrateChapterId(r.lastChapterId)))
+				}
+			}
+
+			// Feed update logs — re-key before retiring old manga
+			database.getTrackLogsDao().migrateMangaId(oldId, newId)
+
 			// retire the old entry — CASCADE removes its favourites/history/bookmarks/tracks/stats/
 			// chapters/tags that still reference the old id.
 			database.getMangaDao().find(oldId)?.manga?.let { oldEntity ->

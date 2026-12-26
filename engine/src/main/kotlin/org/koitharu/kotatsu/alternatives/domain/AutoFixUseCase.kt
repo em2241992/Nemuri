@@ -13,17 +13,48 @@ import kotlinx.coroutines.flow.withIndex
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.koitharu.kotatsu.core.exceptions.CloudFlareBlockedException
+import org.koitharu.kotatsu.core.exceptions.CloudFlareProtectedException
 import org.koitharu.kotatsu.core.model.chaptersCount
 import org.koitharu.kotatsu.core.model.isBroken
 import org.koitharu.kotatsu.core.model.isExternalSource
 import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
+import org.koitharu.kotatsu.parsers.exception.TooManyRequestExceptions
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
+
+class SourceCircuitBreaker(private val failureThreshold: Int = 2) {
+	private val failureCounts = ConcurrentHashMap<String, AtomicInteger>()
+	private val trippedReasons = ConcurrentHashMap<String, String>()
+
+	fun isOpen(sourceName: String): Boolean = trippedReasons.containsKey(sourceName)
+
+	fun recordSuccess(sourceName: String) {
+		failureCounts.remove(sourceName)
+	}
+
+	fun recordFailure(sourceName: String, error: Throwable) {
+		val reason = when (error) {
+			is TooManyRequestExceptions -> "429 Rate Limited"
+			is CloudFlareBlockedException -> "Cloudflare Blocked"
+			is CloudFlareProtectedException -> "Cloudflare Protected"
+			else -> null
+		} ?: return
+		val count = failureCounts.getOrPut(sourceName) { AtomicInteger(0) }.incrementAndGet()
+		if (count >= failureThreshold) {
+			trippedReasons.putIfAbsent(sourceName, reason)
+		}
+	}
+
+	fun trippedSources(): Map<String, String> = HashMap(trippedReasons)
+}
 
 class AutoFixUseCase @Inject constructor(
 	private val mangaRepositoryFactory: MangaRepository.Factory,
@@ -64,7 +95,9 @@ class AutoFixUseCase @Inject constructor(
 			mangaDataRepository.findMangaById(mangaId, withChapters = true),
 		) { "Manga $mangaId not found" }
 		return if (!local.source.isBroken && local.chapters.isNullOrEmpty()) {
-			local.getDetailsSafe()
+			withTimeoutOrNull(SEED_DETAILS_TIMEOUT_MS) {
+				local.getDetailsSafe()
+			} ?: local
 		} else {
 			local
 		}
@@ -75,19 +108,44 @@ class AutoFixUseCase @Inject constructor(
 		seed: Manga,
 		targets: List<String>,
 		preferMostChapters: Boolean = false,
-		timeoutMs: Long = 15_000L,
+		timeoutMs: Long = 20_000L,
+		circuitBreaker: SourceCircuitBreaker? = null,
 	): List<Manga> {
+		val activeTargets = if (circuitBreaker == null) {
+			targets
+		} else {
+			targets.filterNot { circuitBreaker.isOpen(it) }
+		}
+		if (activeTargets.isEmpty()) return emptyList()
+
 		val found = ArrayList<Manga>()
 		withTimeoutOrNull(timeoutMs) {
-			alternativesUseCase(seed, targets.toSet()).toList(found)
+			alternativesUseCase(
+				manga = seed,
+				targets = activeTargets,
+				onSourceOutcome = { src, err ->
+					if (circuitBreaker != null) {
+						if (err != null) {
+							circuitBreaker.recordFailure(src.name, err)
+						} else {
+							circuitBreaker.recordSuccess(src.name)
+						}
+					}
+				},
+			).toList(found)
+		}
+		fun priorityIndex(sourceName: String): Int {
+			val idx = targets.indexOf(sourceName)
+			return if (idx < 0) Int.MAX_VALUE else idx
 		}
 		return if (preferMostChapters) {
 			found.sortedWith(
-				compareByDescending<Manga> { it.chaptersCount() }
-					.thenBy { targets.indexOf(it.source.name).let { idx -> if (idx < 0) Int.MAX_VALUE else idx } },
+				compareByDescending<Manga> { cand -> cand.chapters?.maxOfOrNull { ch -> ch.number } ?: -1f }
+					.thenByDescending { it.chaptersCount() }
+					.thenBy { priorityIndex(it.source.name) },
 			)
 		} else {
-			found.sortedBy { targets.indexOf(it.source.name) }
+			found.sortedBy { priorityIndex(it.source.name) }
 		}
 	}
 
@@ -104,9 +162,6 @@ class AutoFixUseCase @Inject constructor(
 		val details = if (this.chapters != null) this else repo.getDetails(this)
 		val firstChapter = details.chapters?.firstOrNull() ?: return@runCatchingCancellable false
 		val pageUrl = repo.getPageUrl(repo.getPages(details, firstChapter).first())
-		// Most sources expose a fetchable http(s) page url. Some extensions (e.g. MangaDex) return a
-		// relative imageUrl whose host is resolved internally by getImage(), so a non-blank url from
-		// an external source still indicates a healthy, page-serving source.
 		pageUrl.toHttpUrlOrNull() != null || (source.isExternalSource() && pageUrl.isNotEmpty())
 	}.getOrDefault(false)
 
@@ -118,31 +173,36 @@ class AutoFixUseCase @Inject constructor(
 
 	@Suppress("UNCHECKED_CAST", "OPT_IN_USAGE")
 	private suspend fun <T> Flow<T>.selectLastWithTimeout(
-		minCount: Int,
+		count: Int,
 		timeout: Long,
-		timeUnit: TimeUnit
-	): T? = channelFlow<T?> {
-		var lastValue: T? = null
+		timeUnit: TimeUnit,
+	): T? = channelFlow {
+		var isClosed = false
 		launch {
 			delay(timeUnit.toMillis(timeout))
-			close(InternalTimeoutException(lastValue))
+			if (!isClosed) {
+				close()
+			}
 		}
-		withIndex().transformWhile { (index, value) ->
-			lastValue = value
-			emit(value)
-			index < minCount && !isClosedForSend
-		}.collect {
-			send(it)
-		}
-	}.catch { e ->
-		if (e is InternalTimeoutException) {
-			emit(e.value as T?)
-		} else {
-			throw e
-		}
+		var prevValue: T? = null
+		this@selectLastWithTimeout
+			.withIndex()
+			.transformWhile { (i, v) ->
+				prevValue = v
+				emit(v)
+				i + 1 < count
+			}.catch { e ->
+				if (e !is CancellationException) throw e
+			}.collect {
+				send(it)
+			}
+		isClosed = true
+		send(prevValue)
 	}.lastOrNull()
 
 	class NoAlternativesException(val seed: ParcelableManga) : NoSuchElementException()
 
-	private class InternalTimeoutException(val value: Any?) : CancellationException()
+	private companion object {
+		const val SEED_DETAILS_TIMEOUT_MS = 5_000L
+	}
 }

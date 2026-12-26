@@ -18,8 +18,10 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import eu.kanade.tachiyomi.util.lang.Hash
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -61,6 +63,8 @@ import javax.inject.Singleton
 class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 
 	private val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+	private val secretStore = CredentialSecretStore(context)
+	private val secretChanges = MutableSharedFlow<String>(extraBufferCapacity = 16)
 	private val json = Json { ignoreUnknownKeys = true }
 	private val onboardingInstallIdFile = File(context.noBackupFilesDir, "onboarding_install_id")
 	private val connectivityManager = context.connectivityManager
@@ -99,6 +103,13 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 				putBoolean(KEY_SEARCH_SUGGESTIONS_RESET, true)
 			}
 		}
+		if (prefs.getString(KEY_DOH, null) == DoHProvider.MULLVAD.name) {
+			prefs.edit {
+				putString(KEY_DOH, DoHProvider.QUAD9.name)
+			}
+		}
+		secretStore.migrateFromPlaintext(prefs, KEY_PROXY_PASSWORD, SECRET_PROXY_PASSWORD, trimValue = false)
+		secretStore.migrateFromPlaintext(prefs, KEY_DISCORD_TOKEN, SECRET_DISCORD_TOKEN, trimValue = true)
 	}
 	private val onboardingInstallId by lazy {
 		runCatching {
@@ -372,6 +383,12 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		if (idA == 0L || idB == 0L || idA == idB) return
 		val key = "${minOf(idA, idB)}:${maxOf(idA, idB)}"
 		ignoredDuplicatePairs = ignoredDuplicatePairs + key
+	}
+
+	fun unignoreDuplicatePair(idA: Long, idB: Long) {
+		if (idA == 0L || idB == 0L || idA == idB) return
+		val key = "${minOf(idA, idB)}:${maxOf(idA, idB)}"
+		ignoredDuplicatePairs = ignoredDuplicatePairs - key
 	}
 
 	fun isDuplicatePairIgnored(idA: Long, idB: Long): Boolean {
@@ -1291,7 +1308,9 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		}
 
 	val dnsOverHttps: DoHProvider
-		get() = prefs.getEnumValue(KEY_DOH, DoHProvider.NONE)
+		get() = prefs.getEnumValue(KEY_DOH, DoHProvider.NONE).let {
+			if (it == DoHProvider.MULLVAD) DoHProvider.QUAD9 else it
+		}
 
 	/**
 	 * User-supplied override for the User-Agent header sent by Mihon/Tachiyomi extensions.
@@ -1324,7 +1343,12 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getString(KEY_PROXY_LOGIN, null)?.nullIfEmpty()
 
 	val proxyPassword: String?
-		get() = prefs.getString(KEY_PROXY_PASSWORD, null)?.nullIfEmpty()
+		get() {
+			if (prefs.contains(KEY_PROXY_PASSWORD)) {
+				secretStore.migrateFromPlaintext(prefs, KEY_PROXY_PASSWORD, SECRET_PROXY_PASSWORD, trimValue = false)
+			}
+			return (secretStore.getSecret(SECRET_PROXY_PASSWORD) ?: prefs.getString(KEY_PROXY_PASSWORD, null))?.nullIfEmpty()
+		}
 
 	var localListOrder: SortOrder
 		get() = prefs.getEnumValue(KEY_LOCAL_LIST_ORDER, SortOrder.NEWEST)
@@ -1417,7 +1441,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_READER_TTS_FAB, value) }
 
 	val is32BitColorsEnabled: Boolean
-		get() = prefs.getBoolean(KEY_32BIT_COLOR, false)
+		get() = prefs.getBoolean(KEY_32BIT_COLOR, true)
 
 	val isDiscordRpcEnabled: Boolean
 		get() = prefs.getBoolean(KEY_DISCORD_RPC, false)
@@ -1426,8 +1450,26 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getBoolean(KEY_DISCORD_RPC_SKIP_NSFW, false)
 
 	var discordToken: String?
-		get() = prefs.getString(KEY_DISCORD_TOKEN, null)?.trim()?.nullIfEmpty()
-		set(value) = prefs.edit { putString(KEY_DISCORD_TOKEN, value?.nullIfEmpty()) }
+		get() {
+			if (prefs.contains(KEY_DISCORD_TOKEN)) {
+				secretStore.migrateFromPlaintext(prefs, KEY_DISCORD_TOKEN, SECRET_DISCORD_TOKEN, trimValue = true)
+			}
+			return (secretStore.getSecret(SECRET_DISCORD_TOKEN) ?: prefs.getString(KEY_DISCORD_TOKEN, null))
+				?.trim()
+				?.nullIfEmpty()
+		}
+		set(value) {
+			val normalized = value?.trim()?.nullIfEmpty()
+			val stored = secretStore.putSecret(SECRET_DISCORD_TOKEN, normalized)
+			prefs.edit {
+				if (stored) {
+					remove(KEY_DISCORD_TOKEN)
+				} else {
+					putString(KEY_DISCORD_TOKEN, normalized)
+				}
+			}
+			secretChanges.tryEmit(KEY_DISCORD_TOKEN)
+		}
 
 	var isVerboseLoggingEnabled: Boolean
 		get() = prefs.getBoolean(KEY_VERBOSE_LOGGING, false)
@@ -1633,13 +1675,20 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		login: String?,
 		password: String?,
 	) {
+		val normalizedPassword = password?.nullIfEmpty()
+		val stored = secretStore.putSecret(SECRET_PROXY_PASSWORD, normalizedPassword)
 		prefs.edit {
 			putString(KEY_PROXY_TYPE, type.name)
 			putString(KEY_PROXY_ADDRESS, address?.trim().orEmpty())
 			putString(KEY_PROXY_PORT, port.coerceIn(0, 65535).toString())
 			putString(KEY_PROXY_LOGIN, login?.trim().orEmpty())
-			putString(KEY_PROXY_PASSWORD, password.orEmpty())
+			if (stored) {
+				remove(KEY_PROXY_PASSWORD)
+			} else {
+				putString(KEY_PROXY_PASSWORD, normalizedPassword.orEmpty())
+			}
 		}
+		secretChanges.tryEmit(KEY_PROXY_PASSWORD)
 	}
 
 	fun setDiscordRpcEnabled(enabled: Boolean) {
@@ -1675,6 +1724,27 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit {
 			putString(KEY_FEED_MODE, value.key)
 			putBoolean(KEY_FEED_HUB_MODE, value == FeedScreenMode.HUB)
+		}
+
+	var isFeedUpdatesGridView: Boolean
+		get() {
+			if (prefs.contains(KEY_FEED_UPDATES_GRID_VIEW)) {
+				return prefs.getBoolean(KEY_FEED_UPDATES_GRID_VIEW, false)
+			}
+			return prefs.getString(KEY_FEED_MODE, null) == "GALLERY"
+		}
+		set(value) = prefs.edit { putBoolean(KEY_FEED_UPDATES_GRID_VIEW, value) }
+
+	var hiddenHubSections: Set<String>
+		get() {
+			val raw = prefs.getString(KEY_HIDDEN_HUB_SECTIONS, null).orEmpty()
+			if (raw.isBlank()) return emptySet()
+			return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+		}
+		set(value) = prefs.edit {
+			val cleaned = value.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+			if (cleaned.isEmpty()) remove(KEY_HIDDEN_HUB_SECTIONS)
+			else putString(KEY_HIDDEN_HUB_SECTIONS, cleaned.joinToString(","))
 		}
 
 	var exploreHomeSource: String?
@@ -1724,8 +1794,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_AI_REMOTE_ENABLED, value) }
 
 	var aiRemoteModel: String
-		get() = prefs.getString(KEY_AI_REMOTE_MODEL, "llama3.2")?.trim().orEmpty()
-			.ifEmpty { "llama3.2" }
+		get() = prefs.getString(KEY_AI_REMOTE_MODEL, "qwen3:4b")?.trim().orEmpty()
+			.ifEmpty { "qwen3:4b" }
 		set(value) = prefs.edit { putString(KEY_AI_REMOTE_MODEL, value.trim()) }
 
 	var aiGeminiModel: String
@@ -1746,8 +1816,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putString(KEY_AI_RECAP_DEPTH, value) }
 
 	var aiLocalModelId: String
-		get() = prefs.getString(KEY_AI_LOCAL_MODEL_ID, "qwen2_5_coder_1_5b_int4")?.takeIf { it.isNotBlank() }
-			?: "qwen2_5_coder_1_5b_int4"
+		get() = prefs.getString(KEY_AI_LOCAL_MODEL_ID, "qwen3_1_7b_int4")?.takeIf { it.isNotBlank() }
+			?: "qwen3_1_7b_int4"
 		set(value) = prefs.edit { putString(KEY_AI_LOCAL_MODEL_ID, value) }
 
 	var aiLocalAccelerator: String
@@ -1773,8 +1843,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_NEURAL_UPSCALE_ENABLED, value) }
 
 	var neuralUpscaleModelId: String
-		get() = prefs.getString(KEY_NEURAL_UPSCALE_MODEL_ID, "span_2x_manga")?.takeIf { it.isNotBlank() }
-			?: "span_2x_manga"
+		get() = prefs.getString(KEY_NEURAL_UPSCALE_MODEL_ID, "real_cugan_2x_conservative")?.takeIf { it.isNotBlank() }
+			?: "real_cugan_2x_conservative"
 		set(value) = prefs.edit { putString(KEY_NEURAL_UPSCALE_MODEL_ID, value) }
 
 	var neuralUpscaleAccelerator: String
@@ -1825,7 +1895,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putBoolean(KEY_GEMINI_ZERO_THINKING, value) }
 
 	var npuUpscaleLookaheadPages: Int
-		get() = prefs.getInt(KEY_NPU_LOOKAHEAD_PAGES, 0).coerceIn(0, 3)
+		get() = prefs.getInt(KEY_NPU_LOOKAHEAD_PAGES, 1).coerceIn(0, 3)
 		set(value) = prefs.edit { putInt(KEY_NPU_LOOKAHEAD_PAGES, value.coerceIn(0, 3)) }
 
 	var npuHiResPolicyKey: String
@@ -1850,17 +1920,17 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		set(value) = prefs.edit { putString(KEY_WHERE_WAS_I_PREFETCH_MODE, value) }
 
 	var neuralMangaDefaultModelId: String
-		get() = prefs.getString(KEY_NEURAL_MANGA_MODEL_ID, "span_2x_manga")?.takeIf { it.isNotBlank() }
-			?: "span_2x_manga"
+		get() = prefs.getString(KEY_NEURAL_MANGA_MODEL_ID, "real_cugan_2x_conservative")
+			?.takeIf { it.isNotBlank() } ?: "real_cugan_2x_conservative"
 		set(value) = prefs.edit { putString(KEY_NEURAL_MANGA_MODEL_ID, value) }
 
 	var neuralWebtoonDefaultModelId: String
-		get() = prefs.getString(KEY_NEURAL_WEBTOON_MODEL_ID, "real_cugan_2x_conservative")
-			?.takeIf { it.isNotBlank() } ?: "real_cugan_2x_conservative"
+		get() = prefs.getString(KEY_NEURAL_WEBTOON_MODEL_ID, "span_2x_manga")
+			?.takeIf { it.isNotBlank() } ?: "span_2x_manga"
 		set(value) = prefs.edit { putString(KEY_NEURAL_WEBTOON_MODEL_ID, value) }
 
 	var readerColorWarmth: Float
-		get() = prefs.getFloat(KEY_CF_WARMTH, 0.45f).coerceIn(0f, 1f)
+		get() = prefs.getFloat(KEY_CF_WARMTH, 0f).coerceIn(0f, 1f)
 		set(value) = prefs.edit { putFloat(KEY_CF_WARMTH, value.coerceIn(0f, 1f)) }
 
 	var isReaderAmoledNightMode: Boolean
@@ -1907,6 +1977,18 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		get() = prefs.getLong(KEY_CROSSWALK_LAST_SYNC_MS, 0L)
 		set(value) = prefs.edit { putLong(KEY_CROSSWALK_LAST_SYNC_MS, value) }
 
+	var isSmartSearchAliasesEnabled: Boolean
+		get() = prefs.getBoolean(KEY_SMART_SEARCH_ALIASES_ENABLED, true)
+		set(value) = prefs.edit { putBoolean(KEY_SMART_SEARCH_ALIASES_ENABLED, value) }
+
+	var isAutoCaptureAliasesOnAddEnabled: Boolean
+		get() = prefs.getBoolean(KEY_AUTO_CAPTURE_ALIASES_ON_ADD, true)
+		set(value) = prefs.edit { putBoolean(KEY_AUTO_CAPTURE_ALIASES_ON_ADD, value) }
+
+	var isDbBackupBeforeCompactEnabled: Boolean
+		get() = prefs.getBoolean(KEY_DB_BACKUP_BEFORE_COMPACT, true)
+		set(value) = prefs.edit { putBoolean(KEY_DB_BACKUP_BEFORE_COMPACT, value) }
+
 	fun getMangaListBadges(): Int {
 		val raw = prefs.getStringSet(KEY_MANGA_LIST_BADGES, mangaListBadgesDefault).orEmpty()
 		var result = 0
@@ -1924,9 +2006,9 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		prefs.unregisterOnSharedPreferenceChangeListener(listener)
 	}
 
-	fun observeChanges() = prefs.observeChanges()
+	fun observeChanges(): Flow<String?> = merge(prefs.observeChanges(), secretChanges)
 
-	fun observe(vararg keys: String): Flow<String?> = prefs.observeChanges()
+	fun observe(vararg keys: String): Flow<String?> = observeChanges()
 		.filter { key -> key == null || key in keys }
 		.onStart { emit(null) }
 		.flowOn(Dispatchers.IO)
@@ -1937,7 +2019,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 	// values over the current ones, not wipe everything first — clearing dropped local-only prefs
 	// (e.g. the per-install onboarding state) and sent the app back to the welcome screen.
 	fun upsertAll(m: Map<String, *>) = prefs.edit {
-		putAll(m)
+		putAll(m.filterKeys { it != KEY_PROXY_PASSWORD && it != KEY_DISCORD_TOKEN })
 	}
 
 	private fun isBackgroundNetworkRestricted(): Boolean {
@@ -2110,6 +2192,8 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_DUPLICATE_WINNER_STRATEGY = "duplicate_winner_strategy"
 		const val KEY_IGNORED_DUPLICATE_PAIRS = "duplicate_ignored_pairs"
 		const val KEY_FEED_MODE = "feed_screen_mode"
+		const val KEY_FEED_UPDATES_GRID_VIEW = "feed_updates_grid_view"
+		const val KEY_HIDDEN_HUB_SECTIONS = "feed_hidden_hub_sections"
 		const val KEY_SOURCE_BROWSE_GRID = "source_browse_grid"
 		const val KEY_PROTECT_APP = "protect_app"
 		const val KEY_PROTECT_APP_TIMEOUT = "protect_app_timeout"
@@ -2307,9 +2391,15 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 		const val KEY_LOCAL_LLM_RAM_RESIDENCY = "local_llm_ram_residency"
 		const val KEY_WHERE_WAS_I_PREFETCH_MODE = "where_was_i_prefetch_mode"
 		const val KEY_CROSSWALK_LAST_SYNC_MS = "crosswalk_last_sync_ms"
+		const val KEY_SMART_SEARCH_ALIASES_ENABLED = "smart_search_aliases_enabled"
+		const val KEY_AUTO_CAPTURE_ALIASES_ON_ADD = "auto_capture_aliases_on_add"
+		const val KEY_DB_BACKUP_BEFORE_COMPACT = "db_backup_before_compact"
 		const val KEY_MIGRATION_TARGET_ORDER = "nemuri_migration_target_order"
 
 		val DEFAULT_VISIBLE_NAV_TABS: Set<String> = setOf("LIBRARY", "HISTORY", "FEED", "EXPLORE", "ENHANCE")
+
+		private const val SECRET_PROXY_PASSWORD = "proxy_password_enc"
+		private const val SECRET_DISCORD_TOKEN = "discord_token_enc"
 
 		/**
 		 * Keys that must never leave the device: credentials, app-lock state and per-install ids.
@@ -2324,6 +2414,7 @@ class AppSettings @Inject constructor(@ApplicationContext context: Context) {
 			KEY_PROTECT_APP_BIOMETRIC_OLD,
 			KEY_PROXY_PASSWORD,
 			KEY_PROXY_LOGIN,
+			KEY_DISCORD_TOKEN,
 			KEY_INCOGNITO_MODE,
 			KEY_ONBOARDING_COMPLETED,
 			KEY_ONBOARDING_INSTALL_ID,

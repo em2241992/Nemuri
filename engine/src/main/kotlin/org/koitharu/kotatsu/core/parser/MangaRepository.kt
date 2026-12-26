@@ -18,6 +18,7 @@ import org.koitharu.kotatsu.lnreader.model.LnMangaSource
 import org.koitharu.kotatsu.mihon.LazyMihonMangaRepository
 import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import org.koitharu.kotatsu.mihon.MihonMangaRepository
+import org.koitharu.kotatsu.mihon.MihonSourceMetadataStore
 import org.koitharu.kotatsu.mihon.model.MihonMangaSource
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
@@ -97,6 +98,7 @@ interface MangaRepository {
 		private val localMangaRepository: LocalMangaRepository,
 		private val contentCache: MemoryContentCache,
 		private val mihonExtensionManager: MihonExtensionManager,
+		private val mihonSourceMetadataStore: MihonSourceMetadataStore,
 		private val lnPluginManager: LnPluginManager,
 		private val jsHost: JsHost,
 		@ApplicationContext private val context: Context,
@@ -130,6 +132,7 @@ interface MangaRepository {
 						extensionManager = mihonExtensionManager,
 						cache = contentCache,
 						context = context,
+						sourceMetadata = mihonSourceMetadataStore,
 					)
 					cache[unwrapped] = WeakReference(lazyRepo)
 					lazyRepo
@@ -174,6 +177,7 @@ interface MangaRepository {
 				source = source,
 				cache = contentCache,
 				context = context,
+				sourceMetadata = mihonSourceMetadataStore,
 			)
 
 			is LnMangaSource -> LnMangaRepository(

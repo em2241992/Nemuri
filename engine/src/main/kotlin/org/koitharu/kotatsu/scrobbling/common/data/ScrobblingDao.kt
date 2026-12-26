@@ -48,19 +48,36 @@ abstract class ScrobblingDao {
 	@Query("DELETE FROM scrobblings WHERE scrobbler = :scrobbler AND manga_id = :mangaId")
 	abstract suspend fun delete(scrobbler: Int, mangaId: Long)
 
-	@Query("SELECT * FROM scrobblings ORDER BY scrobbler LIMIT :limit OFFSET :offset")
-	protected abstract suspend fun findAll(offset: Int, limit: Int): List<ScrobblingEntity>
+	@Query(
+		"SELECT * FROM scrobblings " +
+			"WHERE (scrobbler, id, manga_id) > (:lastScrobbler, :lastId, :lastMangaId) " +
+			"ORDER BY scrobbler ASC, id ASC, manga_id ASC LIMIT :limit",
+	)
+	protected abstract suspend fun findKeyset(
+		lastScrobbler: Int,
+		lastId: Int,
+		lastMangaId: Long,
+		limit: Int,
+	): List<ScrobblingEntity>
 
 	fun dumpEnabled(): Flow<ScrobblingEntity> = flow {
-		val window = 10
-		var offset = 0
+		val window = 500
+		var lastScrobbler = Int.MIN_VALUE
+		var lastId = Int.MIN_VALUE
+		var lastMangaId = Long.MIN_VALUE
 		while (currentCoroutineContext().isActive) {
-			val list = findAll(offset, window)
+			val list = findKeyset(lastScrobbler, lastId, lastMangaId, window)
 			if (list.isEmpty()) {
 				break
 			}
-			offset += window
+			val tail = list.last()
+			lastScrobbler = tail.scrobbler
+			lastId = tail.id
+			lastMangaId = tail.mangaId
 			list.forEach { emit(it) }
+			if (list.size < window) {
+				break
+			}
 		}
 	}
 }

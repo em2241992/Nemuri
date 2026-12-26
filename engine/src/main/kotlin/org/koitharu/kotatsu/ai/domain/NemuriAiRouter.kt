@@ -1,5 +1,6 @@
 package org.koitharu.kotatsu.ai.domain
 
+import android.util.Base64
 import kotlinx.coroutines.CancellationException
 import org.koitharu.kotatsu.ai.data.AiSecretStore
 import org.koitharu.kotatsu.core.prefs.AppSettings
@@ -98,7 +99,7 @@ class NemuriAiRouter @Inject constructor(
 	): Result<AiGenerationResult> = when (currentMode()) {
 		AiMode.OFF -> Result.failure(IllegalStateException("AI features are turned off"))
 
-		AiMode.GEMINI_NANO -> safeNanoGenerate("$systemPrompt\n\n$userPrompt").map { text ->
+		AiMode.GEMINI_NANO -> safeNanoGenerate("$systemPrompt\n\n$userPrompt", maxTokens).map { text ->
 			AiGenerationResult(text = text, engineUsed = "Gemini Nano (On-Device)", isAiGenerated = true)
 		}
 
@@ -134,6 +135,7 @@ class NemuriAiRouter @Inject constructor(
 			articleText = articleText,
 			fallbackPrompt = "$systemPrompt\n\n$userPrompt",
 			recapDepth = recapDepth,
+			maxOutputTokens = maxTokens,
 		).map { (text, label) ->
 			AiGenerationResult(text = text, engineUsed = label, isAiGenerated = true)
 		}
@@ -163,7 +165,7 @@ class NemuriAiRouter @Inject constructor(
 		// 1. Open-ended Gemini Nano via AICore when provisioned
 		val diag = safeCheckNanoDiagnostics()
 		if (diag.availability == NanoAvailability.AVAILABLE && diag.supportsOpenPrompt) {
-			val nanoRes = safeNanoGenerate("$systemPrompt\n\n$userPrompt")
+			val nanoRes = safeNanoGenerate("$systemPrompt\n\n$userPrompt", maxTokens)
 			if (nanoRes.isSuccess) {
 				return Result.success(
 					AiGenerationResult(
@@ -193,7 +195,10 @@ class NemuriAiRouter @Inject constructor(
 		// - Detailed recaps prefer loaded local GPU model (e.g. Gemma 4 E2B .litertlm) when available,
 		//   falling back to onboard Gemini Nano (AICore).
 		// - Brief recaps prefer instant zero-RAM Gemini Nano (AICore) first.
-		if (recapDepth == RecapDepth.DETAILED && localLlmClient.hasReadyModel()) {
+		if (recapDepth == RecapDepth.DETAILED &&
+			localLlmClient.hasReadyModel() &&
+			localLlmClient.isActiveModelRecommendedForRecaps()
+		) {
 			attemptedLocal = true
 			val localRes = localLlmClient.generate(
 				systemPrompt = systemPrompt,
@@ -220,6 +225,7 @@ class NemuriAiRouter @Inject constructor(
 				articleText = articleText,
 				fallbackPrompt = "$systemPrompt\n\n$userPrompt",
 				recapDepth = recapDepth,
+				maxOutputTokens = maxTokens,
 			)
 			if (nanoRes.isSuccess) {
 				val (text, label) = nanoRes.getOrThrow()
@@ -305,6 +311,28 @@ class NemuriAiRouter @Inject constructor(
 		return Result.failure(lastError ?: IllegalStateException("No active AI backend ready in Auto mode"))
 	}
 
+	fun hasVisionBackendAvailable(): Boolean = when (currentMode()) {
+		AiMode.OFF, AiMode.GEMINI_NANO -> false
+		AiMode.GEMINI_API -> secretStore.hasGeminiApiKey()
+		AiMode.REMOTE_OPENAI -> hasRemoteConfigured()
+		AiMode.LOCAL_MODEL -> localLlmClient.hasReadyVisionModel()
+		AiMode.AUTO -> secretStore.hasGeminiApiKey() || hasRemoteConfigured() || localLlmClient.hasReadyVisionModel()
+	}
+
+	suspend fun isFastTextBackendAvailable(): Boolean = when (currentMode()) {
+		AiMode.OFF -> false
+		AiMode.GEMINI_API -> secretStore.hasGeminiApiKey()
+		AiMode.REMOTE_OPENAI -> hasRemoteConfigured()
+		AiMode.GEMINI_NANO -> safeCheckNanoAvailability() == NanoAvailability.AVAILABLE
+		AiMode.LOCAL_MODEL -> localLlmClient.isEngineWarm()
+		AiMode.AUTO -> {
+			localLlmClient.isEngineWarm() ||
+				safeCheckNanoAvailability() == NanoAvailability.AVAILABLE ||
+				secretStore.hasGeminiApiKey() ||
+				hasRemoteConfigured()
+		}
+	}
+
 	suspend fun generateWithImage(
 		systemPrompt: String,
 		userPrompt: String,
@@ -316,8 +344,16 @@ class NemuriAiRouter @Inject constructor(
 			.map { text -> AiGenerationResult(text = text, engineUsed = "Gemini Vision (${settings.aiGeminiModel})", isAiGenerated = true) }
 		AiMode.REMOTE_OPENAI -> remoteAiClient.generateOpenAiVision(systemPrompt, userPrompt, jpegBase64, maxTokens)
 			.map { text -> AiGenerationResult(text = text, engineUsed = "${remoteEngineLabel()} Vision", isAiGenerated = true) }
+		AiMode.LOCAL_MODEL -> runLocalVision(systemPrompt, userPrompt, jpegBase64, maxTokens)
 		AiMode.AUTO -> {
 			var lastErr: Throwable? = null
+			if (localLlmClient.hasReadyVisionModel()) {
+				val res = runLocalVision(systemPrompt, userPrompt, jpegBase64, maxTokens)
+				if (res.isSuccess) {
+					return res
+				}
+				lastErr = res.exceptionOrNull()
+			}
 			if (secretStore.hasGeminiApiKey()) {
 				val res = remoteAiClient.generateGeminiVisionRest(systemPrompt, userPrompt, jpegBase64, maxTokens)
 				if (res.isSuccess) {
@@ -336,9 +372,28 @@ class NemuriAiRouter @Inject constructor(
 				}
 				lastErr = res.exceptionOrNull()
 			}
-			Result.failure(lastErr ?: IllegalStateException("No Vision-capable AI backend configured"))
+			Result.failure(lastErr ?: IllegalStateException("No Vision-capable AI backend configured (configure Gemini/OpenAI or download Gemma 4 E2B IT)"))
 		}
-		else -> Result.failure(IllegalStateException("Selected AI mode is text-only; configure Gemini API or multimodal OpenAI/Ollama endpoint"))
+		else -> Result.failure(IllegalStateException("Gemini Nano is text-only; download Gemma 4 E2B/E4B or configure Gemini/OpenAI Vision"))
+	}
+
+	private suspend fun runLocalVision(
+		systemPrompt: String,
+		userPrompt: String,
+		jpegBase64: String,
+		maxTokens: Int,
+	): Result<AiGenerationResult> {
+		val jpegBytes = runCatching { Base64.decode(jpegBase64, Base64.DEFAULT) }.getOrElse { err ->
+			return Result.failure(IllegalArgumentException("Invalid JPEG payload for local vision", err))
+		}
+		return localLlmClient.generateWithImage(
+			systemPrompt = systemPrompt,
+			userPrompt = userPrompt,
+			jpegBytes = jpegBytes,
+			maxTokens = maxTokens,
+		).map { (text, label) ->
+			AiGenerationResult(text = text, engineUsed = label, isAiGenerated = true)
+		}
 	}
 
 	suspend fun testActiveBackend(): AiConnectionTestResult {
@@ -353,7 +408,7 @@ class NemuriAiRouter @Inject constructor(
 		}
 		val start = System.currentTimeMillis()
 		val nanoDiag = if (mode == AiMode.AUTO || mode == AiMode.GEMINI_NANO) {
-			checkNanoDiagnostics(forceRefresh = false)
+			checkNanoDiagnostics(forceRefresh = true)
 		} else {
 			null
 		}
@@ -367,12 +422,26 @@ class NemuriAiRouter @Inject constructor(
 			)
 		}
 
-		val res = if (mode == AiMode.GEMINI_NANO || (mode == AiMode.AUTO && nanoDiag?.availability == NanoAvailability.AVAILABLE)) {
-			geminiNanoClient.ping().map { (text, engine) ->
+		val res = when {
+			mode == AiMode.GEMINI_NANO -> geminiNanoClient.ping().map { (text, engine) ->
 				AiGenerationResult(text = text, engineUsed = engine, isAiGenerated = true)
 			}
-		} else {
-			generate(
+			mode == AiMode.AUTO && nanoDiag?.availability == NanoAvailability.AVAILABLE -> {
+				val nanoPing = geminiNanoClient.ping().map { (text, engine) ->
+					AiGenerationResult(text = text, engineUsed = engine, isAiGenerated = true)
+				}
+				if (nanoPing.isSuccess) {
+					nanoPing
+				} else {
+					fallbackAfterNano(
+						systemPrompt = AiPromptVault.HEALTH_CHECK_SYSTEM_PROMPT,
+						userPrompt = AiPromptVault.HEALTH_CHECK_PING,
+						maxTokens = AiPromptVault.HEALTH_CHECK_MAX_OUTPUT_TOKENS,
+						initialError = nanoPing.exceptionOrNull(),
+					)
+				}
+			}
+			else -> generate(
 				systemPrompt = AiPromptVault.HEALTH_CHECK_SYSTEM_PROMPT,
 				userPrompt = AiPromptVault.HEALTH_CHECK_PING,
 				maxTokens = AiPromptVault.HEALTH_CHECK_MAX_OUTPUT_TOKENS,
@@ -440,8 +509,8 @@ class NemuriAiRouter @Inject constructor(
 		Result.failure(err)
 	}
 
-	private suspend fun safeNanoGenerate(prompt: String): Result<String> = runCatching {
-		geminiNanoClient.generate(prompt)
+	private suspend fun safeNanoGenerate(prompt: String, maxOutputTokens: Int? = null): Result<String> = runCatching {
+		geminiNanoClient.generate(prompt, maxOutputTokens = maxOutputTokens)
 	}.getOrElse { err ->
 		if (err is CancellationException) throw err
 		Result.failure(err)
@@ -451,11 +520,13 @@ class NemuriAiRouter @Inject constructor(
 		articleText: String,
 		fallbackPrompt: String,
 		recapDepth: RecapDepth,
+		maxOutputTokens: Int? = null,
 	): Result<Pair<String, String>> = runCatching {
 		geminiNanoClient.summarize(
 			articleText = articleText,
 			fallbackPrompt = fallbackPrompt,
 			recapDepth = recapDepth,
+			maxOutputTokens = maxOutputTokens,
 		)
 	}.getOrElse { err ->
 		if (err is CancellationException) throw err
@@ -477,6 +548,8 @@ class NemuriAiRouter @Inject constructor(
 		return when {
 			":11434" in url || "ollama" in url -> "Ollama ($model)"
 			":1234" in url -> "LM Studio ($model)"
+			"openrouter.ai" in url -> "OpenRouter ($model)"
+			"api.groq.com" in url -> "Groq ($model)"
 			else -> "OpenAI API ($model)"
 		}
 	}

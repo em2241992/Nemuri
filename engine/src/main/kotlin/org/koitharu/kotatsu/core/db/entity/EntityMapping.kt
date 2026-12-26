@@ -31,7 +31,11 @@ fun Collection<TagEntity>.toMangaTagsList() = map(TagEntity::toMangaTag)
 fun MangaEntity.toManga(tags: Set<MangaTag>, chapters: List<ChapterEntity>?) = Manga(
 	id = this.id,
 	title = this.title,
-	altTitles = this.altTitles?.split(VALUES_DIVIDER)?.toArraySet().orEmpty(),
+	altTitles = this.altTitles
+		?.split(VALUES_DIVIDER)
+		?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+		?.toArraySet()
+		.orEmpty(),
 	state = this.state?.let { MangaState(it) },
 	rating = this.rating,
 	contentRating = ContentRating(this.contentRating)
@@ -75,7 +79,11 @@ fun Manga.toEntity() = MangaEntity(
 	sourceTitle = source.getStoredTitleOrNull(),
 	largeCoverUrl = largeCoverUrl,
 	coverUrl = coverUrl.orEmpty(),
-	altTitles = altTitles.joinToString(VALUES_DIVIDER.toString()),
+	altTitles = altTitles
+		.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+		.distinct()
+		.joinToString(VALUES_DIVIDER.toString())
+		.nullIfEmpty(),
 	rating = rating,
 	isNsfw = contentRating == ContentRating.ADULT,
 	contentRating = contentRating?.name,

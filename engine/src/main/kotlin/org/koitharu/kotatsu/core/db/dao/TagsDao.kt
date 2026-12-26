@@ -72,6 +72,12 @@ abstract class TagsDao {
 	)
 	abstract suspend fun findRelatedTags(tagId: Long): List<TagEntity>
 
+	open suspend fun findRelatedTags(ids: Set<Long>): List<TagEntity> {
+		if (ids.isEmpty()) return emptyList()
+		if (ids.size <= 500) return findRelatedTagsChunk(ids)
+		return ids.chunked(500).flatMap { findRelatedTagsChunk(it.toSet()) }.distinctBy { it.id }
+	}
+
 	@Query(
 		"""
 		SELECT tags.* FROM manga_tags 
@@ -81,8 +87,11 @@ abstract class TagsDao {
 		ORDER BY COUNT(manga_id) DESC;
 	""",
 	)
-	abstract suspend fun findRelatedTags(ids: Set<Long>): List<TagEntity>
+	protected abstract suspend fun findRelatedTagsChunk(ids: Set<Long>): List<TagEntity>
 
 	@Upsert
 	abstract suspend fun upsert(tags: Iterable<TagEntity>)
+
+	@Query("DELETE FROM tags WHERE NOT EXISTS(SELECT 1 FROM manga_tags WHERE manga_tags.tag_id = tags.tag_id)")
+	abstract suspend fun gc(): Int
 }

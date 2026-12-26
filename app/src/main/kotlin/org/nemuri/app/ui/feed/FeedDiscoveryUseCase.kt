@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import org.koitharu.kotatsu.ai.domain.ResonanceScoreSummary
+import org.koitharu.kotatsu.ai.domain.StoryResonanceUseCase
 import org.koitharu.kotatsu.core.model.getTitle
 import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.model.isNovelSource
@@ -58,6 +60,10 @@ data class DiscoveryFeedResult(
 	val activeSourceCount: Int = 0,
 )
 
+private val KEYWORD_SPLIT_REGEX = Regex("[^A-Za-z0-9']+")
+private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
+private val NORMALIZED_TITLE_STRIP_REGEX = Regex("[^a-z0-9]+")
+
 private val TITLE_STOP_WORDS = setOf(
 	"the", "and", "for", "with", "from", "that", "this", "into", "over", "after",
 	"manga", "novel", "chapter", "vol", "volume", "story", "tales", "chronicles",
@@ -73,6 +79,7 @@ class FeedDiscoveryUseCase @Inject constructor(
 	private val favouritesRepository: FavouritesRepository,
 	private val historyRepository: HistoryRepository,
 	private val suggestionRepository: SuggestionRepository,
+	private val storyResonanceUseCase: StoryResonanceUseCase,
 	private val settings: AppSettings,
 ) {
 
@@ -497,11 +504,52 @@ class FeedDiscoveryUseCase @Inject constructor(
 			}
 		}
 
+		// Wire 360° Story Resonance taste-graph + on-device embedding reranking (zero LLM calls)
+		val resonanceScores = if (settings.isResonanceEnabled) {
+			val candidateManga = buildList {
+				sectionsOut.forEach { sec -> sec.items.forEach { add(it.manga) } }
+				gridItems.forEach { add(it.manga) }
+			}.distinctBy { it.id }
+			runCatchingCancellable {
+				storyResonanceUseCase.scoreDiscoveryCandidates(candidateManga)
+			}.getOrDefault(emptyMap())
+		} else {
+			emptyMap()
+		}
+
+		fun applyResonanceRanking(
+			items: List<DiscoveryRecommendation>,
+			scores: Map<Long, ResonanceScoreSummary>,
+		): List<DiscoveryRecommendation> {
+			if (scores.isEmpty() || items.isEmpty()) return items
+			return items.mapIndexed { idx, rec ->
+				val summary = scores[rec.manga.id]
+				val enriched = if (summary != null && summary.matchPercent >= 62) {
+					val label = summary.topParallelTitle
+						?.takeIf { it.isNotBlank() }
+						?.let { "Resonance ${summary.matchPercent}% • Like ${shortenSeriesTitle(it)}" }
+						?: "Resonance ${summary.matchPercent}%"
+					rec.copy(reasonLabel = label)
+				} else {
+					rec
+				}
+				val rankScore = (summary?.matchPercent ?: 50) - (idx * 1.5f)
+				rankScore to enriched
+			}
+				.sortedByDescending { it.first }
+				.map { it.second }
+		}
+
+		val rankedSections = sectionsOut.map { section ->
+			section.copy(items = applyResonanceRanking(section.items, resonanceScores))
+		}
+		val rankedGridItems = applyResonanceRanking(gridItems, resonanceScores)
+
 		// Derive effective genres so interactive TASTE PROFILE chips work even for brand-new users
 		val effectiveGenres = if (profileGenres.isNotEmpty()) {
 			profileGenres
 		} else {
-			(sectionsOut.asSequence().flatMap { it.items.asSequence() } + gridItems.asSequence())
+			(rankedSections.asSequence().flatMap { it.items.asSequence() } + rankedGridItems.asSequence())
 				.flatMap { it.matchedGenres.asSequence() }
 				.filter { it.isNotEmpty() }
 				.groupingBy { it }
@@ -512,15 +560,15 @@ class FeedDiscoveryUseCase @Inject constructor(
 				.take(6)
 		}
 
-		val previewList = (sectionsOut.asSequence().flatMap { it.items.asSequence() } + gridItems.asSequence())
+		val previewList = (rankedSections.asSequence().flatMap { it.items.asSequence() } + rankedGridItems.asSequence())
 			.distinctBy { it.manga.id }
-			.take(16)
+			.take(8)
 			.toList()
 
 		DiscoveryFeedResult(
 			previewItems = previewList,
-			sections = sectionsOut,
-			discoveryGridItems = gridItems,
+			sections = rankedSections,
+			discoveryGridItems = rankedGridItems,
 			matchedGenres = effectiveGenres,
 			activeSourceCount = rawEnabled.size,
 		)
@@ -622,7 +670,7 @@ class FeedDiscoveryUseCase @Inject constructor(
 
 	private fun extractSingleMangaKeyword(manga: Manga): String? {
 		return manga.title
-			.split(Regex("[^A-Za-z0-9']+"))
+			.split(KEYWORD_SPLIT_REGEX)
 			.map { it.trim('\'') }
 			.firstOrNull { word ->
 				word.length >= 5 && word.lowercase(Locale.ROOT) !in TITLE_STOP_WORDS
@@ -630,7 +678,7 @@ class FeedDiscoveryUseCase @Inject constructor(
 	}
 
 	private fun shortenSeriesTitle(rawTitle: String): String {
-		val cleaned = rawTitle.trim().replace(Regex("\\s+"), " ")
+		val cleaned = rawTitle.trim().replace(WHITESPACE_COLLAPSE_REGEX, " ")
 		if (cleaned.length <= 30) return cleaned
 		val cut = cleaned.take(29)
 		val lastSpace = cut.lastIndexOf(' ')
@@ -655,5 +703,5 @@ class FeedDiscoveryUseCase @Inject constructor(
 	}
 
 	private fun normalizeTitleKey(title: String): String =
-		title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+		title.lowercase(Locale.ROOT).replace(NORMALIZED_TITLE_STRIP_REGEX, "")
 }

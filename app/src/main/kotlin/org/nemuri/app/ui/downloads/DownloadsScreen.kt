@@ -1,4 +1,4 @@
-﻿package org.nemuri.app.ui.downloads
+package org.nemuri.app.ui.downloads
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -72,7 +72,7 @@ fun DownloadsScreen(
 	if (showConfirmCancelAll) {
 		NemuriCenteredDialog(
 			title = "Cancel All Downloads?",
-			subtitle = "All active and queued chapter downloads will be stopped and removed from the queue.",
+			subtitle = "Queue action",
 			onDismiss = { showConfirmCancelAll = false },
 			footer = {
 				Row(
@@ -96,7 +96,13 @@ fun DownloadsScreen(
 					}
 				}
 			},
-		) {}
+		) {
+			Text(
+				text = "All active and queued chapter downloads will be stopped and removed from the queue.",
+				style = MaterialTheme.typography.bodyMedium,
+				color = NemuriTheme.colors.textSecondary,
+			)
+		}
 	}
 
 	Column(
@@ -132,6 +138,24 @@ fun DownloadsScreen(
 					)
 				}
 			}
+			if (uiState.canPauseAny) {
+				IconButton(onClick = viewModel::pauseAll) {
+					Icon(
+						imageVector = Icons.Default.Pause,
+						contentDescription = "Pause all",
+						tint = NemuriTheme.colors.cyan,
+					)
+				}
+			}
+			if (uiState.canResumeAny) {
+				IconButton(onClick = viewModel::resumeAll) {
+					Icon(
+						imageVector = Icons.Default.PlayArrow,
+						contentDescription = "Resume all",
+						tint = NemuriTheme.colors.cyan,
+					)
+				}
+			}
 			if (uiState.hasCancelableWork) {
 				TextButton(onClick = { showConfirmCancelAll = true }) {
 					Text("Cancel All", color = NemuriTheme.colors.danger)
@@ -152,7 +176,7 @@ fun DownloadsScreen(
 
 		when {
 			!uiState.isLoaded -> {
-				NemuriLoadingState(message = "Loading downloads queueâ€¦")
+				NemuriLoadingState(message = "Loading downloads queue…")
 			}
 
 			uiState.activeItems.isEmpty() && uiState.queuedItems.isEmpty() && uiState.historyItems.isEmpty() -> {
@@ -285,6 +309,8 @@ private fun DownloadItemCard(
 				MangaCoverImage(
 					manga = item.manga,
 					coverUrl = item.manga?.coverUrl,
+					targetWidthPx = 160,
+					targetHeightPx = 224,
 					modifier = Modifier
 						.size(width = 48.dp, height = 66.dp)
 						.clip(NemuriTheme.shape(8.dp)),
@@ -348,6 +374,17 @@ private fun DownloadItemCard(
 						}
 
 						WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> {
+							IconButton(
+								onClick = if (item.isPaused) onResume else onPause,
+								modifier = Modifier.size(34.dp),
+							) {
+								Icon(
+									imageVector = if (item.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+									contentDescription = if (item.isPaused) "Resume" else "Pause",
+									tint = NemuriTheme.colors.cyan,
+									modifier = Modifier.size(18.dp),
+								)
+							}
 							IconButton(onClick = onCancel, modifier = Modifier.size(34.dp)) {
 								Icon(
 									imageVector = Icons.Default.Cancel,
@@ -392,25 +429,28 @@ private fun DownloadItemCard(
 			}
 
 			if (item.workState == WorkInfo.State.RUNNING) {
-				if (item.isIndeterminate || item.max <= 0) {
-					LinearProgressIndicator(
-						color = NemuriTheme.colors.cyan,
-						trackColor = NemuriTheme.colors.border,
-						modifier = Modifier
-							.fillMaxWidth()
-							.height(4.dp)
-							.clip(NemuriTheme.shape(2.dp)),
-					)
-				} else {
-					LinearProgressIndicator(
-						progress = { (item.progress.toFloat() / item.max.toFloat()).coerceIn(0f, 1f) },
-						color = NemuriTheme.colors.cyan,
-						trackColor = NemuriTheme.colors.border,
-						modifier = Modifier
-							.fillMaxWidth()
-							.height(4.dp)
-							.clip(NemuriTheme.shape(2.dp)),
-					)
+				when {
+					!item.isIndeterminate && item.max > 0 -> {
+						LinearProgressIndicator(
+							progress = { (item.progress.toFloat() / item.max.toFloat()).coerceIn(0f, 1f) },
+							color = if (item.isPaused) NemuriTheme.colors.textMuted else NemuriTheme.colors.cyan,
+							trackColor = NemuriTheme.colors.border,
+							modifier = Modifier
+								.fillMaxWidth()
+								.height(4.dp)
+								.clip(NemuriTheme.shape(2.dp)),
+						)
+					}
+					!item.isPaused -> {
+						LinearProgressIndicator(
+							color = NemuriTheme.colors.cyan,
+							trackColor = NemuriTheme.colors.border,
+							modifier = Modifier
+								.fillMaxWidth()
+								.height(4.dp)
+								.clip(NemuriTheme.shape(2.dp)),
+						)
+					}
 				}
 			}
 		}

@@ -27,8 +27,9 @@ import org.koitharu.kotatsu.mihon.MihonExtensionManager
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileWriter
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Provider
@@ -471,9 +472,13 @@ class AppLogger @Inject constructor(
 		value.toString().let { if (it.length > MAX_SETTING_VALUE_CHARS) it.take(MAX_SETTING_VALUE_CHARS) + "…" else it }
 	}
 
-	private fun timestamp() = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+	private fun timestamp(): String = TIMESTAMP_FORMATTER.format(Instant.now())
 
 	companion object {
+
+		private val TIMESTAMP_FORMATTER: DateTimeFormatter =
+			DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+				.withZone(ZoneId.systemDefault())
 
 		/** Whether a log is being recorded right now; lets release builds log extra detail only then. */
 		@Volatile

@@ -35,6 +35,12 @@ android {
 				arguments '-DCMAKE_BUILD_TYPE=MinSizeRel'
 			}
 		}
+		def buildAllAbis = providers.gradleProperty('allAbis').isPresent()
+		if (!buildAllAbis) {
+			ndk {
+				abiFilters 'arm64-v8a'
+			}
+		}
 		buildConfigField 'String', 'APPLICATION_ID', '"org.nemuri.app"'
 		buildConfigField 'int', 'VERSION_CODE', '1'
 		buildConfigField 'String', 'VERSION_NAME', '"0.1.0-alpha1"'
@@ -137,8 +143,7 @@ dependencies {
 	// On-device LiteRT-LM local LLM fallback, ONNX Runtime & Qualcomm QNN NPU neural delegates (GitHub builds).
 	githubImplementation libs.litertlm.android
 	githubImplementation libs.litert.npu.qualcomm
-	githubImplementation libs.onnxruntime.android
-	githubImplementation libs.qnn.litert.delegate
+	githubImplementation libs.onnxruntime.android.qnn
 	githubImplementation libs.qnn.runtime
 
 	api libs.okhttp

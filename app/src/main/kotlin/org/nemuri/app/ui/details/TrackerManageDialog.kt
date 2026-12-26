@@ -31,8 +31,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -277,9 +277,10 @@ fun TrackerManageDialog(
 														maxLines = 1,
 														overflow = TextOverflow.Ellipsis,
 													)
-													if (!candidate.altName.isNullOrBlank()) {
+													val altName = candidate.altName
+													if (!altName.isNullOrBlank()) {
 														Text(
-															text = candidate.altName!!,
+															text = altName,
 															style = MaterialTheme.typography.labelSmall,
 															color = MaterialTheme.colorScheme.onSurfaceVariant,
 															maxLines = 1,
@@ -468,7 +469,7 @@ private fun LinkedTrackerCard(
 						color = primary,
 					)
 				}
-				Slider(
+				NemuriSlider(
 					value = (ratingValue * 10f).roundToInt().toFloat(),
 					onValueChange = { ratingValue = (it / 10f).coerceIn(0f, 1f) },
 					onValueChangeFinished = {

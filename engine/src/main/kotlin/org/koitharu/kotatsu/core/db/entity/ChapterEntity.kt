@@ -3,11 +3,17 @@ package org.koitharu.kotatsu.core.db.entity
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Index
 import org.koitharu.kotatsu.core.db.TABLE_CHAPTERS
 
 @Entity(
 	tableName = TABLE_CHAPTERS,
 	primaryKeys = ["manga_id", "chapter_id"],
+	indices = [
+		Index(value = ["manga_id", "index"]),
+		Index(value = ["manga_id", "upload_date"]),
+		Index(value = ["chapter_id"]),
+	],
 	foreignKeys = [
 		ForeignKey(
 			entity = MangaEntity::class,

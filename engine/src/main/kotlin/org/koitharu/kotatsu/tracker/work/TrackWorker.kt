@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.annotation.CheckResult
 import androidx.core.app.NotificationChannelCompat
@@ -88,9 +89,10 @@ class TrackWorker @AssistedInject constructor(
 
 	override suspend fun doWork(): Result {
 		notificationHelper.updateChannels()
-		val isForeground = trySetForeground()
+		val isManualRun = TAG_ONESHOT in tags
+		trySetForeground()
 		return try {
-			doWorkImpl(isFullRun = isForeground && TAG_ONESHOT in tags)
+			doWorkImpl(isFullRun = isManualRun, isManualRun = isManualRun)
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Throwable) {
@@ -103,8 +105,8 @@ class TrackWorker @AssistedInject constructor(
 		}
 	}
 
-	private suspend fun doWorkImpl(isFullRun: Boolean): Result {
-		if (!settings.isTrackerEnabled) {
+	private suspend fun doWorkImpl(isFullRun: Boolean, isManualRun: Boolean): Result {
+		if (!isManualRun && !settings.isTrackerEnabled) {
 			return Result.success()
 		}
 		migrateLegacyDownloadStrategy()
@@ -149,9 +151,9 @@ class TrackWorker @AssistedInject constructor(
 					}
 				}
 			}.onEachIndexed { index, it ->
-				val nowMs = System.currentTimeMillis()
+				val nowMs = SystemClock.elapsedRealtime()
 				val isLast = index + 1 >= tracks.size
-				if ((isLast || nowMs - lastNotifyMs >= 400L) &&
+				if (!isLast && nowMs - lastNotifyMs >= 500L &&
 					applicationContext.checkNotificationPermission(WORKER_CHANNEL_ID)
 				) {
 					lastNotifyMs = nowMs

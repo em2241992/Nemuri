@@ -6,10 +6,12 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.koitharu.kotatsu.backup.local.ui.periodical.PeriodicalBackupWorker
+import org.koitharu.kotatsu.core.db.DatabaseMaintenanceWorker
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.util.ext.processLifecycleScope
 import org.koitharu.kotatsu.extensions.install.ExtensionUpdateWorker
 import org.koitharu.kotatsu.lnreader.LnPluginManager
+import org.koitharu.kotatsu.local.ui.LocalStorageCleanupWorker
 import org.koitharu.kotatsu.suggestions.ui.SuggestionsWorker
 import org.koitharu.kotatsu.sync.SyncFeature
 import org.koitharu.kotatsu.tracker.work.TrackWorker
@@ -24,6 +26,7 @@ class WorkScheduleManager @Inject constructor(
 	private val backupScheduler: PeriodicalBackupWorker.Scheduler,
 	private val syncFeature: SyncFeature,
 	private val extensionUpdateScheduler: ExtensionUpdateWorker.Scheduler,
+	private val dbMaintenanceScheduler: DatabaseMaintenanceWorker.Scheduler,
 	@ApplicationContext private val context: Context,
 ) : SharedPreferences.OnSharedPreferenceChangeListener {
 
@@ -31,6 +34,7 @@ class WorkScheduleManager @Inject constructor(
 		when (key) {
 			AppSettings.KEY_TRACKER_ENABLED,
 			AppSettings.KEY_TRACKER_FREQUENCY,
+			AppSettings.KEY_TRACKER_INTERVAL,
 			AppSettings.KEY_TRACKER_WIFI_ONLY -> updateWorker(
 				scheduler = trackerScheduler,
 				isEnabled = settings.isTrackerEnabled,
@@ -69,10 +73,10 @@ class WorkScheduleManager @Inject constructor(
 
 	fun init() {
 		settings.subscribe(this)
-		syncFeature.startTriggers()
+		runCatching { syncFeature.startTriggers() }
 		processLifecycleScope.launch(Dispatchers.Default) {
-			updateWorkerImpl(trackerScheduler, settings.isTrackerEnabled, true)
-			updateWorkerImpl(suggestionScheduler, settings.isSuggestionsEnabled, true)
+			updateWorkerImpl(trackerScheduler, settings.isTrackerEnabled, false)
+			updateWorkerImpl(suggestionScheduler, settings.isSuggestionsEnabled, false)
 			updateWorkerImpl(
 				scheduler = backupScheduler,
 				isEnabled = settings.isPeriodicalBackupEnabled && settings.periodicalBackupDirectory != null,
@@ -85,10 +89,25 @@ class WorkScheduleManager @Inject constructor(
 			}
 			val extensionUpdatesEnabled = isExtensionUpdateWorkerNeeded()
 			updateWorkerImpl(extensionUpdateScheduler, extensionUpdatesEnabled, force = false)
-			if (extensionUpdatesEnabled) {
+			if (extensionUpdatesEnabled && shouldRunDebouncedExtensionCheck()) {
 				extensionUpdateScheduler.startNow()
 			}
+			if (settings.isAutoLocalChaptersCleanupEnabled) {
+				runCatching { LocalStorageCleanupWorker.enqueue(context) }
+			}
+			updateWorkerImpl(dbMaintenanceScheduler, isEnabled = true, force = false)
 		}
+	}
+
+	private fun shouldRunDebouncedExtensionCheck(): Boolean {
+		val prefs = context.getSharedPreferences(SCHEDULE_STATE_PREFS, Context.MODE_PRIVATE)
+		val now = System.currentTimeMillis()
+		val lastCheck = prefs.getLong(KEY_LAST_EXT_UPDATE_CHECK_MS, 0L)
+		if (now - lastCheck < EXT_UPDATE_DEBOUNCE_MS) {
+			return false
+		}
+		prefs.edit().putLong(KEY_LAST_EXT_UPDATE_CHECK_MS, now).apply()
+		return true
 	}
 
 	// The worker checks for updates when either auto-install (Shizuku) or the update notification
@@ -114,5 +133,11 @@ class WorkScheduleManager @Inject constructor(
 				scheduler.unschedule()
 			}
 		}
+	}
+
+	private companion object {
+		const val SCHEDULE_STATE_PREFS = "nemuri_work_schedule_state"
+		const val KEY_LAST_EXT_UPDATE_CHECK_MS = "last_ext_update_check_ms"
+		const val EXT_UPDATE_DEBOUNCE_MS = 12L * 60L * 60L * 1000L
 	}
 }

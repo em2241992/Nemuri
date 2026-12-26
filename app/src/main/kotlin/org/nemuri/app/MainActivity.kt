@@ -1,16 +1,27 @@
 package org.nemuri.app
 
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,7 +39,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
@@ -37,11 +47,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -54,12 +67,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
+import java.io.File
+import org.koitharu.kotatsu.core.github.AppVersion
 import org.koitharu.kotatsu.core.nav.ReaderIntent
 import org.koitharu.kotatsu.reader.ui.ReaderState
 import org.nemuri.app.core.cache.CacheQuotaTrimmer
@@ -83,6 +102,7 @@ import org.nemuri.app.security.AppLockShieldOverlay
 import org.nemuri.app.security.ObserveWindowSecurity
 import org.nemuri.app.ui.bookmarks.BookmarksScreen
 import org.nemuri.app.ui.components.CoverVaultEntryPoint
+import org.nemuri.app.ui.components.DatabaseMaintenanceLockOverlay
 import org.nemuri.app.ui.components.LocalCoverVaultManager
 import org.nemuri.app.ui.components.LocalLayoutStudioPrefs
 import org.nemuri.app.ui.components.NemuriCapsuleToastHost
@@ -90,6 +110,7 @@ import org.nemuri.app.ui.components.NemuriClassicBottomBar
 import org.nemuri.app.ui.components.NemuriFloatingDockBar
 import org.nemuri.app.ui.components.NemuriLoadingState
 import org.nemuri.app.ui.components.NemuriNavigationRail
+import org.nemuri.app.ui.components.NemuriUpdatePromptDialog
 import org.nemuri.app.ui.components.rememberObservedLayoutStudioPrefs
 import org.nemuri.app.ui.components.rememberRootTabBottomPadding
 import org.nemuri.app.ui.details.MangaDetailsScreen
@@ -98,6 +119,7 @@ import org.nemuri.app.ui.enhance.AiSettingsScreen
 import org.nemuri.app.ui.enhance.BrokenSourcesScreen
 import org.nemuri.app.ui.enhance.DuplicateScannerScreen
 import org.nemuri.app.ui.enhance.EnhanceHubScreen
+import org.nemuri.app.ui.enhance.EnhanceHubTab
 import org.nemuri.app.ui.enhance.MigrateMangaScreen
 import org.nemuri.app.ui.enhance.ReadingStatsScreen
 import org.nemuri.app.ui.explore.ExploreScreen
@@ -135,14 +157,44 @@ class MainActivity : FragmentActivity() {
 			val navController = shellViewModel.navController
 			val appLockManager = remember { AppLockManager.from(this@MainActivity) }
 			val isAppLocked by appLockManager.isLocked.collectAsStateWithLifecycle()
+			val dbMaintenanceRunState by shellViewModel.dbMaintenanceRunState.collectAsStateWithLifecycle()
 			var isResolvingExternalLink by remember { mutableStateOf(false) }
+
+			DisposableEffect(dbMaintenanceRunState.isRunning) {
+				if (dbMaintenanceRunState.isRunning) {
+					window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+				}
+				onDispose {
+					if (dbMaintenanceRunState.isRunning) {
+						window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+					}
+				}
+			}
 
 			LaunchedEffect(Unit) {
 				withFrameNanos { }
 				(applicationContext as? NemuriApp)?.ensureExtensionsInitialized()
 			}
 
-			LaunchedEffect(latestIntent) {
+			DisposableEffect(shellViewModel) {
+				var skippedInitialStart = false
+				val observer = LifecycleEventObserver { _, event ->
+					if (event == Lifecycle.Event.ON_START) {
+						if (skippedInitialStart) {
+							shellViewModel.checkAppUpdateIfDue()
+						} else {
+							skippedInitialStart = true
+						}
+					}
+				}
+				lifecycle.addObserver(observer)
+				onDispose {
+					lifecycle.removeObserver(observer)
+				}
+			}
+
+			LaunchedEffect(latestIntent, dbMaintenanceRunState.isRunning) {
+				if (dbMaintenanceRunState.isRunning) return@LaunchedEffect
 				val incoming = latestIntent ?: return@LaunchedEffect
 				latestIntent = null
 				if (incoming.action == NemuriLauncherShortcuts.ACTION_OPEN_SHORTCUT) {
@@ -218,8 +270,10 @@ class MainActivity : FragmentActivity() {
 						navController = navController,
 						shellState = shellState,
 						shellViewModel = shellViewModel,
+						isAppLocked = isAppLocked,
+						isDbMaintenanceRunning = dbMaintenanceRunState.isRunning,
 					)
-					if (isResolvingExternalLink && !isAppLocked) {
+					if (isResolvingExternalLink && !isAppLocked && !dbMaintenanceRunState.isRunning) {
 						Box(
 							modifier = Modifier
 								.fillMaxSize()
@@ -233,9 +287,17 @@ class MainActivity : FragmentActivity() {
 						isLocked = isAppLocked,
 						onUnlocked = appLockManager::unlock,
 					)
+					DatabaseMaintenanceLockOverlay(
+						runState = dbMaintenanceRunState,
+					)
 				}
 			}
 		}
+	}
+
+	override fun onResume() {
+		super.onResume()
+		org.nemuri.app.security.AppLockManager.from(this).onActivityResumed()
 	}
 
 	override fun onStop() {
@@ -250,15 +312,119 @@ class MainActivity : FragmentActivity() {
 	}
 }
 
+private class DestinationViewModelStoreOwner(
+	override val viewModelStore: androidx.lifecycle.ViewModelStore,
+	private val parent: androidx.lifecycle.ViewModelStoreOwner,
+) : androidx.lifecycle.ViewModelStoreOwner, androidx.lifecycle.HasDefaultViewModelProviderFactory {
+	override val defaultViewModelProviderFactory: androidx.lifecycle.ViewModelProvider.Factory
+		get() = (parent as androidx.lifecycle.HasDefaultViewModelProviderFactory).defaultViewModelProviderFactory
+	override val defaultViewModelCreationExtras: androidx.lifecycle.viewmodel.CreationExtras
+		get() = (parent as androidx.lifecycle.HasDefaultViewModelProviderFactory).defaultViewModelCreationExtras
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun NemuriAppRoot(
 	navController: NemuriNavController,
 	shellState: NemuriShellUiState,
 	shellViewModel: NemuriShellViewModel,
+	isAppLocked: Boolean,
+	isDbMaintenanceRunning: Boolean,
 ) {
 	val context = LocalContext.current
 	val isWideLayout = LocalConfiguration.current.screenWidthDp >= 700
+	val updatePromptVersion by shellViewModel.updatePromptVersion.collectAsStateWithLifecycle()
+	val isDownloadingAppUpdate by shellViewModel.isDownloadingAppUpdate.collectAsStateWithLifecycle()
+	val appUpdateDownloadProgress by shellViewModel.appUpdateDownloadProgress.collectAsStateWithLifecycle()
+	val appUpdateDownloadedBytes by shellViewModel.appUpdateDownloadedBytes.collectAsStateWithLifecycle()
+	val pendingAppInstall by shellViewModel.pendingAppInstall.collectAsStateWithLifecycle()
+	var awaitingUnknownSourcesApk by remember { mutableStateOf<Pair<AppVersion, File>?>(null) }
+	var canInstallUnknownApps by remember {
+		mutableStateOf(
+			Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+				runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true),
+		)
+	}
+	LaunchedEffect(updatePromptVersion?.id) {
+		canInstallUnknownApps = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+			runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+	}
+
+	@Suppress("DEPRECATION")
+	fun launchAppUpdateInstaller(apkFile: File) {
+		val mimeApk = "application/vnd.android.package-archive"
+		val apkUri = runCatching {
+			FileProvider.getUriForFile(context, "${context.packageName}.files", apkFile)
+		}.getOrElse { err ->
+			shellViewModel.showToast(err.localizedMessage ?: "Unable to prepare update APK")
+			return
+		}
+		val intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
+			.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+			.setDataAndType(apkUri, mimeApk)
+			.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+		val installerTargets = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+		installerTargets.firstOrNull { info ->
+			val pkg = info.activityInfo?.packageName ?: return@firstOrNull false
+			pkg.contains("packageinstaller", ignoreCase = true) ||
+				pkg.contains("package.installer", ignoreCase = true)
+		}?.activityInfo?.packageName?.let(intent::setPackage)
+		for (info in installerTargets) {
+			val targetPkg = info.activityInfo?.packageName ?: continue
+			runCatching { context.grantUriPermission(targetPkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+		}
+		runCatching {
+			context.startActivity(intent)
+		}.onFailure {
+			val fallback = Intent(Intent.ACTION_VIEW)
+				.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+				.setDataAndType(apkUri, mimeApk)
+			val fallbackTargets = context.packageManager.queryIntentActivities(fallback, PackageManager.MATCH_DEFAULT_ONLY)
+			for (info in fallbackTargets) {
+				val targetPkg = info.activityInfo?.packageName ?: continue
+				runCatching { context.grantUriPermission(targetPkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+			}
+			runCatching {
+				context.startActivity(fallback)
+			}.onFailure { fallbackErr ->
+				shellViewModel.showToast(fallbackErr.localizedMessage ?: "Unable to open Android package installer")
+			}
+		}
+	}
+
+	val unknownSourcesLauncher = rememberLauncherForActivityResult(
+		ActivityResultContracts.StartActivityForResult(),
+	) {
+		val pending = awaitingUnknownSourcesApk ?: return@rememberLauncherForActivityResult
+		awaitingUnknownSourcesApk = null
+		val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+			runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+		canInstallUnknownApps = granted
+		if (granted) {
+			launchAppUpdateInstaller(pending.second)
+		} else {
+			shellViewModel.showToast("Allow 'Install unknown apps' for Nemuri to finish updating")
+		}
+	}
+
+	LaunchedEffect(pendingAppInstall) {
+		val pending = pendingAppInstall ?: return@LaunchedEffect
+		shellViewModel.consumePendingAppInstall()
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+			awaitingUnknownSourcesApk = pending
+			shellViewModel.showToast("Allow 'Install unknown apps' for Nemuri to install the update")
+			val permIntent = Intent(
+				Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+				"package:${context.packageName}".toUri(),
+			)
+			runCatching { unknownSourcesLauncher.launch(permIntent) }.onFailure {
+				awaitingUnknownSourcesApk = null
+				shellViewModel.showToast("Unable to open unknown app sources settings")
+			}
+		} else {
+			launchAppUpdateInstaller(pending.second)
+		}
+	}
 	val rawDestination = navController.currentDestination
 	val effectiveDestination = if (!shellState.isOnboardingCompleted) {
 		AppDestination.Onboarding
@@ -279,32 +445,32 @@ private fun NemuriAppRoot(
 	}
 	val reduceMotion = LocalReducedMotion.current
 	val saveableStateHolder = rememberSaveableStateHolder()
-	val seenDestKeys = remember { mutableMapOf<AppDestination, String>() }
-	LaunchedEffect(navController.backStack.size, navController.currentDestination) {
-		val activeSet = navController.backStack.toSet()
-		val stale = seenDestKeys.keys.filter { it !is AppDestination.TabRoot && it !in activeSet }
-		stale.forEach { dest ->
-			seenDestKeys.remove(dest)?.let { key ->
-				saveableStateHolder.removeState(key)
-			}
-		}
-	}
 	var backGestureProgress by remember { mutableFloatStateOf(0f) }
+	val animatedBackProgress by animateFloatAsState(
+		targetValue = if (reduceMotion) 0f else backGestureProgress,
+		animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+		label = "backGestureProgress",
+	)
 	var backGestureSign by remember { mutableFloatStateOf(1f) }
+	var pendingEnhanceTab by rememberSaveable { mutableStateOf<EnhanceHubTab?>(null) }
 	val tabReselectFlow = remember { MutableSharedFlow<AppTab>(extraBufferCapacity = 4) }
-	val handleSelectTab: (AppTab) -> Unit = { clickedTab ->
-		if (navController.currentDestination is AppDestination.TabRoot &&
-			navController.currentTab == clickedTab
-		) {
-			NemuriHaptics.tick(context)
-			tabReselectFlow.tryEmit(clickedTab)
-		} else {
-			navController.selectTab(clickedTab)
+	val handleSelectTab: (AppTab) -> Unit = remember(navController, context, tabReselectFlow) {
+		{ clickedTab ->
+			if (navController.currentDestination is AppDestination.TabRoot &&
+				navController.currentTab == clickedTab
+			) {
+				NemuriHaptics.tick(context)
+				tabReselectFlow.tryEmit(clickedTab)
+			} else {
+				NemuriHaptics.tick(context)
+				navController.selectTab(clickedTab)
+			}
 		}
 	}
 
 	PredictiveBackHandler(
-		enabled = !isOnboardingActive &&
+		enabled = !isDbMaintenanceRunning &&
+			!isOnboardingActive &&
 			(navController.backStack.size > 1 || navController.currentTab != AppTab.LIBRARY),
 	) { progressFlow ->
 		try {
@@ -321,12 +487,68 @@ private fun NemuriAppRoot(
 		}
 	}
 
-	val handleContinueReading: (org.koitharu.kotatsu.parsers.model.Manga?) -> Unit = { manga ->
-		if (manga != null) {
+	val handleContinueReading: (org.koitharu.kotatsu.parsers.model.Manga?) -> Unit = remember(context, shellViewModel) {
+		{ manga ->
+			if (manga != null) {
+				MangaTransferCache.put(manga)
+				context.startActivity(ReaderActivity.newIntent(context, manga))
+			} else {
+				shellViewModel.showToast("No reading history yet")
+			}
+		}
+	}
+
+	val openDetails: (org.koitharu.kotatsu.parsers.model.Manga, String?) -> Unit = remember(navController) {
+		{ manga, sharedKey ->
 			MangaTransferCache.put(manga)
-			context.startActivity(ReaderActivity.newIntent(context, manga))
-		} else {
-			shellViewModel.showToast("No reading history yet")
+			navController.navigate(
+				AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
+			)
+		}
+	}
+	val openSettings: () -> Unit = remember(navController) {
+		{ navController.navigate(AppDestination.Settings()) }
+	}
+	val openExplore: () -> Unit = remember(navController) {
+		{ navController.selectTab(AppTab.EXPLORE) }
+	}
+	val openLocalFiles: () -> Unit = remember(navController) {
+		{ navController.navigate(AppDestination.LocalStorage) }
+	}
+	val openBrokenSources: () -> Unit = remember(navController) {
+		{ navController.navigate(AppDestination.BrokenSourcesWizard()) }
+	}
+	val openSourceBrowse: (String) -> Unit = remember(navController) {
+		{ sourceName -> navController.navigate(AppDestination.SourceBrowse(sourceName)) }
+	}
+	val openGlobalSearch: (String) -> Unit = remember(navController) {
+		{ query ->
+			val trimmed = query.trim()
+			if (trimmed.isNotEmpty()) {
+				navController.navigate(AppDestination.GlobalSearch(trimmed))
+			}
+		}
+	}
+	val openChapter: (org.koitharu.kotatsu.parsers.model.Manga, Long) -> Unit = remember(context) {
+		{ manga, chapterId ->
+			MangaTransferCache.put(manga)
+			context.startActivity(
+				ReaderActivity.newIntent(context, manga = manga, chapterId = chapterId),
+			)
+		}
+	}
+	val resumeReading: (org.koitharu.kotatsu.parsers.model.Manga, org.koitharu.kotatsu.core.model.MangaHistory) -> Unit = remember(context) {
+		{ manga, history ->
+			MangaTransferCache.put(manga)
+			context.startActivity(
+				ReaderActivity.newIntent(
+					context = context,
+					manga = manga,
+					chapterId = history.chapterId,
+					page = history.page,
+					scroll = history.scroll,
+				),
+			)
 		}
 	}
 
@@ -378,7 +600,7 @@ private fun NemuriAppRoot(
 							.weight(1f)
 							.fillMaxHeight()
 							.graphicsLayer {
-								val progress = backGestureProgress
+								val progress = animatedBackProgress
 								if (progress > 0f) {
 									val s = 1f - progress * 0.06f
 									scaleX = s
@@ -388,42 +610,101 @@ private fun NemuriAppRoot(
 								}
 							},
 					) {
+						val backStackSnapshot = navController.backStack.toList()
+						val seenNonRootStateKeys = remember { mutableSetOf<String>() }
+						LaunchedEffect(backStackSnapshot) {
+							kotlinx.coroutines.delay(250L)
+							val activeStateKeys = HashSet<String>()
+							val activeStoreKeys = HashSet<String>()
+							for (dest in backStackSnapshot) {
+								if (dest is AppDestination.TabRoot) continue
+								val sKey = "dest-${dest.hashCode()}"
+								activeStateKeys += sKey
+								activeStoreKeys += when (dest) {
+									is AppDestination.Settings -> "dest-settings-flow"
+									else -> sKey
+								}
+							}
+							shellViewModel.pruneDestinationStores(activeStoreKeys)
+							val staleStateKeys = seenNonRootStateKeys - activeStateKeys
+							staleStateKeys.forEach { staleKey ->
+								saveableStateHolder.removeState(staleKey)
+							}
+							seenNonRootStateKeys.removeAll(staleStateKeys)
+							seenNonRootStateKeys.addAll(activeStateKeys)
+						}
 						AnimatedContent(
 							targetState = effectiveDestination,
 							transitionSpec = {
-								when {
+								val contentTransform = when {
 									reduceMotion -> {
 										fadeIn(tween(0)) togetherWith fadeOut(tween(0))
 									}
 
 									initialState is AppDestination.TabRoot && targetState is AppDestination.TabRoot -> {
-										fadeIn(nemuriEffectsSpring()) togetherWith fadeOut(nemuriEffectsSpring())
+										fadeIn(tween(75, easing = FastOutSlowInEasing)) togetherWith
+											ExitTransition.None
 									}
 
 									navController.lastTransitionWasPop ||
 										(initialState !is AppDestination.TabRoot && targetState is AppDestination.TabRoot) -> {
-										fadeIn(nemuriEffectsSpring()) togetherWith
-											(slideOutHorizontally(nemuriSpatialSpring()) { it / 6 } + fadeOut(nemuriEffectsSpring()))
+										fadeIn(tween(120, easing = FastOutSlowInEasing)) togetherWith
+											(slideOutHorizontally(tween(140, easing = FastOutSlowInEasing)) { it / 8 } +
+												fadeOut(tween(110, easing = FastOutSlowInEasing)))
 									}
 
 									else -> {
-										(slideInHorizontally(nemuriSpatialSpring()) { it / 6 } + fadeIn(nemuriEffectsSpring())) togetherWith
-											fadeOut(nemuriEffectsSpring())
+										(slideInHorizontally(tween(140, easing = FastOutSlowInEasing)) { it / 8 } +
+											fadeIn(tween(120, easing = FastOutSlowInEasing))) togetherWith
+											fadeOut(tween(110, easing = FastOutSlowInEasing))
 									}
 								}
+								contentTransform using null
 							},
 							label = "nemuriNavTransition",
 						) { targetDest ->
-							CompositionLocalProvider(
-								LocalNavAnimatedVisibilityScope provides this@AnimatedContent,
-							) {
-								val stateKey = remember(targetDest) {
-									if (targetDest is AppDestination.TabRoot) {
-										"tab-${targetDest.tab.name}"
-									} else {
-										"dest-${targetDest.hashCode()}"
-									}.also { key -> seenDestKeys[targetDest] = key }
+							val stateKey = remember(targetDest) {
+								if (targetDest is AppDestination.TabRoot) {
+									"tab-${targetDest.tab.name}"
+								} else {
+									"dest-${targetDest.hashCode()}"
 								}
+							}
+							val storeKey = remember(targetDest) {
+								when (targetDest) {
+									is AppDestination.Settings -> "dest-settings-flow"
+									else -> stateKey
+								}
+							}
+							val parentOwner = androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current
+							val destOwner = remember(storeKey, parentOwner, targetDest is AppDestination.TabRoot) {
+								if (targetDest !is AppDestination.TabRoot && parentOwner != null) {
+									DestinationViewModelStoreOwner(
+										shellViewModel.getOrCreateDestinationStore(storeKey),
+										parentOwner,
+									)
+								} else {
+									null
+								}
+							}
+							if (targetDest !is AppDestination.TabRoot) {
+								DisposableEffect(stateKey, storeKey) {
+									onDispose {
+										if (targetDest !in navController.backStack) {
+											saveableStateHolder.removeState(stateKey)
+											seenNonRootStateKeys.remove(stateKey)
+											if (storeKey == "dest-settings-flow") {
+												if (navController.backStack.none { it is AppDestination.Settings }) {
+													shellViewModel.clearDestinationStore(storeKey)
+												}
+											} else {
+												shellViewModel.clearDestinationStore(storeKey)
+											}
+										}
+									}
+								}
+							}
+							val renderDestination: @Composable () -> Unit = {
 								saveableStateHolder.SaveableStateProvider(stateKey) {
 									when (targetDest) {
 										is AppDestination.Onboarding -> OnboardingScreen(
@@ -447,77 +728,33 @@ private fun NemuriAppRoot(
 
 										is AppDestination.TabRoot -> when (targetDest.tab) {
 											AppTab.LIBRARY -> LibraryScreen(
-												onOpenDetails = { manga, sharedKey ->
-													MangaTransferCache.put(manga)
-													navController.navigate(
-														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
-													)
-												},
-												onOpenGlobalSearch = { query ->
-													val trimmed = query.trim()
-													if (trimmed.isNotEmpty()) {
-														navController.navigate(AppDestination.GlobalSearch(trimmed))
-													}
-												},
+												onOpenDetails = openDetails,
+												onOpenGlobalSearch = openGlobalSearch,
 												onOpenMigrate = { mangaId ->
 													navController.navigate(AppDestination.MigrateManga(mangaId))
 												},
-												onOpenExplore = { navController.selectTab(AppTab.EXPLORE) },
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenBatchMigrate = { ids ->
+													navController.navigate(AppDestination.BrokenSourcesWizard(ids))
+												},
+												onOpenExplore = openExplore,
+												onOpenSettings = openSettings,
 											)
 
 											AppTab.FEED -> FeedScreen(
-												onOpenDetails = { manga, sharedKey ->
-													MangaTransferCache.put(manga)
-													navController.navigate(
-														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
-													)
-												},
-												onOpenChapter = { manga, chapterId ->
-													MangaTransferCache.put(manga)
-													context.startActivity(
-														ReaderActivity.newIntent(context, manga = manga, chapterId = chapterId),
-													)
-												},
-												onResumeReading = { manga, history ->
-													MangaTransferCache.put(manga)
-													context.startActivity(
-														ReaderActivity.newIntent(
-															context = context,
-															manga = manga,
-															chapterId = history.chapterId,
-															page = history.page,
-															scroll = history.scroll,
-														),
-													)
-												},
-												onOpenSourceBrowse = { sourceName ->
-													navController.navigate(AppDestination.SourceBrowse(sourceName))
-												},
-												onOpenExplore = { navController.selectTab(AppTab.EXPLORE) },
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenDetails = openDetails,
+												onOpenChapter = openChapter,
+												onResumeReading = resumeReading,
+												onOpenSourceBrowse = openSourceBrowse,
+												onOpenExplore = openExplore,
+												onOpenLocalFiles = openLocalFiles,
+												onOpenBrokenSources = openBrokenSources,
+												onOpenSettings = openSettings,
 											)
 
 											AppTab.HISTORY -> HistoryScreen(
-												onOpenDetails = { manga, sharedKey ->
-													MangaTransferCache.put(manga)
-													navController.navigate(
-														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
-													)
-												},
-												onResumeReading = { manga, history ->
-													MangaTransferCache.put(manga)
-													context.startActivity(
-														ReaderActivity.newIntent(
-															context = context,
-															manga = manga,
-															chapterId = history.chapterId,
-															page = history.page,
-															scroll = history.scroll,
-														),
-													)
-												},
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenDetails = openDetails,
+												onResumeReading = resumeReading,
+												onOpenSettings = openSettings,
 											)
 
 											AppTab.EXPLORE -> ExploreScreen(
@@ -525,30 +762,25 @@ private fun NemuriAppRoot(
 												onOpenLocalFiles = { navController.navigate(AppDestination.LocalStorage) },
 												onOpenBookmarks = { navController.navigate(AppDestination.Bookmarks) },
 												onOpenDownloads = { navController.navigate(AppDestination.Downloads) },
-												onOpenSourceBrowse = { sourceName ->
-													navController.navigate(AppDestination.SourceBrowse(sourceName))
-												},
-												onOpenGlobalSearch = { query ->
-													navController.navigate(AppDestination.GlobalSearch(query))
-												},
-												onOpenDetails = { manga, sharedKey ->
-													MangaTransferCache.put(manga)
-													navController.navigate(
-														AppDestination.MangaDetails(manga.id, manga.source.name, sharedKey),
-													)
-												},
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenSourceBrowse = openSourceBrowse,
+												onOpenGlobalSearch = openGlobalSearch,
+												onOpenDetails = openDetails,
+												onOpenSettings = openSettings,
 											)
 
 											AppTab.ENHANCE -> EnhanceHubScreen(
-												onOpenBrokenSources = { navController.navigate(AppDestination.BrokenSourcesWizard) },
+												onOpenBrokenSources = { navController.navigate(AppDestination.BrokenSourcesWizard()) },
 												onOpenDuplicates = { navController.navigate(AppDestination.DuplicateScanner) },
 												onOpenStats = { navController.navigate(AppDestination.ReadingStats) },
 												onOpenReadingSettings = {
 													navController.navigate(AppDestination.Settings(SettingsSection.READING))
 												},
-												onOpenAiSettings = { navController.navigate(AppDestination.AiSettings) },
-												onOpenSettings = { navController.navigate(AppDestination.Settings()) },
+												onOpenBackupSettings = {
+													navController.navigate(AppDestination.Settings(SettingsSection.BACKUP_RESTORE))
+												},
+												onOpenSettings = openSettings,
+												pendingTab = pendingEnhanceTab,
+												onPendingTabConsumed = { pendingEnhanceTab = null },
 											)
 										}
 
@@ -641,9 +873,7 @@ private fun NemuriAppRoot(
 										)
 
 										is AppDestination.BrokenSourcesWizard -> BrokenSourcesScreen(
-											onOpenManualMigrate = { id ->
-												navController.navigate(AppDestination.MigrateManga(id))
-											},
+											preselectedMangaIds = targetDest.preselectedMangaIds,
 											onBack = { navController.popBackStack() },
 										)
 
@@ -749,11 +979,29 @@ private fun NemuriAppRoot(
 												}
 											},
 											onOpenEnhanceHub = {
+												pendingEnhanceTab = EnhanceHubTab.SHADERS_AND_PAGE
 												navController.selectTab(AppTab.ENHANCE)
+											},
+											onOpenAiSettings = {
+												navController.navigate(AppDestination.AiSettings)
 											},
 											onBack = { navController.popBackStack() },
 										)
 									}
+								}
+							}
+							if (destOwner != null) {
+								CompositionLocalProvider(
+									LocalNavAnimatedVisibilityScope provides this@AnimatedContent,
+									androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner provides destOwner,
+								) {
+									renderDestination()
+								}
+							} else {
+								CompositionLocalProvider(
+									LocalNavAnimatedVisibilityScope provides this@AnimatedContent,
+								) {
+									renderDestination()
 								}
 							}
 						}
@@ -837,11 +1085,45 @@ private fun NemuriAppRoot(
 					}
 				}
 
+				val toastBottom = if (shellState.isIncognito && !isOnboardingActive && !isWideLayout) {
+					dockToastBottom + 44.dp
+				} else {
+					dockToastBottom
+				}
 				NemuriCapsuleToastHost(
 					toastManager = shellViewModel.toastManager,
-					bottomPadding = dockToastBottom,
+					bottomPadding = toastBottom,
+					applyNavBarPadding = false,
 					modifier = Modifier.align(Alignment.BottomCenter),
 				)
+
+				val promptVersion = updatePromptVersion
+				if (promptVersion != null && !isOnboardingActive && !isAppLocked) {
+					val needsInstallPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !canInstallUnknownApps
+					val isApkReady by produceState(
+						initialValue = false,
+						key1 = promptVersion.id,
+						key2 = isDownloadingAppUpdate,
+					) {
+						value = withContext(Dispatchers.IO) {
+							shellViewModel.isUpdateApkCached(promptVersion)
+						}
+					}
+					NemuriUpdatePromptDialog(
+						version = promptVersion,
+						installedVersionName = BuildConfig.VERSION_NAME,
+						isDebugBuild = BuildConfig.DEBUG || context.packageName.endsWith(".debug"),
+						isApkReady = isApkReady,
+						needsInstallPermission = needsInstallPerm,
+						isDownloading = isDownloadingAppUpdate,
+						downloadProgress = appUpdateDownloadProgress,
+						downloadedBytes = appUpdateDownloadedBytes,
+						onDownloadAndInstall = { shellViewModel.startAppUpdateInstall(promptVersion) },
+						onCancelDownload = shellViewModel::cancelAppUpdateDownload,
+						onLater = shellViewModel::snoozeAppUpdatePrompt,
+						onSkipVersion = { shellViewModel.skipAppUpdateVersion(promptVersion) },
+					)
+				}
 			}
 		}
 	}

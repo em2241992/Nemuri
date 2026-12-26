@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.PowerManager
 import android.text.format.DateUtils
-import androidx.compose.runtime.Immutable
 import androidx.core.text.HtmlCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -66,7 +65,9 @@ import org.koitharu.kotatsu.core.model.parcelable.ParcelableManga
 import org.koitharu.kotatsu.core.nav.AppRouter
 import org.koitharu.kotatsu.core.nav.MangaIntent
 import org.koitharu.kotatsu.core.network.BaseHttpClient
+import org.koitharu.kotatsu.core.parser.MangaDataRepository
 import org.koitharu.kotatsu.core.parser.MangaRepository
+import org.koitharu.kotatsu.core.ui.model.MangaOverride
 import org.koitharu.kotatsu.core.prefs.AppSettings
 import org.koitharu.kotatsu.core.prefs.ChaptersSortOrder
 import org.koitharu.kotatsu.core.prefs.DetailsUiMode
@@ -111,140 +112,13 @@ import org.koitharu.kotatsu.stats.data.StatsRepository
 import org.koitharu.kotatsu.tracker.domain.TrackingRepository
 import org.nemuri.app.core.cover.CoverRestoreResult
 import org.nemuri.app.core.cover.CoverVaultManager
+import org.nemuri.app.core.crosswalk.CrosswalkResolver
 import org.nemuri.app.navigation.MangaTransferCache
 import org.nemuri.app.ui.components.NemuriToastManager
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Provider
 import kotlin.math.roundToInt
-
-@Immutable
-data class BranchOption(
-	val branch: String?,
-	val label: String,
-	val chaptersCount: Int,
-)
-
-@Immutable
-data class ChapterRowItem(
-	val chapter: MangaChapter,
-	val title: String,
-	val subtitle: String,
-	val isDownloaded: Boolean,
-	val isCurrent: Boolean,
-	val isRead: Boolean,
-	val isNew: Boolean,
-	val isBookmarked: Boolean,
-)
-
-@Immutable
-data class PendingDuplicatePrompt(
-	val incoming: Manga,
-	val targetCategory: FavouriteCategory,
-	val duplicates: List<MangaDuplicate>,
-	val incomingChaptersCount: Int?,
-	val migrateProgressOnReplace: Boolean = true,
-)
-
-@Immutable
-data class MangaTitleStats(
-	val isLoading: Boolean = false,
-	val totalDurationMs: Long = 0L,
-	val totalPages: Int = 0,
-	val totalChapters: Int = 0,
-	val activeDays: Int = 0,
-	val firstReadAt: Long = 0L,
-	val recentDailyPages: List<Pair<Long, Int>> = emptyList(),
-)
-
-@Immutable
-data class DetailsResonanceModalState(
-	val isLoading: Boolean = false,
-	val result: StoryResonanceResult? = null,
-)
-
-@Immutable
-data class DetailsCodexModalState(
-	val isLoading: Boolean = false,
-	val context: CodexContextSlice? = null,
-	val answer: CharacterCodexAnswer? = null,
-)
-
-@Immutable
-data class MangaDetailsUiState(
-	val mangaId: Long = 0L,
-	val manga: Manga? = null,
-	val details: MangaDetails? = null,
-	val title: String = "",
-	val altTitle: String? = null,
-	val coverUrl: String? = null,
-	val backdropUrl: String? = null,
-	val sourceTitle: String = "",
-	val authorsLabel: String = "",
-	val statusLabel: String = "",
-	val formatBadge: String? = null,
-	val ratingLabel: String? = null,
-	val descriptionText: String = "",
-	val publicUrl: String = "",
-	val isLocalOnly: Boolean = false,
-	val isNovel: Boolean = false,
-	val isInLibrary: Boolean = false,
-	val memberCategoryIds: Set<Long> = emptySet(),
-	val allCategories: List<FavouriteCategory> = emptyList(),
-	val history: MangaHistory? = null,
-	val progressPercent: Float = 0f,
-	val primaryActionLabel: String = "Start Reading",
-	val primaryChapterId: Long? = null,
-	val newChaptersCount: Int = 0,
-	val branches: List<BranchOption> = emptyList(),
-	val selectedBranch: String? = null,
-	val totalBranchChapters: Int = 0,
-	val downloadedCount: Int = 0,
-	val chapters: List<ChapterRowItem> = emptyList(),
-	val chapterQuery: String = "",
-	val chaptersSortOrder: ChaptersSortOrder = ChaptersSortOrder.SOURCE,
-	val isReversed: Boolean = false,
-	val downloadedOnly: Boolean = false,
-	val selectedChapterIds: Set<Long> = emptySet(),
-	val relatedManga: List<Manga> = emptyList(),
-	val isLoading: Boolean = true,
-	val isRefreshing: Boolean = false,
-	val errorMessage: String? = null,
-	val pendingCloudFlare: CloudFlareProtectedException? = null,
-	val pendingInteractive: InteractiveActionRequiredException? = null,
-	val pendingDuplicatePrompt: PendingDuplicatePrompt? = null,
-	val isReplacingDuplicate: Boolean = false,
-	val titleStats: MangaTitleStats = MangaTitleStats(),
-	val aiRecap: MangaAiRecapEntity? = null,
-	val isGeneratingRecap: Boolean = false,
-	val isRecapReady: Boolean = false,
-	val isRecapCachedInstant: Boolean = false,
-	val isRecapCardEnabled: Boolean = true,
-	val isResonanceEnabled: Boolean = true,
-	val isCharacterCodexEnabled: Boolean = true,
-	val aiModeLabel: String = "Auto",
-	val activeAiEngineLabel: String = "Auto",
-	val recapEngineBadgeLabel: String = "Auto",
-	val recapDepth: RecapDepth = RecapDepth.DETAILED,
-	val translatedSynopsis: String? = null,
-	val isTranslatingSynopsis: Boolean = false,
-	val showTranslatedSynopsis: Boolean = false,
-	val isIncognitoActive: Boolean = false,
-	val isSessionIncognito: Boolean = false,
-	val incognitoForNsfw: TriStateOption = TriStateOption.ASK,
-	val isAdultTitle: Boolean = false,
-	val duplicateWinnerStrategy: DuplicateWinnerStrategy = DuplicateWinnerStrategy.MOST_CHAPTERS,
-	val detailsUiMode: DetailsUiMode = DetailsUiMode.COMPACT,
-	val quickScrollButtonsEnabled: Boolean = false,
-	val isFavouritesQuickAddEnabled: Boolean = false,
-	val connectedTrackers: List<ScrobblerService> = emptyList(),
-	val linkedTrackers: List<ScrobblingInfo> = emptyList(),
-	val isSyncingTrackers: Boolean = false,
-	val currentChapterPosition: Int = 0,
-	val unreadChaptersCount: Int = 0,
-	val primaryChapterShortLabel: String? = null,
-	val hasCustomCoverOverride: Boolean = false,
-)
 
 private data class SynopsisTranslationState(
 	val translatedText: String? = null,
@@ -280,6 +154,8 @@ class MangaDetailsViewModel @Inject constructor(
 	private val downloadScheduler: DownloadWorker.Scheduler,
 	private val localMangaRepository: LocalMangaRepository,
 	private val mangaRepositoryFactory: MangaRepository.Factory,
+	private val mangaDataRepository: MangaDataRepository,
+	private val crosswalkResolver: CrosswalkResolver,
 	private val bookmarksRepository: BookmarksRepository,
 	private val duplicatesUseCaseProvider: Provider<DuplicatesUseCase>,
 	private val migrateUseCaseProvider: Provider<MigrateUseCase>,
@@ -330,6 +206,7 @@ class MangaDetailsViewModel @Inject constructor(
 	private val translationStateFlow = MutableStateFlow(SynopsisTranslationState())
 	private val sessionIncognitoFlow = MutableStateFlow(false)
 	private val syncingTrackersFlow = MutableStateFlow(false)
+	private val fetchingAliasesFlow = MutableStateFlow(false)
 	private var recapJob: Job? = null
 	private var smartPrefetchJob: Job? = null
 	private var recapPrefetchObserverJob: Job? = null
@@ -565,7 +442,7 @@ class MangaDetailsViewModel @Inject constructor(
 					mangaId = mangaId,
 					manga = cachedManga,
 					title = cachedManga.title,
-					altTitle = cachedManga.altTitle?.takeIf { it.isNotBlank() && it != cachedManga.title },
+					altTitle = cachedManga.altTitles.firstOrNull { it.isNotBlank() && it != cachedManga.title },
 					coverUrl = if (!settings.isBackdropEnabled) {
 						cachedManga.largeCoverUrl ?: cachedManga.coverUrl
 					} else {
@@ -842,6 +719,7 @@ class MangaDetailsViewModel @Inject constructor(
 				addWithDuplicateCheck(manga, category)
 			} else {
 				favouritesRepository.addToCategory(category.id, listOf(manga))
+				captureAliasesAsync(manga)
 				toastManager.show("Added to ${category.title}")
 			}
 		}
@@ -867,6 +745,7 @@ class MangaDetailsViewModel @Inject constructor(
 			}
 		}
 		favouritesRepository.addToCategory(category.id, listOf(manga))
+		captureAliasesAsync(manga)
 		toastManager.show("Added to ${category.title}")
 	}
 
@@ -879,6 +758,7 @@ class MangaDetailsViewModel @Inject constructor(
 		duplicatePromptFlow.value = null
 		viewModelScope.launch(Dispatchers.IO) {
 			favouritesRepository.addToCategory(prompt.targetCategory.id, listOf(prompt.incoming))
+			captureAliasesAsync(prompt.incoming)
 			toastManager.show("Added to ${prompt.targetCategory.title}")
 		}
 	}
@@ -891,7 +771,16 @@ class MangaDetailsViewModel @Inject constructor(
 				settings.ignoreDuplicatePair(prompt.incoming.id, dup.manga.id)
 			}
 			favouritesRepository.addToCategory(prompt.targetCategory.id, listOf(prompt.incoming))
+			captureAliasesAsync(prompt.incoming)
 			toastManager.show("Kept both & ignored duplicate pair")
+		}
+	}
+
+	private fun captureAliasesAsync(manga: Manga) {
+		viewModelScope.launch(Dispatchers.IO) {
+			runCatchingCancellable {
+				crosswalkResolver.captureAliasesForManga(manga)
+			}
 		}
 	}
 
@@ -937,7 +826,7 @@ class MangaDetailsViewModel @Inject constructor(
 					.build()
 				httpClient.newCall(req).execute().use { resp ->
 					if (!resp.isSuccessful) error("HTTP ${resp.code}")
-					val body = resp.body?.string().orEmpty()
+					val body = resp.body.string()
 					val sentences = JSONArray(body).getJSONArray(0)
 					val sb = StringBuilder()
 					for (i in 0 until sentences.length()) {
@@ -1238,6 +1127,7 @@ class MangaDetailsViewModel @Inject constructor(
 					addWithDuplicateCheck(manga, created)
 				} else {
 					favouritesRepository.addToCategory(created.id, listOf(manga))
+					captureAliasesAsync(manga)
 					toastManager.show("Added to \"${created.title}\"")
 				}
 			} else {
@@ -1629,7 +1519,6 @@ class MangaDetailsViewModel @Inject constructor(
 				rawLabel
 			}
 			if (isGhostLocal &&
-				resolvedRecap != null &&
 				!bundle.isGenerating &&
 				autoSanitizedStaleRecapMangaId != mangaId &&
 				rawDetailsFlow.value != null
@@ -1711,22 +1600,46 @@ class MangaDetailsViewModel @Inject constructor(
 				isFavouritesQuickAddEnabled = settings.isFavouritesQuickAddEnabled,
 			)
 		}.combine(
-			databaseProvider.get().getPreferencesDao().observe(mangaId)
-				.map { !it?.coverUrlOverride.isNullOrEmpty() }
-				.catch { emit(false) }
-				.distinctUntilChanged(),
-		) { meta, hasCustomCover ->
-			meta.copy(hasCustomCoverOverride = hasCustomCover)
+			combine(
+				databaseProvider.get().getPreferencesDao().observe(mangaId)
+					.map { (!it?.coverUrlOverride.isNullOrEmpty()) to (!it?.titleOverride.isNullOrEmpty()) }
+					.catch { emit(false to false) }
+					.distinctUntilChanged(),
+				crosswalkResolver.observeAltTitlesForManga(mangaId)
+					.map { entities ->
+						entities.map { entity ->
+							MangaAltTitleItem(
+								title = entity.title,
+								normalizedSlug = entity.normalizedSlug,
+								language = entity.language,
+								origin = entity.origin,
+							)
+						}
+					}
+					.catch { emit(emptyList()) }
+					.distinctUntilChanged(),
+				fetchingAliasesFlow,
+			) { overrideFlags, altEntries, isFetching ->
+				Triple(overrideFlags, altEntries, isFetching)
+			},
+		) { meta, (overrideFlags, altEntries, isFetching) ->
+			meta.copy(
+				hasCustomCoverOverride = overrideFlags.first,
+				hasCustomTitleOverride = overrideFlags.second,
+				altTitleEntries = altEntries,
+				isFetchingAliases = isFetching,
+			)
 		}
 
 		auxiliaryJob = viewModelScope.launch {
-			combine(
+			var cachedDescRaw: String? = null
+			var cachedCleanDesc = ""
+			val baseStateFlow = combine(
 				rawDetailsFlow,
 				controlsFlow,
 				userSnapshotFlow,
-				selectedChaptersFlow,
 				metaFlow,
-			) { details, controls, user, selectedIds, meta ->
+			) { details, controls, user, meta ->
 				val manga = details?.toManga()
 				val chaptersMap = details?.chapters.orEmpty()
 				val availableBranches = chaptersMap.entries.map { (branch, list) ->
@@ -1753,6 +1666,7 @@ class MangaDetailsViewModel @Inject constructor(
 				}
 
 				val trimmedQuery = controls.query.trim()
+				val nowMs = System.currentTimeMillis()
 				val mappedRows = branchChapters.mapIndexedNotNull { index, ch ->
 					val downloaded = ch.source == LocalMangaSource
 					if (controls.downloadedOnly && !downloaded) {
@@ -1768,7 +1682,7 @@ class MangaDetailsViewModel @Inject constructor(
 					val dateLabel = if (ch.uploadDate > 0L) {
 						DateUtils.getRelativeTimeSpanString(
 							ch.uploadDate,
-							System.currentTimeMillis(),
+							nowMs,
 							DateUtils.DAY_IN_MILLIS,
 							DateUtils.FORMAT_ABBREV_RELATIVE,
 						).toString()
@@ -1813,12 +1727,19 @@ class MangaDetailsViewModel @Inject constructor(
 				}
 
 				val descRaw = details?.description?.toString().orEmpty()
-				val cleanDescription = if (descRaw.isBlank()) {
-					""
+				val cleanDescription = if (descRaw == cachedDescRaw) {
+					cachedCleanDesc
 				} else {
-					HtmlCompat.fromHtml(descRaw, HtmlCompat.FROM_HTML_MODE_COMPACT)
-						.toString()
-						.trim()
+					val parsed = if (descRaw.isBlank()) {
+						""
+					} else {
+						HtmlCompat.fromHtml(descRaw, HtmlCompat.FROM_HTML_MODE_COMPACT)
+							.toString()
+							.trim()
+					}
+					cachedDescRaw = descRaw
+					cachedCleanDesc = parsed
+					parsed
 				}
 
 				val formatBadge = when {
@@ -1841,7 +1762,7 @@ class MangaDetailsViewModel @Inject constructor(
 				}
 
 				val ratingText = manga?.takeIf { it.hasRating }?.let { m ->
-					String.format("%.1f ★", (m.rating * 5f).coerceIn(0f, 5f))
+					String.format(java.util.Locale.US, "%.1f ★", (m.rating * 5f).coerceIn(0f, 5f))
 				}
 
 				val isAdultTitle = manga != null && (
@@ -1873,7 +1794,8 @@ class MangaDetailsViewModel @Inject constructor(
 					manga = manga,
 					details = details,
 					title = manga?.title.orEmpty(),
-					altTitle = manga?.altTitle?.takeIf { it.isNotBlank() && it != manga.title },
+					altTitle = meta.altTitleEntries.firstOrNull { it.title.isNotBlank() && it.title != manga?.title }?.title
+						?: manga?.altTitles?.firstOrNull { it.isNotBlank() && it != manga.title },
 					coverUrl = details?.coverUrl(preferLarge = !settings.isBackdropEnabled) ?: manga?.coverUrl,
 					backdropUrl = details?.backdropUrl ?: manga?.largeCoverUrl ?: manga?.coverUrl,
 					sourceTitle = manga?.source?.getTitle(context).orEmpty(),
@@ -1902,7 +1824,7 @@ class MangaDetailsViewModel @Inject constructor(
 					chaptersSortOrder = controls.sortOrder,
 					isReversed = user.isReversed,
 					downloadedOnly = controls.downloadedOnly,
-					selectedChapterIds = selectedIds,
+					selectedChapterIds = emptySet(),
 					relatedManga = meta.related,
 					isLoading = meta.isLoading && details == null,
 					isRefreshing = meta.isRefreshing,
@@ -1941,9 +1863,19 @@ class MangaDetailsViewModel @Inject constructor(
 					unreadChaptersCount = unreadChaptersCount,
 					primaryChapterShortLabel = primaryChapterShortLabel,
 					hasCustomCoverOverride = meta.hasCustomCoverOverride,
+					altTitleEntries = meta.altTitleEntries,
+					hasCustomTitleOverride = meta.hasCustomTitleOverride,
+					originalSourceTitle = details?.sourceManga?.title.orEmpty(),
+					isFetchingAliases = meta.isFetchingAliases,
 				)
 			}.flowOn(Dispatchers.Default)
-				.collect { state ->
+
+			combine(
+				baseStateFlow,
+				selectedChaptersFlow,
+			) { base, selectedIds ->
+				base.copy(selectedChapterIds = selectedIds)
+			}.collect { state ->
 					_uiState.value = state
 					if (state.details?.isLoaded == true) {
 						val targetManga = state.manga
@@ -2039,6 +1971,79 @@ class MangaDetailsViewModel @Inject constructor(
 				retry(force = false)
 			}.onFailure { err ->
 				toastManager.show(err.localizedMessage ?: "Failed to reset custom cover")
+			}
+		}
+	}
+
+	fun addCustomAltTitle(alias: String) {
+		val mangaId = boundMangaId
+		if (mangaId == 0L) return
+		viewModelScope.launch(Dispatchers.IO) {
+			val saved = runCatchingCancellable {
+				crosswalkResolver.addCustomAltTitle(mangaId, alias)
+			}.getOrDefault(false)
+			toastManager.show(if (saved) "Added alternative title" else "Already saved")
+		}
+	}
+
+	fun removeAltTitle(normalizedSlug: String) {
+		val mangaId = boundMangaId
+		if (mangaId == 0L) return
+		viewModelScope.launch(Dispatchers.IO) {
+			val removed = runCatchingCancellable {
+				crosswalkResolver.removeAltTitle(mangaId, normalizedSlug)
+			}.getOrDefault(false)
+			if (removed) {
+				toastManager.show("Removed alternative title")
+			}
+		}
+	}
+
+	fun fetchSmartAliasesNow() {
+		if (fetchingAliasesFlow.value) return
+		val manga = rawDetailsFlow.value?.sourceManga ?: _uiState.value.manga ?: return
+		viewModelScope.launch(Dispatchers.IO) {
+			fetchingAliasesFlow.value = true
+			try {
+				val added = runCatchingCancellable {
+					crosswalkResolver.captureAliasesForManga(
+						manga = manga,
+						allowRemote = true,
+						forceRemote = true,
+					)
+				}.getOrDefault(0)
+				toastManager.show(
+					if (added > 0) {
+						"Added $added alternative title(s)"
+					} else {
+						"All known aliases already saved"
+					},
+				)
+			} finally {
+				fetchingAliasesFlow.value = false
+			}
+		}
+	}
+
+	fun setPreferredDisplayTitle(newTitle: String?) {
+		val sourceManga = rawDetailsFlow.value?.sourceManga ?: _uiState.value.manga ?: return
+		viewModelScope.launch(Dispatchers.IO) {
+			runCatchingCancellable {
+				val currentOverride = mangaDataRepository.getOverride(sourceManga.id)
+				val cleaned = newTitle?.trim()?.takeIf(String::isNotEmpty)
+				val nextOverride = (currentOverride ?: MangaOverride(
+					coverUrl = null,
+					title = null,
+					description = null,
+					contentRating = null,
+				)).copy(title = cleaned)
+				val applied = mangaDataRepository.setOverride(sourceManga, nextOverride)
+				rawDetailsFlow.update { it?.withOverride(applied) }
+				cleaned
+			}.onSuccess { cleaned ->
+				toastManager.show(if (cleaned != null) "Updated display title" else "Reset to default title")
+			}.onFailure { err ->
+				toastManager.show(err.localizedMessage ?: "Failed to update display title")
 			}
 		}
 	}
@@ -2185,6 +2190,9 @@ class MangaDetailsViewModel @Inject constructor(
 		val linkedTrackers: List<ScrobblingInfo> = emptyList(),
 		val isSyncingTrackers: Boolean = false,
 		val hasCustomCoverOverride: Boolean = false,
+		val altTitleEntries: List<MangaAltTitleItem> = emptyList(),
+		val hasCustomTitleOverride: Boolean = false,
+		val isFetchingAliases: Boolean = false,
 	)
 
 	private data class RecapMetaBundle(

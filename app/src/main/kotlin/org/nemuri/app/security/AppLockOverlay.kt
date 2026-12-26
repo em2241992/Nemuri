@@ -75,8 +75,8 @@ fun AppLockShieldOverlay(
 	var autoPromptFired by remember { mutableStateOf(false) }
 
 	val hasCustomPin = remember(settings) { settings.isAppPasswordSet }
-	val canUseBiometricOrDevice = remember(context) {
-		AppLockManager.from(context).canAuthenticateDevice(context)
+	var canUseBiometricOrDevice by remember(context) {
+		mutableStateOf(AppLockManager.from(context).canAuthenticateDevice(context))
 	}
 
 	fun triggerSystemPrompt() {
@@ -129,11 +129,17 @@ fun AppLockShieldOverlay(
 		activity?.moveTaskToBack(true)
 	}
 
-	DisposableEffect(lifecycleOwner, isLocked) {
+	DisposableEffect(lifecycleOwner, isLocked, context) {
 		val observer = LifecycleEventObserver { _, event ->
-			if (event == Lifecycle.Event.ON_RESUME && !autoPromptFired && canUseBiometricOrDevice) {
-				autoPromptFired = true
-				triggerSystemPrompt()
+			if (event == Lifecycle.Event.ON_RESUME) {
+				val available = AppLockManager.from(context).canAuthenticateDevice(context)
+				canUseBiometricOrDevice = available
+				if (isLocked && !available && !hasCustomPin) {
+					onUnlocked()
+				} else if (isLocked && !autoPromptFired && available) {
+					autoPromptFired = true
+					triggerSystemPrompt()
+				}
 			} else if (event == Lifecycle.Event.ON_STOP) {
 				autoPromptFired = false
 			}
@@ -142,8 +148,10 @@ fun AppLockShieldOverlay(
 		onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
 	}
 
-	LaunchedEffect(isLocked) {
-		if (isLocked && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !autoPromptFired && canUseBiometricOrDevice) {
+	LaunchedEffect(isLocked, canUseBiometricOrDevice, hasCustomPin) {
+		if (isLocked && !canUseBiometricOrDevice && !hasCustomPin) {
+			onUnlocked()
+		} else if (isLocked && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !autoPromptFired && canUseBiometricOrDevice) {
 			autoPromptFired = true
 			triggerSystemPrompt()
 		}
@@ -250,9 +258,10 @@ fun AppLockShieldOverlay(
 						}
 					}
 
-					if (!authError.isNullOrBlank()) {
+					val currentAuthError = authError
+					if (!currentAuthError.isNullOrBlank()) {
 						Text(
-							text = authError!!,
+							text = currentAuthError,
 							style = MaterialTheme.typography.labelSmall,
 							color = ext.danger,
 							textAlign = TextAlign.Center,

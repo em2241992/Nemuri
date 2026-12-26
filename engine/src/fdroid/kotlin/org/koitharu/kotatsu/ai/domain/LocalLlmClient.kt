@@ -22,6 +22,12 @@ class LocalLlmClient @Inject constructor() {
 
 	fun hasReadyModel(): Boolean = false
 
+	fun hasReadyVisionModel(): Boolean = false
+
+	fun isActiveModelRecommendedForRecaps(): Boolean = false
+
+	fun isEngineWarm(): Boolean = false
+
 	fun activeModelLabel(): String = "Local LLM (Unavailable on F-Droid)"
 
 	fun computeDelegateStatusLabel(
@@ -37,6 +43,15 @@ class LocalLlmClient @Inject constructor() {
 		preferGpuOverride: Boolean = false,
 	): Result<Pair<String, String>> = Result.failure(
 		UnsupportedOperationException("On-device LiteRT-LM runtime is only included in the GitHub build"),
+	)
+
+	suspend fun generateWithImage(
+		systemPrompt: String,
+		userPrompt: String,
+		jpegBytes: ByteArray,
+		maxTokens: Int = 256,
+	): Result<Pair<String, String>> = Result.failure(
+		UnsupportedOperationException("On-device LiteRT-LM Vision runtime is only included in the GitHub build"),
 	)
 
 	suspend fun onReaderLaunch() = Unit

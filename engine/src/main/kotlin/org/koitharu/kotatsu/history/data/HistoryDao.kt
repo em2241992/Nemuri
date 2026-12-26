@@ -16,12 +16,18 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
 import org.koitharu.kotatsu.core.db.TABLE_HISTORY
+import org.koitharu.kotatsu.core.db.entity.ChapterEntity
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
+import org.koitharu.kotatsu.favourites.data.FavouriteEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
 import org.koitharu.kotatsu.list.domain.ListSortOrder
 import org.koitharu.kotatsu.list.domain.ReadingProgress.Companion.PROGRESS_COMPLETED
 import org.koitharu.kotatsu.list.domain.toOrderBy
+import org.koitharu.kotatsu.local.data.index.LocalMangaIndexEntity
+import org.koitharu.kotatsu.tracker.data.TrackEntity
 
 @Dao
 abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
@@ -29,6 +35,10 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Transaction
 	@Query("SELECT * FROM history WHERE deleted_at = 0 ORDER BY updated_at DESC LIMIT :limit OFFSET :offset")
 	abstract suspend fun findAll(offset: Int, limit: Int): List<HistoryWithManga>
+
+	@Transaction
+	@Query("SELECT * FROM history WHERE deleted_at = 0 AND manga_id > :lastMangaId ORDER BY manga_id ASC LIMIT :limit")
+	abstract suspend fun findAllKeyset(lastMangaId: Long, limit: Int): List<HistoryWithManga>
 
 	@Transaction
 	@Query("SELECT manga.* FROM history LEFT JOIN manga ON manga.manga_id = history.manga_id WHERE history.deleted_at = 0 AND (manga.title LIKE :query OR manga.alt_title LIKE :query) LIMIT :limit")
@@ -54,22 +64,49 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		order: ListSortOrder,
 		filterOptions: Set<ListFilterOption>,
 		limit: Int
-	): Flow<List<HistoryWithManga>> = observeAllImpl(
-		MangaQueryBuilder(TABLE_HISTORY, this)
-			.join("LEFT JOIN manga ON history.manga_id = manga.manga_id")
-			.where("history.deleted_at = 0")
-			.filters(filterOptions)
-			.orderBy(
-				orderBy = order.toOrderBy(
-					dateAdded = "history.created_at",
-					lastRead = "history.updated_at",
-					progress = "history.percent",
-				),
-			)
-			.groupBy("history.manga_id")
-			.limit(limit)
-			.build(),
-	)
+	): Flow<List<HistoryWithManga>> {
+		val joins = buildSortJoins(order)
+		return observeAllImpl(
+			MangaQueryBuilder(TABLE_HISTORY, this)
+				.join(joins)
+				.where("history.deleted_at = 0")
+				.filters(filterOptions)
+				.orderBy(
+					orderBy = order.toOrderBy(
+						dateAdded = "history.created_at",
+						lastRead = "history.updated_at",
+						progress = "history.percent",
+						totalChapters = when (order.type) {
+							ListSortOrder.Type.UNREAD_COUNT,
+							ListSortOrder.Type.TOTAL_CHAPTERS, -> "IFNULL(ch_stats.ch_count, 0)"
+							else -> "(SELECT COUNT(*) FROM chapters WHERE chapters.manga_id = manga.manga_id)"
+						},
+						latestChapterDate = when (order.type) {
+							ListSortOrder.Type.LATEST_CHAPTER -> "IFNULL(ch_latest.max_upload_date, IFNULL(tr_latest.last_chapter_date, 0))"
+							else -> "IFNULL((SELECT MAX(upload_date) FROM chapters WHERE chapters.manga_id = manga.manga_id), IFNULL((SELECT last_chapter_date FROM tracks WHERE tracks.manga_id = manga.manga_id), 0))"
+						},
+					),
+				)
+				.groupBy("history.manga_id")
+				.limit(limit)
+				.build(),
+		)
+	}
+
+	private fun buildSortJoins(sortOrder: ListSortOrder): String = buildString {
+		append("LEFT JOIN manga ON history.manga_id = manga.manga_id")
+		when (sortOrder.type) {
+			ListSortOrder.Type.UNREAD_COUNT,
+			ListSortOrder.Type.TOTAL_CHAPTERS, -> {
+				append(" LEFT JOIN (SELECT manga_id, COUNT(*) AS ch_count FROM chapters GROUP BY manga_id) ch_stats ON ch_stats.manga_id = history.manga_id")
+			}
+			ListSortOrder.Type.LATEST_CHAPTER -> {
+				append(" LEFT JOIN (SELECT manga_id, MAX(upload_date) AS max_upload_date FROM chapters GROUP BY manga_id) ch_latest ON ch_latest.manga_id = history.manga_id")
+				append(" LEFT JOIN tracks tr_latest ON tr_latest.manga_id = history.manga_id")
+			}
+			else -> Unit
+		}
+	}
 
 	@Query("SELECT manga_id FROM history WHERE deleted_at = 0")
 	abstract suspend fun findAllIds(): LongArray
@@ -98,8 +135,13 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	@Query("SELECT manga_id, percent FROM history WHERE deleted_at = 0")
 	abstract fun observeAllProgress(): Flow<List<MangaHistoryPercentTuple>>
 
+	open suspend fun findPercentByIds(mangaIds: Collection<Long>): List<MangaHistoryPercentTuple> {
+		if (mangaIds.isEmpty()) return emptyList()
+		return mangaIds.chunked(IN_CLAUSE_CHUNK_SIZE).flatMap { findPercentByIdsChunk(it) }
+	}
+
 	@Query("SELECT manga_id, percent FROM history WHERE deleted_at = 0 AND manga_id IN (:mangaIds)")
-	abstract suspend fun findPercentByIds(mangaIds: Collection<Long>): List<MangaHistoryPercentTuple>
+	protected abstract suspend fun findPercentByIdsChunk(mangaIds: Collection<Long>): List<MangaHistoryPercentTuple>
 
 	data class MangaHistoryPercentTuple(
 		@ColumnInfo(name = "manga_id") val mangaId: Long,
@@ -113,15 +155,18 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	abstract fun observe(id: Long): Flow<HistoryEntity?>
 
 	fun dump(): Flow<HistoryWithManga> = flow {
-		val window = 10
-		var offset = 0
+		val window = 200
+		var lastMangaId = Long.MIN_VALUE
 		while (currentCoroutineContext().isActive) {
-			val list = findAll(offset, window)
+			val list = findAllKeyset(lastMangaId, window)
 			if (list.isEmpty()) {
 				break
 			}
-			offset += window
+			lastMangaId = list.last().history.mangaId
 			list.forEach { emit(it) }
+			if (list.size < window) {
+				break
+			}
 		}
 	}
 
@@ -216,7 +261,17 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 	protected abstract suspend fun setDeletedAtNotFavorite(deletedAt: Long)
 
 	@Transaction
-	@RawQuery(observedEntities = [HistoryEntity::class])
+	@RawQuery(
+		observedEntities = [
+			HistoryEntity::class,
+			MangaEntity::class,
+			FavouriteEntity::class,
+			ChapterEntity::class,
+			TrackEntity::class,
+			LocalMangaIndexEntity::class,
+			MangaTagsEntity::class,
+		],
+	)
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<HistoryWithManga>>
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {
@@ -230,5 +285,9 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		is ListFilterOption.Source -> "manga.source = ${sqlEscapeString(option.mangaSource.name)}"
 		is ListFilterOption.State -> option.state?.let { "manga.state = ${sqlEscapeString(it.name)}" }
 		else -> null
+	}
+
+	private companion object {
+		const val IN_CLAUSE_CHUNK_SIZE = 500
 	}
 }

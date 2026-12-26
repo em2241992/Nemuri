@@ -59,16 +59,27 @@ abstract class BookmarksDao {
 	@Upsert
 	abstract suspend fun upsert(bookmarks: Collection<BookmarkEntity>)
 
+	@Query("SELECT DISTINCT manga_id FROM bookmarks WHERE manga_id > :lastMangaId ORDER BY manga_id ASC LIMIT :limit")
+	protected abstract suspend fun findMangaIdsKeyset(lastMangaId: Long, limit: Int): List<Long>
+
+	@Transaction
+	@Query("SELECT * FROM manga JOIN bookmarks ON bookmarks.manga_id = manga.manga_id WHERE bookmarks.manga_id IN (:mangaIds) ORDER BY bookmarks.manga_id ASC, bookmarks.percent ASC")
+	protected abstract suspend fun findByMangaIds(mangaIds: List<Long>): Map<MangaWithTags, List<BookmarkEntity>>
+
 	fun dump(): Flow<Pair<MangaWithTags, List<BookmarkEntity>>> = flow {
-		val window = 4
-		var offset = 0
+		val window = 100
+		var lastMangaId = Long.MIN_VALUE
 		while (currentCoroutineContext().isActive) {
-			val list = findAll(offset, window)
-			if (list.isEmpty()) {
+			val ids = findMangaIdsKeyset(lastMangaId, window)
+			if (ids.isEmpty()) {
 				break
 			}
-			offset += window
-			list.forEach { emit(it.key to it.value) }
+			lastMangaId = ids.last()
+			val grouped = findByMangaIds(ids)
+			grouped.forEach { emit(it.key to it.value) }
+			if (ids.size < window) {
+				break
+			}
 		}
 	}
 }

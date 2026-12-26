@@ -4,9 +4,12 @@ import androidx.core.net.toUri
 import androidx.core.text.HtmlCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.koitharu.kotatsu.ai.data.MangaAiRecapDao
 import org.koitharu.kotatsu.ai.data.MangaAiRecapEntity
+import org.koitharu.kotatsu.bookmarks.domain.BookmarksRepository
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.model.isNovelSource
 import org.koitharu.kotatsu.core.parser.MangaRepository
@@ -30,9 +33,17 @@ class WhereWasIRecapUseCase @Inject constructor(
 	private val settings: AppSettings,
 	private val mangaRepositoryFactoryProvider: Provider<MangaRepository.Factory>,
 	private val cacheStore: WhereWasICacheStore,
+	private val characterCodexUseCaseProvider: Provider<CharacterCodexUseCase>,
+	private val bookmarksRepositoryProvider: Provider<BookmarksRepository>,
 ) {
 
 	private val depthMemoryCache = java.util.concurrent.ConcurrentHashMap<String, MangaAiRecapEntity>()
+
+	private suspend fun safeUpsertRecap(dao: MangaAiRecapDao, entity: MangaAiRecapEntity) {
+		if (db.getMangaDao().contains(entity.mangaId)) {
+			runCatching { dao.upsert(entity) }
+		}
+	}
 
 	private fun cacheKey(mangaId: Long, chapterId: Long, readCount: Int, depth: RecapDepth): String =
 		"$mangaId:$chapterId:$readCount:${depth.key}"
@@ -65,7 +76,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 		readCount: Int,
 		depth: RecapDepth,
 	): MangaAiRecapEntity? {
-		val key = cacheKey(mangaId, chapterId, readCount, depth)
+		val key = "${cacheKey(mangaId, chapterId, readCount, depth)}|true|"
 		val memCached = depthMemoryCache[key]
 		if (memCached != null) {
 			if (isStaleDeletedLocalLabel(memCached.engineUsed)) {
@@ -137,7 +148,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 				) {
 					if (useDefaultPersistentCache) {
 						cacheStore.put(memCached, isDetailed)
-						dao.upsert(memCached)
+						safeUpsertRecap(dao, memCached)
 					}
 					return@withContext memCached
 				} else {
@@ -150,7 +161,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 						(storeCached.isAiGenerated || !aiRouter.isAiEnabled())
 					) {
 						depthMemoryCache[memKey] = storeCached
-						dao.upsert(storeCached)
+						safeUpsertRecap(dao, storeCached)
 						return@withContext storeCached
 					} else {
 						cacheStore.remove(manga.id, targetChapterId, isDetailed)
@@ -160,13 +171,13 @@ class WhereWasIRecapUseCase @Inject constructor(
 		}
 
 		val existing = if (allowPersistentRead) dao.find(manga.id) else null
-		val hasV2BriefInStore = !isDetailed && cacheStore.peek(manga.id, targetChapterId, isDetailed = false) != null
+		val hasCurrentVersionInStore = cacheStore.peek(manga.id, targetChapterId, isDetailed = isDetailed) != null
 		if (!forceRefresh &&
 			existing != null &&
 			existing.lastChapterId == targetChapterId &&
 			existing.chaptersReadCount == readCount &&
 			existing.parsedDepth() == depth &&
-			(isDetailed || hasV2BriefInStore || !existing.isAiGenerated) &&
+			(hasCurrentVersionInStore || !existing.isAiGenerated) &&
 			!isStaleDeletedLocalLabel(existing.engineUsed) &&
 			(existing.isAiGenerated || !aiRouter.isAiEnabled())
 		) {
@@ -177,7 +188,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 
 		val premiseLimit = if (depth == RecapDepth.BRIEF) MAX_BRIEF_PREMISE_CHARS else MAX_DETAILED_PREMISE_CHARS
 		val titleLimit = if (depth == RecapDepth.BRIEF) MAX_BRIEF_CHAPTER_TITLES else MAX_DETAILED_CHAPTER_TITLES
-		val genreLimit = if (depth == RecapDepth.BRIEF) 6 else 14
+		val genreLimit = if (depth == RecapDepth.BRIEF) 6 else 12
 
 		val premisePlain = htmlToPlain(descriptionText?.toString().orEmpty()).take(premiseLimit)
 		val recentSlice = readChapters.takeLast(titleLimit)
@@ -185,8 +196,19 @@ class WhereWasIRecapUseCase @Inject constructor(
 			val baseIndex = (readCount - recentSlice.size) + idx + 1
 			"#$baseIndex: ${ch.title?.takeIf { it.isNotBlank() } ?: "Chapter ${ch.number}"}"
 		}
-		val cleanChapterLabels = recentSlice.map { ch ->
-			ch.title?.takeIf { it.isNotBlank() } ?: "Chapter ${ch.number}"
+		val milestoneChapters = sampleReadMilestones(
+			readChapters = readChapters,
+			maxItems = if (depth == RecapDepth.BRIEF) 6 else 15,
+		)
+		val cleanChapterLabels = milestoneChapters.map { ch ->
+			formatMilestoneLabel(ch)
+		}
+		val informativeCount = milestoneChapters.count { isInformativeChapterTitle(it) }
+		val chapterTitleSignal = when {
+			milestoneChapters.isEmpty() -> "No read chapters yet"
+			informativeCount == 0 -> "Chapter titles are numbered only"
+			informativeCount == milestoneChapters.size -> "Named arc/chapter titles"
+			else -> "Mixed named and numbered chapters"
 		}
 
 		val isProse = manga.source.isNovelSource || manga.isEpub
@@ -235,6 +257,42 @@ class WhereWasIRecapUseCase @Inject constructor(
 				""
 			}
 
+			val characterRoster = runCatchingCancellable {
+				withTimeoutOrNull(ROSTER_FETCH_TIMEOUT_MS) {
+					characterCodexUseCaseProvider.get().getOrFetchCanonicalCharacterRoster(
+						mangaId = manga.id,
+						title = manga.title,
+						altTitles = manga.altTitles.toList(),
+						isNsfw = manga.isNsfw,
+					)
+				}
+			}.getOrNull().orEmpty()
+
+			val history = runCatchingCancellable { db.getHistoryDao().find(manga.id) }.getOrNull()
+			val checkpointMeta = buildCheckpointMeta(
+				lastReadChapterTitle = lastReadChapterTitle,
+				currentChapter = currentChapter,
+				readCount = readCount,
+				totalCount = orderedChapters.size,
+				historyPage = history?.page,
+				historyPercent = history?.percent,
+				historyUpdatedAt = history?.updatedAt,
+			)
+
+			val readChapterIds = readChapters.mapTo(HashSet(readChapters.size)) { it.id }
+			val chapterLabelById = readChapters.associateBy({ it.id }, { formatMilestoneLabel(it) })
+			val bookmarkNotes = runCatchingCancellable {
+				bookmarksRepositoryProvider.get().observeBookmarks(manga).first()
+					.asSequence()
+					.filter { it.chapterId in readChapterIds }
+					.take(4)
+					.map { bm ->
+						val chLabel = chapterLabelById[bm.chapterId] ?: "Chapter"
+						"$chLabel (p.${bm.page + 1})"
+					}
+					.toList()
+			}.getOrDefault(emptyList())
+
 			val narrativeStorySheet = buildNarrativeStorySheet(
 				manga = manga,
 				premisePlain = premisePlain,
@@ -244,6 +302,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 				currentChapter = currentChapter,
 				lastReadChapterTitle = lastReadChapterTitle,
 				cleanChapterLabels = cleanChapterLabels,
+				characterRoster = characterRoster,
 				novelExcerpt = novelExcerpt,
 			)
 
@@ -255,25 +314,42 @@ class WhereWasIRecapUseCase @Inject constructor(
 				isDetailed = isDetailed,
 				spoilerRule = spoilerRule,
 				focusClause = focusClause,
+				characterRoster = characterRoster,
+				altTitles = manga.altTitles.toList(),
+				authors = manga.authors.filter { it.isNotBlank() }.joinToString(", "),
+				tags = manga.tags.take(genreLimit).mapNotNull { it.title.trim().takeIf(String::isNotEmpty) },
+				premisePlain = premisePlain,
+				checkpointMeta = checkpointMeta,
+				chapterTitleSignal = chapterTitleSignal,
+				bookmarkNotes = bookmarkNotes,
+				groundedSnippets = novelExcerpt,
+				readMilestones = cleanChapterLabels,
 			)
 
-			aiRouter.summarizeRecap(
-				systemPrompt = systemPrompt,
-				userPrompt = rawUserPrompt,
-				articleText = narrativeStorySheet,
-				maxTokens = if (depth == RecapDepth.BRIEF) 180 else 550,
-				recapDepth = depth,
-			).getOrNull()
+			val recapTimeoutMs = if (depth == RecapDepth.BRIEF) RECAP_BRIEF_TIMEOUT_MS else RECAP_DETAILED_TIMEOUT_MS
+			withTimeoutOrNull(recapTimeoutMs) {
+				runCatchingCancellable {
+					aiRouter.summarizeRecap(
+						systemPrompt = systemPrompt,
+						userPrompt = rawUserPrompt,
+						articleText = narrativeStorySheet,
+						maxTokens = if (depth == RecapDepth.BRIEF) 160 else 400,
+						recapDepth = depth,
+					).getOrNull()
+				}.getOrNull()
+			}
 		} else {
 			null
 		}
 
 		if (aiResult != null) {
+			val sanitizedText = AiPromptVault.sanitizeRecapOutput(aiResult.text, isDetailed)
+				.ifBlank { aiResult.text.trim() }
 			val entity = MangaAiRecapEntity(
 				mangaId = manga.id,
 				lastChapterId = targetChapterId,
 				chaptersReadCount = readCount,
-				summaryText = aiResult.text,
+				summaryText = sanitizedText,
 				engineUsed = MangaAiRecapEntity.encodeEngineWithDepth(aiResult.engineUsed, depth),
 				isAiGenerated = true,
 				updatedAt = System.currentTimeMillis(),
@@ -281,7 +357,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 			depthMemoryCache[memKey] = entity
 			if (useDefaultPersistentCache) {
 				cacheStore.put(entity, isDetailed, persistToDisk = true)
-				dao.upsert(entity)
+				safeUpsertRecap(dao, entity)
 			}
 			return@withContext entity
 		}
@@ -320,7 +396,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 		)
 		depthMemoryCache[memKey] = fallbackEntity
 		if (useDefaultPersistentCache && (existing == null || !existing.isAiGenerated || isStaleDeletedLocalLabel(existing.engineUsed))) {
-			dao.upsert(fallbackEntity)
+			safeUpsertRecap(dao, fallbackEntity)
 		}
 		fallbackEntity
 	}
@@ -412,7 +488,103 @@ class WhereWasIRecapUseCase @Inject constructor(
 			}
 		}.getOrNull().orEmpty()
 		if (html.isBlank()) return ""
-		return htmlToPlain(html).take(maxChars)
+		val plain = htmlToPlain(html)
+		if (plain.length <= maxChars) return plain
+		val headLen = (maxChars * 3 / 10).coerceAtLeast(80)
+		val tailLen = (maxChars - headLen - 7).coerceAtLeast(120)
+		return "${plain.take(headLen)} [...] ${plain.takeLast(tailLen)}"
+	}
+
+	private fun isInformativeChapterTitle(chapter: MangaChapter): Boolean {
+		val title = chapter.title?.trim().orEmpty()
+		if (title.isEmpty()) return false
+		return !GENERIC_NUMBERED_CHAPTER_REGEX.matches(title)
+	}
+
+	private fun formatMilestoneLabel(chapter: MangaChapter): String {
+		val chNum = if (chapter.number > 0f) {
+			if (chapter.number % 1f == 0f) chapter.number.toInt().toString() else chapter.number.toString()
+		} else {
+			""
+		}
+		val volPrefix = if (chapter.volume > 0) "Vol.${chapter.volume} " else ""
+		val cleanTitle = chapter.title?.trim()?.takeIf { it.isNotEmpty() }
+		return when {
+			cleanTitle != null && chNum.isNotEmpty() && !cleanTitle.contains("Chapter $chNum", ignoreCase = true) ->
+				"${volPrefix}Ch.$chNum ($cleanTitle)"
+			cleanTitle != null -> "$volPrefix$cleanTitle"
+			chNum.isNotEmpty() -> "${volPrefix}Ch.$chNum"
+			else -> "Chapter"
+		}
+	}
+
+	private fun sampleReadMilestones(
+		readChapters: List<MangaChapter>,
+		maxItems: Int,
+	): List<MangaChapter> {
+		if (readChapters.size <= maxItems) return readChapters
+		val selectedIndices = linkedSetOf<Int>()
+		selectedIndices += 0
+		val recentCount = (maxItems / 2).coerceIn(3, 6)
+		val tailStart = (readChapters.size - recentCount).coerceAtLeast(1)
+		// Volume transitions and informative chapter titles in the middle
+		var lastVol = readChapters.first().volume
+		for (i in 1 until tailStart) {
+			val ch = readChapters[i]
+			if (selectedIndices.size >= maxItems - recentCount) break
+			val volChanged = ch.volume > 0 && ch.volume != lastVol
+			if (volChanged) lastVol = ch.volume
+			if (volChanged || isInformativeChapterTitle(ch)) {
+				selectedIndices += i
+			}
+		}
+		// Fill remaining middle slots evenly if needed
+		if (selectedIndices.size < maxItems - recentCount && tailStart > 2) {
+			val step = ((tailStart - 1) / ((maxItems - recentCount - selectedIndices.size) + 1)).coerceAtLeast(1)
+			var idx = step
+			while (idx < tailStart && selectedIndices.size < maxItems - recentCount) {
+				selectedIndices += idx
+				idx += step
+			}
+		}
+		for (i in tailStart until readChapters.size) {
+			selectedIndices += i
+		}
+		return selectedIndices.sorted().map { readChapters[it] }
+	}
+
+	private fun buildCheckpointMeta(
+		lastReadChapterTitle: String,
+		currentChapter: MangaChapter?,
+		readCount: Int,
+		totalCount: Int,
+		historyPage: Int?,
+		historyPercent: Float?,
+		historyUpdatedAt: Long?,
+	): String = buildString {
+		if (currentChapter != null && currentChapter.volume > 0) {
+			append("Vol. ${currentChapter.volume}, ")
+		}
+		append(lastReadChapterTitle)
+		if (totalCount > 0) {
+			append(" ($readCount/$totalCount chapters read)")
+		} else if (readCount > 0) {
+			append(" ($readCount chapters read)")
+		}
+		if (historyPage != null && historyPage >= 0) {
+			append(" | Page ${historyPage + 1}")
+		}
+		if (historyPercent != null && historyPercent > 0f) {
+			append(" (${(historyPercent * 100f).toInt().coerceIn(0, 100)}% through chapter)")
+		}
+		if (historyUpdatedAt != null && historyUpdatedAt > 0L) {
+			val daysAgo = ((System.currentTimeMillis() - historyUpdatedAt) / 86_400_000L).coerceAtLeast(0L)
+			when {
+				daysAgo == 0L -> append(" | Last read today")
+				daysAgo == 1L -> append(" | Paused 1 day ago")
+				else -> append(" | Paused $daysAgo days ago")
+			}
+		}
 	}
 
 	private fun htmlToPlain(raw: String): String {
@@ -438,6 +610,7 @@ class WhereWasIRecapUseCase @Inject constructor(
 		currentChapter: MangaChapter?,
 		lastReadChapterTitle: String,
 		cleanChapterLabels: List<String>,
+		characterRoster: List<String>,
 		novelExcerpt: String,
 	): String {
 		val title = manga.title.trim().ifEmpty { "this series" }
@@ -452,53 +625,52 @@ class WhereWasIRecapUseCase @Inject constructor(
 		return buildString(MIN_RECAP_INPUT_CHARS + 240) {
 			when {
 				authors.isNotEmpty() && genrePhrase.isNotEmpty() ->
-					append("\"$title\", created by $authors, unfolds as a serialized $genrePhrase story. ")
+					append("\"$title\", created by $authors, is a serialized $genrePhrase story. ")
 				authors.isNotEmpty() ->
-					append("\"$title\", created by $authors, unfolds as an ongoing serialized chronicle of conflict and discovery. ")
+					append("\"$title\", created by $authors, is a serialized story. ")
 				genrePhrase.isNotEmpty() ->
-					append("\"$title\" unfolds as a serialized $genrePhrase chronicle following its central cast through interconnected arcs. ")
+					append("\"$title\" is a serialized $genrePhrase story. ")
 				else ->
-					append("\"$title\" unfolds as an ongoing serialized story following its central characters through escalating trials and shifting alliances. ")
+					append("\"$title\" is an ongoing serialized story. ")
+			}
+
+			if (characterRoster.isNotEmpty()) {
+				append("Key characters include ${characterRoster.take(8).joinToString(", ")}. ")
 			}
 
 			if (premisePlain.isNotBlank()) {
 				append(premisePlain)
 				if (premisePlain.last() !in ".!?") append('.')
 				append(' ')
-			} else {
-				append(
-					"From its opening chapters, the narrative introduces a richly drawn setting where personal ambitions, " +
-						"loyalties, and buried histories collide across every stage of the journey. ",
-				)
 			}
 
 			if (currentChapter != null) {
-				append("Across the chronicle so far, the narrative has advanced through Chapter $readCount")
+				append("The reader has read $readCount")
 				if (totalCount > 0) append(" of $totalCount")
-				append(", reaching $lastReadChapterTitle. ")
+				append(" chapters, pausing at $lastReadChapterTitle. ")
 				if (cleanChapterLabels.size > 1) {
-					val earlier = cleanChapterLabels.dropLast(1).takeLast(6).joinToString(", ")
-					append("The chapters leading directly to this point move through $earlier before arriving at ${cleanChapterLabels.last()}. ")
+					val earlier = cleanChapterLabels.dropLast(1).joinToString(", ")
+					append("Read milestones leading to this checkpoint include $earlier before arriving at ${cleanChapterLabels.last()}. ")
 				}
 			} else {
-				append("At the opening threshold")
-				if (totalCount > 0) append(" of its $totalCount recorded chapters")
-				append(", the story establishes its core cast, initial tensions, and immediate stakes around $lastReadChapterTitle. ")
+				append("No chapters have been read yet")
+				if (totalCount > 0) append(" out of $totalCount available chapters")
+				append(" around $lastReadChapterTitle. ")
 			}
 
 			if (novelExcerpt.isNotBlank()) {
-				append("Within $lastReadChapterTitle, the scene continues as follows: ")
+				append("Within $lastReadChapterTitle, the text reads: ")
 				append(novelExcerpt)
 				if (novelExcerpt.last() !in ".!?\"") append('.')
 				append(' ')
 			}
 
-			val narrativeBridges = listOf(
-				"Along the way, early turning points shape the bonds and rivalries among the central figures, grounding each confrontation in the choices made during the opening arcs.",
-				"Every milestone leading up to $lastReadChapterTitle sharpens the central conflict of \"$title\", leaving alliances tested and immediate questions hanging in the balance as the chapter concludes.",
-				"At this point in \"$title\", the hard-won progress up to $lastReadChapterTitle anchors the cast at a pivotal crossroads before the next stage of the story begins.",
+			// Only pad if still below ML Kit Summarizer's minimum length threshold
+			val fallbackBridges = listOf(
+				"The summary should highlight the established setting, named characters, and the immediate checkpoint at $lastReadChapterTitle without spoiling unread chapters.",
+				"Focus on concrete story developments recorded across the read chapters of \"$title\" up to $lastReadChapterTitle.",
 			)
-			for (bridge in narrativeBridges) {
+			for (bridge in fallbackBridges) {
 				if (length >= MIN_RECAP_INPUT_CHARS) break
 				append(bridge)
 				append(' ')
@@ -509,12 +681,19 @@ class WhereWasIRecapUseCase @Inject constructor(
 	private companion object {
 		const val ENGINE_READING_TRAIL = "Reading Trail (Local)"
 		const val MIN_RECAP_INPUT_CHARS = 560
-		const val MAX_BRIEF_PREMISE_CHARS = 550
-		const val MAX_DETAILED_PREMISE_CHARS = 1600
+		const val MAX_BRIEF_PREMISE_CHARS = 450
+		const val MAX_DETAILED_PREMISE_CHARS = 1200
 		const val MAX_BRIEF_CHAPTER_TITLES = 6
 		const val MAX_DETAILED_CHAPTER_TITLES = 20
 		const val MAX_BRIEF_EXCERPT_CHARS = 400
-		const val MAX_DETAILED_EXCERPT_CHARS = 1800
+		const val MAX_DETAILED_EXCERPT_CHARS = 1400
+		const val ROSTER_FETCH_TIMEOUT_MS = 2_500L
+		const val RECAP_BRIEF_TIMEOUT_MS = 35_000L
+		const val RECAP_DETAILED_TIMEOUT_MS = 55_000L
+		val GENERIC_NUMBERED_CHAPTER_REGEX = Regex(
+			"""^(?:vol\.?\s*\d+\s*[-:.,]?\s*)?(?:chapter|chap\.?|ch\.?|episode|ep\.?|part|#)?\s*\d+(?:\.\d+)?(?:\s*[-:]\s*)?$""",
+			RegexOption.IGNORE_CASE,
+		)
 		val SCRIPT_STYLE_REGEX = Regex("(?is)<(head|style|script|title)[^>]*>.*?</\\1>")
 		val WHITESPACE_REGEX = Regex("\\s+")
 	}

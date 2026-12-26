@@ -1,5 +1,6 @@
 package org.nemuri.app.ui.enhance
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -32,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -42,7 +47,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.koitharu.kotatsu.ai.domain.SemanticPairResult
 import org.koitharu.kotatsu.ai.domain.SemanticVerdict
+import org.koitharu.kotatsu.core.model.isLocal
 import org.koitharu.kotatsu.core.prefs.DuplicateWinnerStrategy
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.nemuri.app.navigation.MangaTransferCache
@@ -72,6 +78,7 @@ fun DuplicateScannerScreen(
 	viewModel: DuplicateScannerViewModel = viewModel(),
 ) {
 	val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+	var isStrategyExpanded by rememberSaveable { mutableStateOf(false) }
 	val shownPairs = when (uiState.activeBucket) {
 		DuplicateConfidenceBucket.EXACT_DUPLICATES -> uiState.exactPairs
 		DuplicateConfidenceBucket.EDITIONS_VARIANTS -> uiState.editionVariantPairs
@@ -98,7 +105,7 @@ fun DuplicateScannerScreen(
 				}
 			}
 		},
-	) {
+	) { innerPadding ->
 		Column(modifier = Modifier.fillMaxSize()) {
 			// 3 Filter Tabs: Exact Duplicates | Editions & Variants | Needs Review
 			Row(
@@ -127,110 +134,72 @@ fun DuplicateScannerScreen(
 				)
 			}
 
-			// Primary Winner Strategy + Check & Swap on Add + Reset Ignored Pairs
-			Surface(
-				color = NemuriTheme.colors.card,
-				shape = NemuriTheme.shape(14.dp),
-				border = BorderStroke(1.dp, NemuriTheme.colors.border),
-				modifier = Modifier
-					.fillMaxWidth()
-					.padding(horizontal = 16.dp, vertical = 4.dp),
-			) {
-				Column(
-					modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-					verticalArrangement = Arrangement.spacedBy(8.dp),
+			if (uiState.isMerging && uiState.batchMergeTotal > 0) {
+				Surface(
+					color = NemuriTheme.colors.tealContainer.copy(alpha = 0.45f),
+					modifier = Modifier.fillMaxWidth(),
+				) {
+					Column(
+						modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+						verticalArrangement = Arrangement.spacedBy(6.dp),
+					) {
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.SpaceBetween,
+						) {
+							Text(
+								text = "Consolidating ${uiState.batchMergeDone}/${uiState.batchMergeTotal} duplicate pair(s)…",
+								style = MaterialTheme.typography.labelMedium,
+								fontWeight = FontWeight.SemiBold,
+								color = NemuriTheme.colors.cyan,
+							)
+							TextButton(onClick = viewModel::cancelRunningBatchMerge) {
+								Text("Stop", color = NemuriTheme.colors.danger)
+							}
+						}
+						LinearProgressIndicator(
+							progress = { (uiState.batchMergeDone.toFloat() / uiState.batchMergeTotal.coerceAtLeast(1)).coerceIn(0f, 1f) },
+							color = NemuriTheme.colors.cyan,
+							trackColor = NemuriTheme.colors.surfaceElevated,
+							modifier = Modifier.fillMaxWidth(),
+						)
+					}
+				}
+			}
+
+			uiState.lastIgnoredPair?.let { ignored ->
+				Surface(
+					color = NemuriTheme.colors.surfaceElevated,
+					border = BorderStroke(1.dp, NemuriTheme.colors.border),
+					shape = NemuriTheme.shape(10.dp),
+					modifier = Modifier
+						.fillMaxWidth()
+						.padding(horizontal = 16.dp, vertical = 4.dp),
 				) {
 					Row(
-						modifier = Modifier.fillMaxWidth(),
+						modifier = Modifier
+							.fillMaxWidth()
+							.padding(horizontal = 12.dp, vertical = 4.dp),
 						verticalAlignment = Alignment.CenterVertically,
 						horizontalArrangement = Arrangement.SpaceBetween,
 					) {
 						Text(
-							text = "PRIMARY WINNER STRATEGY (★ WINNER)",
-							style = MaterialTheme.typography.labelSmall,
-							fontWeight = FontWeight.Bold,
-							color = NemuriTheme.colors.cyan,
+							text = "Ignored “${ignored.first.manga.title}”",
+							style = MaterialTheme.typography.labelMedium,
+							color = NemuriTheme.colors.textSecondary,
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
+							modifier = Modifier.weight(1f),
 						)
-						if (uiState.ignoredPairsCount > 0) {
-							TextButton(
-								onClick = viewModel::resetIgnoredPairs,
-								contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-							) {
-								Text(
-									text = "Reset Ignored Pairs (${uiState.ignoredPairsCount})",
-									style = MaterialTheme.typography.labelSmall,
-									color = NemuriTheme.colors.amber,
-								)
+						Row(verticalAlignment = Alignment.CenterVertically) {
+							TextButton(onClick = viewModel::undoLastIgnore) {
+								Text("Undo", color = NemuriTheme.colors.cyan)
+							}
+							TextButton(onClick = viewModel::dismissUndoIgnoreBanner) {
+								Text("Dismiss", color = NemuriTheme.colors.textMuted)
 							}
 						}
-					}
-
-					Row(
-						modifier = Modifier
-							.fillMaxWidth()
-							.horizontalScroll(rememberScrollState()),
-						horizontalArrangement = Arrangement.spacedBy(6.dp),
-					) {
-						DuplicateWinnerStrategy.entries.forEach { strategy ->
-							val selected = uiState.winnerStrategy == strategy
-							Surface(
-								color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
-								shape = NemuriTheme.pillShape(),
-								border = BorderStroke(
-									1.dp,
-									if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
-								),
-								modifier = Modifier
-									.clip(NemuriTheme.pillShape())
-									.clickable { viewModel.setWinnerStrategy(strategy) },
-							) {
-								Row(
-									modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-									verticalAlignment = Alignment.CenterVertically,
-									horizontalArrangement = Arrangement.spacedBy(4.dp),
-								) {
-									if (selected) {
-										Icon(
-											imageVector = Icons.Default.Check,
-											contentDescription = null,
-											tint = NemuriTheme.colors.cyan,
-											modifier = Modifier.size(13.dp),
-										)
-									}
-									Text(
-										text = strategy.shortLabel,
-										style = MaterialTheme.typography.labelSmall,
-										color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
-									)
-								}
-							}
-						}
-					}
-
-					HorizontalDivider(color = NemuriTheme.colors.border.copy(alpha = 0.6f))
-
-					Row(
-						modifier = Modifier.fillMaxWidth(),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.SpaceBetween,
-					) {
-						Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-							Text(
-								text = "Check & Swap on Add",
-								style = MaterialTheme.typography.labelLarge,
-								color = NemuriTheme.colors.textPrimary,
-							)
-							Text(
-								text = "Warn before adding existing series and rank ★ Winner automatically",
-								style = MaterialTheme.typography.labelSmall,
-								color = NemuriTheme.colors.textMuted,
-							)
-						}
-						Switch(
-							checked = uiState.isCheckOnAddEnabled,
-							onCheckedChange = viewModel::setCheckOnAddEnabled,
-							colors = SwitchDefaults.colors(checkedTrackColor = NemuriTheme.colors.cyan),
-						)
 					}
 				}
 			}
@@ -252,16 +221,150 @@ fun DuplicateScannerScreen(
 							DuplicateConfidenceBucket.NEEDS_REVIEW ->
 								"No fuzzy title matches requiring manual or AI review."
 						},
+						actionLabel = if (uiState.ignoredPairsCount > 0) "Reset Ignored (${uiState.ignoredPairsCount})" else null,
+						onAction = if (uiState.ignoredPairsCount > 0) viewModel::resetIgnoredPairs else null,
 					)
 				}
 
 				else -> LazyColumn(
 					modifier = Modifier.fillMaxSize(),
-					contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
+					contentPadding = PaddingValues(
+						start = 16.dp,
+						end = 16.dp,
+						top = 4.dp,
+						bottom = 24.dp + innerPadding.calculateBottomPadding(),
+					),
 					verticalArrangement = Arrangement.spacedBy(12.dp),
 				) {
+					item(key = "strategy_settings_header") {
+						Surface(
+							color = NemuriTheme.colors.card,
+							shape = NemuriTheme.shape(14.dp),
+							border = BorderStroke(1.dp, NemuriTheme.colors.border),
+							modifier = Modifier.fillMaxWidth(),
+						) {
+							Column(
+								modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+								verticalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								Row(
+									modifier = Modifier
+										.fillMaxWidth()
+										.clickable { isStrategyExpanded = !isStrategyExpanded },
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.SpaceBetween,
+								) {
+									Column(modifier = Modifier.weight(1f)) {
+										Text(
+											text = "WINNER STRATEGY: ${uiState.winnerStrategy.shortLabel.uppercase()}",
+											style = MaterialTheme.typography.labelSmall,
+											fontWeight = FontWeight.Bold,
+											color = NemuriTheme.colors.cyan,
+										)
+										Text(
+											text = if (uiState.isCheckOnAddEnabled) "Check on Add: On" else "Check on Add: Off",
+											style = MaterialTheme.typography.labelSmall,
+											color = NemuriTheme.colors.textMuted,
+										)
+									}
+									Row(verticalAlignment = Alignment.CenterVertically) {
+										if (uiState.ignoredPairsCount > 0) {
+											TextButton(
+												onClick = viewModel::resetIgnoredPairs,
+												contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+											) {
+												Text(
+													text = "Reset Ignored (${uiState.ignoredPairsCount})",
+													style = MaterialTheme.typography.labelSmall,
+													color = NemuriTheme.colors.amber,
+												)
+											}
+										}
+										Icon(
+											imageVector = if (isStrategyExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+											contentDescription = if (isStrategyExpanded) "Collapse strategy options" else "Expand strategy options",
+											tint = NemuriTheme.colors.textSecondary,
+										)
+									}
+								}
+
+								AnimatedVisibility(visible = isStrategyExpanded) {
+									Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+										Row(
+											modifier = Modifier
+												.fillMaxWidth()
+												.horizontalScroll(rememberScrollState()),
+											horizontalArrangement = Arrangement.spacedBy(6.dp),
+										) {
+											DuplicateWinnerStrategy.entries.forEach { strategy ->
+												val selected = uiState.winnerStrategy == strategy
+												Surface(
+													color = if (selected) NemuriTheme.colors.tealContainer else NemuriTheme.colors.surfaceElevated,
+													shape = NemuriTheme.pillShape(),
+													border = BorderStroke(
+														1.dp,
+														if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+													),
+													modifier = Modifier
+														.clip(NemuriTheme.pillShape())
+														.clickable { viewModel.setWinnerStrategy(strategy) },
+												) {
+													Row(
+														modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+														verticalAlignment = Alignment.CenterVertically,
+														horizontalArrangement = Arrangement.spacedBy(4.dp),
+													) {
+														if (selected) {
+															Icon(
+																imageVector = Icons.Default.Check,
+																contentDescription = null,
+																tint = NemuriTheme.colors.cyan,
+																modifier = Modifier.size(13.dp),
+															)
+														}
+														Text(
+															text = strategy.shortLabel,
+															style = MaterialTheme.typography.labelSmall,
+															color = if (selected) NemuriTheme.colors.cyan else NemuriTheme.colors.textSecondary,
+														)
+													}
+												}
+											}
+										}
+
+										HorizontalDivider(color = NemuriTheme.colors.border.copy(alpha = 0.6f))
+
+										Row(
+											modifier = Modifier.fillMaxWidth(),
+											verticalAlignment = Alignment.CenterVertically,
+											horizontalArrangement = Arrangement.SpaceBetween,
+										) {
+											Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+												Text(
+													text = "Check & Swap on Add",
+													style = MaterialTheme.typography.labelLarge,
+													color = NemuriTheme.colors.textPrimary,
+												)
+												Text(
+													text = "Warn before adding existing series and rank ★ Winner automatically",
+													style = MaterialTheme.typography.labelSmall,
+													color = NemuriTheme.colors.textMuted,
+												)
+											}
+											Switch(
+												checked = uiState.isCheckOnAddEnabled,
+												onCheckedChange = viewModel::setCheckOnAddEnabled,
+												colors = SwitchDefaults.colors(checkedTrackColor = NemuriTheme.colors.cyan),
+											)
+										}
+									}
+								}
+							}
+						}
+					}
+
 					if (uiState.activeBucket == DuplicateConfidenceBucket.EXACT_DUPLICATES) {
-						item {
+						item(key = "exact_batch_bar") {
 							Surface(
 								color = NemuriTheme.colors.surfaceElevated,
 								shape = NemuriTheme.shape(12.dp),
@@ -276,20 +379,22 @@ fun DuplicateScannerScreen(
 									verticalAlignment = Alignment.CenterVertically,
 								) {
 									val selectedCount = uiState.selectedBatchKeys.size
+									val selectableCount = uiState.selectableExactCount
+									val allSelected = selectableCount > 0 && selectedCount >= selectableCount
 									Row(
 										verticalAlignment = Alignment.CenterVertically,
 										horizontalArrangement = Arrangement.spacedBy(6.dp),
 									) {
 										TextButton(
-											onClick = if (selectedCount == shownPairs.size) {
+											onClick = if (allSelected) {
 												viewModel::clearBatchSelection
 											} else {
 												viewModel::selectAllExactPairs
 											},
-											enabled = !uiState.isMerging,
+											enabled = !uiState.isMerging && selectableCount > 0,
 										) {
 											Text(
-												text = if (selectedCount == shownPairs.size) "Clear Selection" else "Select All Exact",
+												text = if (allSelected) "Clear Selection" else "Select All Exact",
 												color = NemuriTheme.colors.cyan,
 											)
 										}
@@ -396,7 +501,10 @@ fun DuplicateScannerScreen(
 					}
 
 					items(shownPairs, key = { it.key }) { pair ->
-						val allowBatchSelect = uiState.activeBucket == DuplicateConfidenceBucket.EXACT_DUPLICATES && !pair.isEditionVariant
+						val allowBatchSelect = uiState.activeBucket == DuplicateConfidenceBucket.EXACT_DUPLICATES &&
+							!pair.isEditionVariant &&
+							!pair.first.manga.source.isLocal &&
+							!pair.second.manga.source.isLocal
 						DuplicatePairCard(
 							pair = pair,
 							enabled = !uiState.isMerging,
@@ -422,7 +530,9 @@ fun DuplicateScannerScreen(
 	}
 
 	uiState.pendingMerge?.let { pending ->
-		var copyProgress by remember(pending) { mutableStateOf(true) }
+		var copyProgress by rememberSaveable(pending.pair.key, pending.keepFirst) {
+			mutableStateOf(uiState.defaultMigrateProgress)
+		}
 		val keep = if (pending.keepFirst) pending.pair.first else pending.pair.second
 		val discard = if (pending.keepFirst) pending.pair.second else pending.pair.first
 
@@ -483,7 +593,7 @@ fun DuplicateScannerScreen(
 	}
 
 	if (uiState.showBatchMergeConfirm) {
-		var batchCopyProgress by remember { mutableStateOf(true) }
+		var batchCopyProgress by rememberSaveable { mutableStateOf(uiState.defaultMigrateProgress) }
 		val count = uiState.selectedBatchKeys.size
 		AlertDialog(
 			onDismissRequest = viewModel::cancelBatchMerge,
@@ -612,6 +722,7 @@ private fun DuplicatePairCard(
 				Row(
 					verticalAlignment = Alignment.CenterVertically,
 					horizontalArrangement = Arrangement.spacedBy(6.dp),
+					modifier = Modifier.weight(1f, fill = false),
 				) {
 					if (allowBatchCheckbox) {
 						Checkbox(
@@ -622,7 +733,7 @@ private fun DuplicatePairCard(
 								checkedColor = NemuriTheme.colors.cyan,
 								checkmarkColor = NemuriTheme.colors.onCyan,
 							),
-							modifier = Modifier.size(22.dp),
+							modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
 						)
 					}
 					Surface(
@@ -753,6 +864,8 @@ private fun DuplicateSideRow(
 		MangaCoverImage(
 			manga = entry.manga,
 			coverUrl = entry.manga.coverUrl,
+			targetWidthPx = 160,
+			targetHeightPx = 224,
 			modifier = Modifier
 				.size(width = 44.dp, height = 62.dp)
 				.clip(NemuriTheme.shape(8.dp)),
@@ -803,13 +916,26 @@ private fun DuplicateSideRow(
 						)
 					}
 				}
+				if (entry.hasLocalDownloads && !entry.manga.source.isLocal) {
+					Surface(
+						color = NemuriTheme.colors.tealContainer.copy(alpha = 0.7f),
+						shape = NemuriTheme.shape(6.dp),
+					) {
+						Text(
+							text = "Downloaded",
+							style = MaterialTheme.typography.labelSmall,
+							color = NemuriTheme.colors.cyan,
+							modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+						)
+					}
+				}
 				if (!entry.isSourceHealthy) {
 					Surface(
 						color = NemuriTheme.colors.amber.copy(alpha = 0.16f),
 						shape = NemuriTheme.shape(6.dp),
 					) {
 						Text(
-							text = "Broken Source",
+							text = if (entry.isSourceBroken) "Broken Source" else "Disabled Source",
 							style = MaterialTheme.typography.labelSmall,
 							color = NemuriTheme.colors.amber,
 							modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -824,6 +950,15 @@ private fun DuplicateSideRow(
 				maxLines = 2,
 				overflow = TextOverflow.Ellipsis,
 			)
+			if (entry.manga.authors.isNotEmpty()) {
+				Text(
+					text = entry.manga.authors.joinToString(),
+					style = MaterialTheme.typography.labelSmall,
+					color = NemuriTheme.colors.textSecondary,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+				)
+			}
 			Text(
 				text = buildString {
 					append(entry.sourceTitle)

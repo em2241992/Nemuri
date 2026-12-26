@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.text.format.DateUtils
+import android.util.LruCache
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -40,6 +41,7 @@ import androidx.appcompat.R as appcompatR
 private const val CHANNEL_ID_DEFAULT = "download"
 private const val CHANNEL_ID_SILENT = "download_bg"
 private const val GROUP_ID = "downloads"
+private const val MAX_CACHED_COVERS = 12
 
 class DownloadNotificationFactory @AssistedInject constructor(
 	@LocalizedAppContext private val context: Context,
@@ -49,7 +51,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 	@Assisted val isSilent: Boolean,
 ) {
 
-	private val covers = HashMap<Manga, Drawable>() // TODO cache
+	private val covers = LruCache<Long, Drawable>(MAX_CACHED_COVERS)
 	private val builder = NotificationCompat.Builder(context, if (isSilent) CHANNEL_ID_SILENT else CHANNEL_ID_DEFAULT)
 	private val mutex = Mutex()
 
@@ -154,7 +156,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 				builder.setWhen(System.currentTimeMillis())
 			}
 
-			state.isStopped -> {
+			state.isStopped || state.isQueued -> {
 				builder.setProgress(0, 0, false)
 				builder.setContentText(context.getString(R.string.queued))
 				builder.setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -209,7 +211,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 			}
 
 			else -> {
-				builder.setProgress(state.max, state.progress, false)
+				builder.setProgress(state.max, state.progress, state.isIndeterminate || state.max <= 0)
 				builder.setContentText(getProgressString(state.percent, state.eta, state.isStuck))
 				builder.setCategory(NotificationCompat.CATEGORY_PROGRESS)
 				builder.setStyle(null)
@@ -256,7 +258,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 		false,
 	)
 
-	private suspend fun getCover(manga: Manga) = covers[manga] ?: run {
+	private suspend fun getCover(manga: Manga) = covers.get(manga.id) ?: run {
 		runCatchingCancellable {
 			coil.execute(
 				ImageRequest.Builder(context)
@@ -268,7 +270,7 @@ class DownloadNotificationFactory @AssistedInject constructor(
 					.build(),
 			).getDrawableOrThrow()
 		}.onSuccess {
-			covers[manga] = it
+			covers.put(manga.id, it)
 		}.onFailure {
 			it.printStackTraceDebug()
 		}.getOrNull()

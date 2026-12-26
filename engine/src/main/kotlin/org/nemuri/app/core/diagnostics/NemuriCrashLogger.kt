@@ -24,6 +24,21 @@ object NemuriCrashLogger {
 		val fullReport: String,
 	)
 
+	private val SENSITIVE_QUERY_REGEX = Regex(
+		"""(?i)([?&](?:api[_-]?key|key|token|access[_-]?token|refresh[_-]?token|password|passwd|secret|auth|code|session)=)([^&\s"']+)""",
+	)
+	private val SENSITIVE_HEADER_REGEX = Regex(
+		"""(?i)((?:Authorization|Bearer|X-Api-Key|Cookie|Set-Cookie)\s*[:=]\s*)([^\r\n"']+)""",
+	)
+	private val TOKEN_REGEX = Regex(
+		"""\b(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{20,})\b""",
+	)
+
+	fun redactSensitive(raw: String): String = raw
+		.replace(SENSITIVE_QUERY_REGEX, "$1[REDACTED]")
+		.replace(SENSITIVE_HEADER_REGEX, "$1[REDACTED]")
+		.replace(TOKEN_REGEX, "[REDACTED_TOKEN]")
+
 	fun install(
 		context: Context,
 		versionName: String,
@@ -64,7 +79,7 @@ object NemuriCrashLogger {
 		targetFile.parentFile?.mkdirs()
 		val rootCause = generateSequence(throwable) { it.cause }.last()
 		val excName = throwable::class.java.simpleName.ifBlank { throwable::class.java.name }
-		val excMsg = throwable.message?.replace('\n', ' ')?.trim().orEmpty()
+		val excMsg = redactSensitive(throwable.message?.replace('\n', ' ')?.trim().orEmpty())
 		val summaryLine = if (excMsg.isNotEmpty()) "$excName: $excMsg" else excName
 		val isoTime = DateTimeFormatter.ISO_OFFSET_DATE_TIME
 			.withZone(ZoneOffset.UTC)
@@ -81,16 +96,16 @@ object NemuriCrashLogger {
 			appendLine("Stack trace (top $MAX_STACK_FRAMES frames):")
 			throwable.stackTrace.take(MAX_STACK_FRAMES).forEach { frame ->
 				append("\tat ")
-				appendLine(frame.toString())
+				appendLine(redactSensitive(frame.toString()))
 			}
 			if (rootCause !== throwable) {
 				val causeName = rootCause::class.java.simpleName.ifBlank { rootCause::class.java.name }
-				val causeMsg = rootCause.message?.replace('\n', ' ')?.trim().orEmpty()
+				val causeMsg = redactSensitive(rootCause.message?.replace('\n', ' ')?.trim().orEmpty())
 				appendLine()
 				appendLine(if (causeMsg.isNotEmpty()) "Caused by: $causeName: $causeMsg" else "Caused by: $causeName")
 				rootCause.stackTrace.take(MAX_STACK_FRAMES).forEach { frame ->
 					append("\tat ")
-					appendLine(frame.toString())
+					appendLine(redactSensitive(frame.toString()))
 				}
 			}
 		}.take(MAX_REPORT_CHARS)

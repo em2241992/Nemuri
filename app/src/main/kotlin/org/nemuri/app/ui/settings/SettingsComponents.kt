@@ -10,28 +10,32 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import org.nemuri.app.ui.components.NemuriSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -44,7 +48,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.nemuri.app.ui.components.NemuriCenteredDialog
 import org.nemuri.app.ui.theme.NemuriTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -57,11 +64,11 @@ fun SettingsScaffold(
 	actions: @Composable RowScope.() -> Unit = {},
 	content: @Composable (PaddingValues) -> Unit,
 ) {
+	val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 	Column(
 		modifier = Modifier
 			.fillMaxSize()
-			.statusBarsPadding()
-			.navigationBarsPadding(),
+			.statusBarsPadding(),
 	) {
 		Row(
 			modifier = Modifier
@@ -98,7 +105,14 @@ fun SettingsScaffold(
 		}
 		HorizontalDivider(color = NemuriTheme.colors.border)
 		Box(modifier = Modifier.fillMaxSize()) {
-			content(PaddingValues(horizontal = 16.dp, vertical = 14.dp))
+			content(
+				PaddingValues(
+					start = 16.dp,
+					end = 16.dp,
+					top = 14.dp,
+					bottom = 14.dp + navBottomPadding,
+				),
+			)
 		}
 	}
 }
@@ -112,6 +126,7 @@ fun SettingsLazyPage(
 	actions: @Composable RowScope.() -> Unit = {},
 	content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
+	val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 	SettingsScaffold(
 		title = title,
 		onBack = onBack,
@@ -124,7 +139,7 @@ fun SettingsLazyPage(
 				start = 16.dp,
 				end = 16.dp,
 				top = innerPadding.calculateTopPadding(),
-				bottom = bottomPadding,
+				bottom = bottomPadding + navBottom,
 			),
 			verticalArrangement = Arrangement.spacedBy(16.dp),
 			content = content,
@@ -142,14 +157,18 @@ fun SettingsGroupCard(
 			Text(
 				text = title.uppercase(Locale.ROOT),
 				style = MaterialTheme.typography.labelSmall,
-				color = NemuriTheme.colors.textDim,
+				letterSpacing = 0.8.sp,
+				color = NemuriTheme.colors.textMuted,
 				modifier = Modifier.padding(horizontal = 4.dp),
 			)
 		}
 		Surface(
 			color = NemuriTheme.colors.card,
 			shape = NemuriTheme.shapes.cardShape,
-			border = BorderStroke(1.dp, NemuriTheme.colors.border),
+			border = BorderStroke(
+				1.dp,
+				if (NemuriTheme.isSharpTacticalGeometry) NemuriTheme.colors.border else NemuriTheme.colors.border.copy(alpha = 0.45f),
+			),
 			modifier = Modifier.fillMaxWidth(),
 		) {
 			Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -158,10 +177,10 @@ fun SettingsGroupCard(
 }
 
 @Composable
-fun SettingsRowDivider() {
+fun SettingsRowDivider(startIndent: Dp = 16.dp) {
 	HorizontalDivider(
-		color = NemuriTheme.colors.border.copy(alpha = 0.65f),
-		modifier = Modifier.padding(horizontal = 16.dp),
+		color = NemuriTheme.colors.border.copy(alpha = 0.55f),
+		modifier = Modifier.padding(start = startIndent, end = 16.dp),
 	)
 }
 
@@ -431,7 +450,7 @@ fun SettingsSliderRow(
 			)
 		}
 		Spacer(Modifier.height(4.dp))
-		Slider(
+		NemuriSlider(
 			value = value,
 			onValueChange = onValueChange,
 			valueRange = valueRange,
@@ -453,52 +472,60 @@ fun <T> SettingsOptionDialog(
 	onSelect: (T) -> Unit,
 	onDismiss: () -> Unit,
 ) {
-	AlertDialog(
-		onDismissRequest = onDismiss,
-		containerColor = NemuriTheme.colors.sheet,
-		titleContentColor = NemuriTheme.colors.textPrimary,
-		title = { Text(title) },
-		text = {
-			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-				options.forEach { (option, label) ->
-					val isSelected = option == selected
-					Row(
-						modifier = Modifier
-							.fillMaxWidth()
-							.clickable {
-								onSelect(option)
-								onDismiss()
-							}
-							.padding(vertical = 8.dp, horizontal = 4.dp),
-						verticalAlignment = Alignment.CenterVertically,
-					) {
-						RadioButton(
-							selected = isSelected,
-							onClick = {
-								onSelect(option)
-								onDismiss()
-							},
-							colors = RadioButtonDefaults.colors(
-								selectedColor = NemuriTheme.colors.cyan,
-								unselectedColor = NemuriTheme.colors.textMuted,
-							),
-						)
-						Spacer(Modifier.width(8.dp))
-						Text(
-							text = label,
-							style = MaterialTheme.typography.bodyLarge,
-							color = NemuriTheme.colors.textPrimary,
-						)
-					}
+	NemuriCenteredDialog(
+		title = title,
+		onDismiss = onDismiss,
+		footer = {
+			Row(
+				modifier = Modifier.fillMaxWidth(),
+				horizontalArrangement = Arrangement.End,
+			) {
+				TextButton(onClick = onDismiss) {
+					Text("Close", color = NemuriTheme.colors.cyan)
 				}
 			}
 		},
-		confirmButton = {
-			TextButton(onClick = onDismiss) {
-				Text("Close", color = NemuriTheme.colors.cyan)
+	) {
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.heightIn(max = 380.dp)
+				.verticalScroll(rememberScrollState()),
+			verticalArrangement = Arrangement.spacedBy(4.dp),
+		) {
+			options.forEach { (option, label) ->
+				val isSelected = option == selected
+				Row(
+					modifier = Modifier
+						.fillMaxWidth()
+						.clickable {
+							onSelect(option)
+							onDismiss()
+						}
+						.padding(vertical = 8.dp, horizontal = 4.dp),
+					verticalAlignment = Alignment.CenterVertically,
+				) {
+					RadioButton(
+						selected = isSelected,
+						onClick = {
+							onSelect(option)
+							onDismiss()
+						},
+						colors = RadioButtonDefaults.colors(
+							selectedColor = NemuriTheme.colors.cyan,
+							unselectedColor = NemuriTheme.colors.textMuted,
+						),
+					)
+					Spacer(Modifier.width(8.dp))
+					Text(
+						text = label,
+						style = MaterialTheme.typography.bodyLarge,
+						color = NemuriTheme.colors.textPrimary,
+					)
+				}
 			}
-		},
-	)
+		}
+	}
 }
 
 fun formatByteSize(bytes: Long): String {

@@ -1,20 +1,24 @@
 package org.nemuri.app.ui.settings
 
-import android.net.Uri
 import android.webkit.CookieManager
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil3.ImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.nemuri.app.BuildConfig
 import org.koitharu.kotatsu.core.db.MangaDatabase
 import org.koitharu.kotatsu.core.github.AppUpdateRepository
 import org.koitharu.kotatsu.core.github.AppVersion
@@ -42,7 +46,10 @@ import org.koitharu.kotatsu.core.prefs.TrackerDownloadStrategy
 import org.koitharu.kotatsu.core.prefs.TriStateOption
 import org.koitharu.kotatsu.explore.data.MangaSourcesRepository
 import org.koitharu.kotatsu.local.data.CacheDir
+import org.koitharu.kotatsu.local.data.LocalStorageCache
 import org.koitharu.kotatsu.local.data.LocalStorageManager
+import org.koitharu.kotatsu.local.data.PageCache
+import org.koitharu.kotatsu.local.ui.LocalStorageCleanupWorker
 import org.koitharu.kotatsu.reader.domain.NeuralAccelerator
 import org.koitharu.kotatsu.reader.domain.NeuralModelDownloadState
 import org.koitharu.kotatsu.reader.domain.NeuralUpscaleModelManager
@@ -68,6 +75,7 @@ data class NeuralModelUiItem(
 	val sizeLabel: String,
 )
 
+@Immutable
 data class StorageStats(
 	val isLoading: Boolean = true,
 	val downloadsBytes: Long = 0L,
@@ -80,6 +88,7 @@ data class StorageStats(
 		get() = thumbsBytes + faviconsBytes + pagesBytes
 }
 
+@Immutable
 data class SettingsUiState(
 	// Appearance & Layout Studio
 	val themeMode: Int = AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,
@@ -211,6 +220,8 @@ class SettingsViewModel @Inject constructor(
 	private val pageUpscaleEngine: PageUpscaleEngine,
 	private val appUpdateRepository: AppUpdateRepository,
 	private val sourcesRepository: MangaSourcesRepository,
+	@PageCache private val pageCacheProvider: Provider<LocalStorageCache>,
+	private val imageLoaderProvider: Provider<ImageLoader>,
 	val toastManager: NemuriToastManager,
 ) : ViewModel() {
 
@@ -218,6 +229,7 @@ class SettingsViewModel @Inject constructor(
 	private val schemaVersionFlow = MutableStateFlow(0)
 	private val neuralCacheVersion = MutableStateFlow(0)
 	private val crashLogVersionFlow = MutableStateFlow(0)
+	private val syncVersionFlow = MutableStateFlow(0)
 	private val isCheckingAppUpdateFlow = MutableStateFlow(false)
 	private val appUpdateStatusFlow = MutableStateFlow<String?>(null)
 
@@ -260,7 +272,7 @@ class SettingsViewModel @Inject constructor(
 		combine(
 			upscaleModelManager.downloadState,
 			upscaleModelManager.inventoryVersion,
-			combine(neuralCacheVersion, crashLogVersionFlow) { a, b -> a + b },
+			combine(neuralCacheVersion, crashLogVersionFlow, syncVersionFlow) { a, b, c -> a + b + c },
 			pageUpscaleEngine.activeDelegateLabel,
 			pageUpscaleEngine.cacheBytesFlow,
 		) { dl, _, _, activeLabel, cacheBytes -> Triple(dl, activeLabel, cacheBytes) },
@@ -278,7 +290,7 @@ class SettingsViewModel @Inject constructor(
 				isDownloadable = entry.downloadUrl != null,
 				isDownloaded = file != null,
 				isSelected = selectedNeuralId == entry.id,
-				sizeLabel = if (bytes <= 0L) "Custom" else String.format("%.1f MB", bytes / (1024f * 1024f)),
+				sizeLabel = if (bytes <= 0L) "Custom" else String.format(java.util.Locale.US, "%.1f MB", bytes / (1024f * 1024f)),
 			)
 		}
 		SettingsUiState(
@@ -387,11 +399,15 @@ class SettingsViewModel @Inject constructor(
 			isDownloadingAppUpdate = updateSnap.isDownloading,
 			appUpdateDownloadProgress = updateSnap.progress,
 		)
-	}.stateIn(
+	}.flowOn(Dispatchers.IO).stateIn(
 		scope = viewModelScope,
-		started = SharingStarted.WhileSubscribed(5_000),
+		started = SharingStarted.WhileSubscribed(60_000L),
 		initialValue = SettingsUiState(),
 	)
+
+	fun refreshSyncSnapshot() {
+		syncVersionFlow.update { it + 1 }
+	}
 
 	// Appearance & Layout Studio
 	fun setThemeMode(mode: Int) = settings.setTheme(mode)
@@ -511,94 +527,6 @@ class SettingsViewModel @Inject constructor(
 	fun setReaderZoomButtonsEnabled(enabled: Boolean) {
 		settings.isReaderZoomButtonsEnabled = enabled
 	}
-	fun setReaderShaderPreset(preset: ReaderShaderPreset) {
-		settings.readerShaderMode = preset.key
-		settings.setReaderUpscaleEnabled(
-			preset != ReaderShaderPreset.OFF ||
-				settings.isReaderDescreenEnabled ||
-				settings.isReaderInkLevelsEnabled,
-		)
-	}
-	fun setReaderDescreen(enabled: Boolean) {
-		settings.isReaderDescreenEnabled = enabled
-		settings.setReaderUpscaleEnabled(
-			enabled ||
-				settings.readerShaderMode != ReaderShaderPreset.OFF.key ||
-				settings.isReaderInkLevelsEnabled,
-		)
-	}
-	fun setReaderInkLevels(enabled: Boolean) {
-		settings.isReaderInkLevelsEnabled = enabled
-		settings.setReaderUpscaleEnabled(
-			enabled ||
-				settings.readerShaderMode != ReaderShaderPreset.OFF.key ||
-				settings.isReaderDescreenEnabled,
-		)
-	}
-	fun setReaderShaderStrength(strength: Float) {
-		settings.readerShaderStrength = strength.coerceIn(0.3f, 1.0f)
-	}
-	fun setNeuralUpscaleEnabled(enabled: Boolean) {
-		settings.isNeuralUpscaleEnabled = enabled
-	}
-	fun setNeuralAccelerator(accelerator: NeuralAccelerator) {
-		settings.neuralUpscaleAccelerator = accelerator.key
-	}
-	fun setNeuralPreloadEnabled(enabled: Boolean) {
-		settings.isNeuralPreloadEnabled = enabled
-	}
-	fun selectNeuralModel(modelId: String) {
-		settings.neuralUpscaleModelId = modelId
-		neuralCacheVersion.value += 1
-	}
-	fun downloadNeuralModel(modelId: String) {
-		if (upscaleModelManager.downloadState.value.activeModelId != null) return
-		viewModelScope.launch(Dispatchers.IO) {
-			upscaleModelManager.downloadModel(modelId).onSuccess {
-				if (!settings.isNeuralUpscaleEnabled) {
-					settings.isNeuralUpscaleEnabled = true
-				}
-				neuralCacheVersion.value += 1
-				toastManager.show("Neural upscaler model downloaded")
-			}.onFailure { err ->
-				val msg = err.localizedMessage
-				if (!msg.isNullOrBlank() && !msg.contains("cancel", ignoreCase = true)) {
-					toastManager.show(msg)
-				}
-			}
-		}
-	}
-	fun cancelNeuralDownload() {
-		upscaleModelManager.cancelDownload()
-		toastManager.show("Download cancelled")
-	}
-	fun importNeuralModelUri(uri: Uri) {
-		viewModelScope.launch(Dispatchers.IO) {
-			upscaleModelManager.importModelFromUri(uri).onSuccess {
-				settings.isNeuralUpscaleEnabled = true
-				neuralCacheVersion.value += 1
-				toastManager.show("Custom ONNX upscaler imported")
-			}.onFailure { err ->
-				toastManager.show(err.localizedMessage ?: "Failed to import ONNX file")
-			}
-		}
-	}
-	fun deleteNeuralModel(modelId: String) {
-		viewModelScope.launch(Dispatchers.IO) {
-			if (upscaleModelManager.deleteModel(modelId)) {
-				pageUpscaleEngine.releaseSession()
-				neuralCacheVersion.value += 1
-				toastManager.show("Deleted neural model")
-			}
-		}
-	}
-	fun clearNeuralCache() {
-		viewModelScope.launch(Dispatchers.IO) {
-			pageUpscaleEngine.clearCache()
-			neuralCacheVersion.value += 1
-			toastManager.show("Cleared neural upscale cache")
-		}
-	}
 	fun setEpubTheme(theme: String) {
 		settings.epubTheme = theme
 	}
@@ -620,7 +548,14 @@ class SettingsViewModel @Inject constructor(
 	fun setMeteredNetwork(option: TriStateOption) {
 		settings.allowDownloadOnMeteredNetwork = option
 	}
-	fun setAutoCleanup(enabled: Boolean) = settings.setAutoLocalChaptersCleanupEnabled(enabled)
+	fun setAutoCleanup(enabled: Boolean) {
+		settings.setAutoLocalChaptersCleanupEnabled(enabled)
+		if (enabled) {
+			viewModelScope.launch(Dispatchers.IO) {
+				runCatching { LocalStorageCleanupWorker.enqueue(appContext) }
+			}
+		}
+	}
 	fun setAutoCleanupKeep(count: Int) = settings.setLocalChaptersCleanupKeep(count)
 
 	fun refreshStorageStats() {
@@ -642,21 +577,41 @@ class SettingsViewModel @Inject constructor(
 		}
 	}
 
+	@OptIn(ExperimentalCoilApi::class)
 	fun clearCache(cacheDir: CacheDir) {
 		viewModelScope.launch(Dispatchers.IO) {
-			runCatching { storageManager.clearCache(cacheDir) }
+			clearCacheDirSafely(cacheDir)
 			toastManager.show("Cache cleared")
 			refreshStorageStats()
 		}
 	}
 
+	@OptIn(ExperimentalCoilApi::class)
 	fun clearAllCaches() {
 		viewModelScope.launch(Dispatchers.IO) {
 			CacheDir.entries.forEach { dir ->
-				runCatching { storageManager.clearCache(dir) }
+				clearCacheDirSafely(dir)
 			}
 			toastManager.show("All caches cleared")
 			refreshStorageStats()
+		}
+	}
+
+	@OptIn(ExperimentalCoilApi::class)
+	private suspend fun clearCacheDirSafely(cacheDir: CacheDir) {
+		when (cacheDir) {
+			CacheDir.PAGES -> runCatching { pageCacheProvider.get().clear() }
+			CacheDir.THUMBS -> {
+				val loader = runCatching { imageLoaderProvider.get() }.getOrNull()
+				runCatching { loader?.memoryCache?.clear() }
+				val diskCache = loader?.diskCache
+				if (diskCache != null) {
+					runCatching { diskCache.clear() }
+				} else {
+					runCatching { storageManager.clearCache(CacheDir.THUMBS) }
+				}
+			}
+			else -> runCatching { storageManager.clearCache(cacheDir) }
 		}
 	}
 
@@ -683,7 +638,6 @@ class SettingsViewModel @Inject constructor(
 			trackScheduler.schedule()
 		}
 	}
-	fun setTrackerFrequency(factor: Float) = settings.setTrackerFrequencyFactor(factor)
 	fun setTrackerNsfwDisabled(disabled: Boolean) = settings.setTrackerNsfwDisabled(disabled)
 	fun setTrackerDownloadStrategy(strategy: TrackerDownloadStrategy) = settings.setTrackerDownloadStrategy(strategy)
 
@@ -807,24 +761,27 @@ class SettingsViewModel @Inject constructor(
 		viewModelScope.launch(Dispatchers.IO) {
 			isCheckingAppUpdateFlow.value = true
 			appUpdateStatusFlow.value = "Checking GitHub releases…"
-			val update = appUpdateRepository.fetchUpdate(force = true)
+			appUpdateRepository.fetchUpdateResult(force = true)
+				.onSuccess { update ->
+					if (update != null) {
+						appUpdateStatusFlow.value = "Update available: v${update.name}"
+						appUpdateRepository.openUpdatePrompt(update)
+					} else {
+						appUpdateStatusFlow.value = "Up to date (v${BuildConfig.VERSION_NAME})"
+						toastManager.show("Nemuri is up to date")
+					}
+				}
+				.onFailure { err ->
+					val msg = err.localizedMessage ?: "Network error"
+					appUpdateStatusFlow.value = "Update check failed: $msg"
+					toastManager.show("Update check failed: $msg")
+				}
 			isCheckingAppUpdateFlow.value = false
-			if (update != null) {
-				appUpdateStatusFlow.value = "Update available: v${update.name}"
-				toastManager.show("Update available: v${update.name}")
-			} else {
-				appUpdateStatusFlow.value = "You are on the latest release"
-				toastManager.show("Nemuri is up to date")
-			}
 		}
 	}
 
 	fun installAvailableAppUpdate() {
 		val update = appUpdateRepository.observeAvailableUpdate().value ?: return
-		viewModelScope.launch(Dispatchers.IO) {
-			appUpdateRepository.downloadAndInstallUpdate(update).onFailure { err ->
-				toastManager.show(err.localizedMessage ?: "Failed to download update")
-			}
-		}
+		appUpdateRepository.openUpdatePrompt(update)
 	}
 }

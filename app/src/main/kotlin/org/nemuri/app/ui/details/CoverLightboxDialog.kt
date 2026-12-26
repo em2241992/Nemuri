@@ -93,7 +93,7 @@ fun CoverLightboxDialog(
 
 	var scale by remember { mutableFloatStateOf(1f) }
 	var offset by remember { mutableStateOf(Offset.Zero) }
-	val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+	val transformState = rememberTransformableState { _, zoomChange, panChange, _ ->
 		val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
 		scale = nextScale
 		offset = if (nextScale > 1.01f) offset + panChange else Offset.Zero
@@ -141,14 +141,13 @@ fun CoverLightboxDialog(
 		}
 	}
 
-	val displayedBitmap = when {
-		restoreResult != null && !showOriginalComparison -> restoreResult!!.bitmap
-		else -> heroBitmap
-	}
+	val activeRestore = restoreResult.takeUnless { showOriginalComparison }
+	val displayedBitmap = activeRestore?.bitmap ?: heroBitmap
+	val dimLabel = displayedBitmap?.takeIf { !it.isRecycled }?.let { " • ${it.width}×${it.height}" }.orEmpty()
 	val activeTierLabel = when {
 		isRestoring -> "Running 4-Tier 2x Restore…"
-		restoreResult != null && !showOriginalComparison -> "${restoreResult!!.tierLabel} (${restoreResult!!.backendLabel})"
-		heroBitmap != null -> "Tier 2 • Hero LRU"
+		activeRestore != null -> "${activeRestore.tierLabel} (${activeRestore.backendLabel})$dimLabel"
+		heroBitmap != null -> if (restoreResult != null) "Original$dimLabel" else "Tier 2 • Hero LRU$dimLabel"
 		isLoadingHero -> "Tier 1 Immediate • Loading Hero…"
 		else -> "Cover Preview"
 	}
@@ -275,14 +274,22 @@ fun CoverLightboxDialog(
 				) {
 					val pillShape = NemuriTheme.pillShape()
 					if (restoreResult == null) {
+						val canRestore = !isRestoring && heroFile != null
 						Surface(
-							color = MaterialTheme.colorScheme.primaryContainer,
+							color = if (canRestore || isRestoring) {
+								MaterialTheme.colorScheme.primaryContainer
+							} else {
+								Color.White.copy(alpha = 0.08f)
+							},
 							shape = pillShape,
-							border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+							border = BorderStroke(
+								1.dp,
+								if (canRestore || isRestoring) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.2f),
+							),
 							modifier = Modifier
 								.weight(1f)
 								.clip(pillShape)
-								.clickable(enabled = !isRestoring && heroFile != null) {
+								.clickable(enabled = canRestore) {
 									val target = heroFile ?: return@clickable
 									coroutineScope.launch {
 										isRestoring = true
@@ -310,26 +317,41 @@ fun CoverLightboxDialog(
 									Icon(
 										imageVector = Icons.Default.AutoAwesome,
 										contentDescription = null,
-										tint = MaterialTheme.colorScheme.onPrimaryContainer,
+										tint = if (canRestore) MaterialTheme.colorScheme.onPrimaryContainer else Color.White.copy(alpha = 0.5f),
 										modifier = Modifier.size(16.dp),
 									)
 								}
 								Spacer(Modifier.width(6.dp))
 								Text(
-									text = if (isRestoring) "Restoring…" else "✨ 2x Restore",
+									text = when {
+										isRestoring -> "Restoring 2x…"
+										isLoadingHero -> "Loading Cover…"
+										heroFile == null -> "2x Restore Unavailable"
+										else -> "✨ 2x Restore"
+									},
 									style = MaterialTheme.typography.labelLarge,
 									fontWeight = FontWeight.Bold,
-									color = MaterialTheme.colorScheme.onPrimaryContainer,
+									color = if (canRestore || isRestoring) {
+										MaterialTheme.colorScheme.onPrimaryContainer
+									} else {
+										Color.White.copy(alpha = 0.5f)
+									},
 									maxLines = 1,
 									overflow = TextOverflow.Ellipsis,
 								)
 							}
 						}
 					} else {
+						val restoredDims = restoreResult?.bitmap?.takeIf { !it.isRecycled }?.let { "${it.width}×${it.height}" }
+						val origDims = heroBitmap?.takeIf { !it.isRecycled }?.let { "${it.width}×${it.height}" }
+						val isRestoreOn = !showOriginalComparison
 						Surface(
-							color = if (!showOriginalComparison) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.14f),
+							color = if (isRestoreOn) MaterialTheme.colorScheme.primaryContainer else Color.White.copy(alpha = 0.14f),
 							shape = pillShape,
-							border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+							border = BorderStroke(
+								1.dp,
+								if (isRestoreOn) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.35f),
+							),
 							modifier = Modifier
 								.weight(1f)
 								.clip(pillShape)
@@ -343,15 +365,19 @@ fun CoverLightboxDialog(
 								Icon(
 									imageVector = Icons.Default.Compare,
 									contentDescription = null,
-									tint = Color.White,
+									tint = if (isRestoreOn) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
 									modifier = Modifier.size(16.dp),
 								)
 								Spacer(Modifier.width(6.dp))
 								Text(
-									text = if (showOriginalComparison) "Viewing Original" else "Restored 2x (Tap Compare)",
+									text = if (isRestoreOn) {
+										"2x Restore: ON" + (restoredDims?.let { " ($it)" } ?: "")
+									} else {
+										"2x Restore: OFF" + (origDims?.let { " ($it)" } ?: "")
+									},
 									style = MaterialTheme.typography.labelMedium,
 									fontWeight = FontWeight.Bold,
-									color = Color.White,
+									color = if (isRestoreOn) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
 									maxLines = 1,
 									overflow = TextOverflow.Ellipsis,
 								)

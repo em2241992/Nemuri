@@ -11,6 +11,8 @@ import androidx.room.Update
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 import org.koitharu.kotatsu.core.db.MangaQueryBuilder
+import org.koitharu.kotatsu.core.db.entity.MangaEntity
+import org.koitharu.kotatsu.core.db.entity.MangaTagsEntity
 import org.koitharu.kotatsu.core.db.entity.MangaWithTags
 import org.koitharu.kotatsu.core.db.entity.TagEntity
 import org.koitharu.kotatsu.list.domain.ListFilterOption
@@ -63,7 +65,13 @@ abstract class SuggestionDao : MangaQueryBuilder.ConditionCallback {
 	}
 
 	@Transaction
-	@RawQuery(observedEntities = [SuggestionEntity::class])
+	@RawQuery(
+		observedEntities = [
+			SuggestionEntity::class,
+			MangaEntity::class,
+			MangaTagsEntity::class,
+		],
+	)
 	protected abstract fun observeAllImpl(query: SupportSQLiteQuery): Flow<List<SuggestionWithManga>>
 
 	override fun getCondition(option: ListFilterOption): String? = when (option) {

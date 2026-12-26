@@ -1,61 +1,56 @@
 # Nemuri Release Readiness & Cutover Guide
 
-This document outlines the steps required when graduating Nemuri from beta/debug builds (`org.nemuri.app.debug`, `minifyEnabled = false`) to signed production releases (`org.nemuri.app` / `org.nemuri.app.fdroid`).
+This document outlines the current CI/build setup and remaining steps required to graduate Nemuri from beta builds to signed production releases (`org.nemuri.app`).
 
 ---
 
-## 1. Current Beta / Debug Build Configuration
-- **Workflow**: `.github/workflows/build-apk.yml` builds `:app:assembleGithubDebug` on push to `main`.
-- **Package ID**: `org.nemuri.app.debug` (separate from `org.nemuri.app` release builds so beta and production installs never collide or overwrite databases unexpectedly).
-- **ABIs**: Universal APK (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) with no `abiFilters` restriction.
-- **Signing**: Signed with `app/debug.keystore` unless `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` secrets are configured.
+## 1. Current Build & CI Configuration
+- **APK Build Workflow**: `.github/workflows/build-apks.yml` builds `:app:assembleGithubRelease` and `:app:assembleGithubDebug` (defaulting to `arm64-v8a` ABI split; pass `-PallAbis` for universal/multi-ABI builds).
+- **CI Verification Workflow**: `.github/workflows/ci-verify.yml` runs KSP Room schema export check, all unit tests (`:engine` github/fdroid + `:app` github), and full `:app:assembleFdroidRelease` with R8 minification & CMake caching.
+- **Package IDs**:
+  - `debug`: `org.nemuri.app.debug`
+  - `preview`: `org.nemuri.app.preview`
+  - `release`: `org.nemuri.app`
+- **Versioning**: Tagged builds (`refs/tags/v*`) use the tag version; untagged CI builds use `0.2.${GITHUB_RUN_NUMBER}-beta` and `versionCode = GITHUB_RUN_NUMBER`.
+- **Signing**: Falls back to `app/debug.keystore` until `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` secrets are configured.
 
 ---
 
 ## 2. R8 / ProGuard Minification Readiness (`release` & `preview`)
-`app/build.gradle` enables `minifyEnabled = true` and `shrinkResources = true` for `release` (and `preview`). `:engine` already provides consumer ProGuard rules, and `app/proguard-rules.pro` now includes `-keep` / `-dontwarn` rules for the Phase 5B/5C runtimes:
+`app/build.gradle` enables `minifyEnabled = true` and `shrinkResources = true` for `release` and `preview`. `:engine` ships consumer ProGuard rules, and `app/proguard-rules.pro` keeps:
+1. JNI native methods & `JxlDecoder`
+2. Gemini Nano / ML Kit GenAI & OCR (`com.google.mlkit.**`, `com.google.android.aicore.**`)
+3. LiteRT-LM (`com.google.ai.edge.**`)
+4. ONNX Runtime Android (`ai.onnxruntime.**`)
+5. Qualcomm QNN / TFLite delegates (`com.qualcomm.**`, `org.tensorflow.lite.**`)
+6. QuickJS (`app.cash.quickjs.**`)
+7. Crash handler, diagnostics, crosswalk, and `@kotlinx.serialization.Serializable` models
 
-1. **Gemini Nano (ML Kit GenAI Prompt)**: `com.google.mlkit.genai.**`, `com.google.android.aicore.**`
-2. **LiteRT-LM On-Device LLM**: `com.google.ai.edge.litertlm.**`
-3. **ONNX Runtime Android (Neural 2x Upscaler)**: `ai.onnxruntime.**`
-
-Before shipping a production release, run both `./gradlew :app:assembleGithubRelease` and `./gradlew :app:assembleFdroidRelease` and smoke-test:
-- Gemini Nano availability probing & prompt generation (`github` release)
-- LiteRT-LM `.litertlm` download + recap generation (`github` release)
-- ONNX Runtime 2x neural upscaler download + page inference (`github` release)
-- Ollama / Gemini REST SSE streaming + Android Keystore API key encryption (`github` + `fdroid` releases)
-- Mihon APK / LNReader JS extension loading & cloud backups
+Automated contract checks live in `app/src/test/kotlin/org/nemuri/app/ReleaseQaContractTest.kt` and `app/src/test/kotlin/org/nemuri/app/BackupRulesContractTest.kt`.
 
 ---
 
 ## 3. Release Signing Keystore Setup
-Before publishing a `release` build, configure these GitHub Repository Secrets so the signing certificate stays permanent across every release update:
+Before publishing a v1.0 release, configure these GitHub Repository Secrets so the signing certificate remains permanent across updates:
 
-1. Generate a release keystore locally (keep an offline backup in a password manager!):
+1. Generate a release keystore locally (keep an offline backup in a password manager):
    ```bash
    keytool -genkeypair -v -keystore nemuri-release.jks -alias nemuri \
      -keyalg RSA -keysize 4096 -validity 10000
    ```
-2. Base64-encode it cleanly:
+2. Base64-encode it:
    - Linux/macOS: `base64 -w 0 nemuri-release.jks`
    - PowerShell: `[Convert]::ToBase64String([IO.File]::ReadAllBytes("nemuri-release.jks"))`
-3. Add GitHub Secrets:
-   - `KEYSTORE_BASE64`
-   - `KEYSTORE_PASSWORD`
-   - `KEY_ALIAS`
-   - `KEY_PASSWORD`
-4. Verify the signed APK output with `apksigner verify --print-certs <apk>`.
+3. Add GitHub Secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+4. Verify the signed APK with `apksigner verify --print-certs <apk>` and confirm **Enhance Hub → Care → Pre-Release QA Self-Check** reports a release key (not `Android Debug`).
 
 ---
 
-## 4. Transitioning Beta Users (`org.nemuri.app.debug` -> `org.nemuri.app`)
-Because `debug` (`org.nemuri.app.debug`) and `release` (`org.nemuri.app`) intentionally use different Android application IDs:
-1. Inside the beta app, open **Settings -> Backup & Restore** and export a `.bk.zip` backup.
-2. Install the release APK (`org.nemuri.app`). Both apps can coexist temporarily while verifying data.
-3. Restore the `.bk.zip` backup inside the release app.
-4. Re-enter Gemini / OpenAI / Bearer API keys in **Enhance -> AI Settings** (Android Keystore secrets are intentionally excluded from backups for security), and re-download any optional LiteRT-LM / ONNX model files or re-enable sandbox extensions.
+## 4. Backup & Safety Vault Rules
+- `app/src/main/res/xml/backup_rules.xml` and `data_extraction_rules.xml` exclude bulky/transient directories (`db_safety_backups`, `ai_models`, `upscale_models`, `cover_vault`, `logs`, `manga`, `backups`, `exts`, `where_was_i_cache.json`, `download_queue.json`) so Android Auto Backup stays lean.
+- Pre-compact safety snapshots saved under `filesDir/db_safety_backups/nemuri-precompact-*.bk.zip` are managed in **Settings → Backup & Restore → Pre-Compact Safety Vault** (Restore, Export, Delete).
 
 ---
 
-## 5. Optional ABI Splits for Leaner Release Downloads
-Once ready for public GitHub Releases, you can optionally enable ABI splits in `app/build.gradle` (`splits { abi { enable true; reset(); include 'arm64-v8a', 'armeabi-v7a', 'x86_64'; universalApk true } }`) with distinct per-ABI `versionCode` offsets so phone users download a smaller `arm64-v8a` APK while retaining a universal APK fallback. Remember to keep `applicationVariants.all` / `androidComponents` `versionCode` mapping consistent across updates.
+## 5. On-Device QA Sign-Off
+Run the checklist in [RELEASE_QA_CHECKLIST.md](RELEASE_QA_CHECKLIST.md) on a minified `githubRelease` APK before merging to `main` and tagging `v1.0.0`.

@@ -1,12 +1,15 @@
 package org.koitharu.kotatsu.reader.domain
 
 import android.app.ActivityManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.util.Size
+import org.koitharu.kotatsu.core.cache.MemoryTrimmableRegistry
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
@@ -65,6 +68,11 @@ class PageUpscaleEngine @Inject constructor(
 	private val cachedSizeBytes = AtomicLong(0L)
 
 	init {
+		MemoryTrimmableRegistry.register(
+			object : MemoryTrimmableRegistry.Listener {
+				override fun onTrimMemory(level: Int) = this@PageUpscaleEngine.onTrimMemory(level)
+			},
+		)
 		engineScope.launch {
 			val initial = computeCacheSizeBytes()
 			cachedSizeBytes.set(initial)
@@ -128,7 +136,10 @@ class PageUpscaleEngine @Inject constructor(
 				delay(IDLE_SESSION_TIMEOUT_MS)
 				if (inFlight.isEmpty()) {
 					clearPreDecodedSlot()
-					runCatching { runner.closeSession() }
+					val residency = NpuRamResidency.fromKey(settings.npuRamResidencyKey)
+					if (residency == NpuRamResidency.READER_OPEN) {
+						runCatching { runner.closeSession() }
+					}
 				}
 			}
 		}
@@ -239,7 +250,7 @@ class PageUpscaleEngine @Inject constructor(
 		warmJob?.cancel()
 		warmJob = engineScope.launch {
 			runCatching {
-				runner.warmSession(resolvedModel.second, accel)
+				runner.warmSession(resolvedModel.second, accel, expectedScale = resolvedModel.first.nativeScale)
 			}
 			scheduleIdleEvictionIfIdle()
 		}
@@ -295,12 +306,19 @@ class PageUpscaleEngine @Inject constructor(
 		if (!settings.isNeuralUpscaleEnabled || residency == NpuRamResidency.READER_OPEN) {
 			releaseSession()
 		} else {
+			clearPreDecodedSlot()
 			runner.onReaderClosed(residency)
-			scheduleIdleEvictionIfIdle()
 		}
 	}
 
+	@Suppress("DEPRECATION")
 	fun onTrimMemory(level: Int) {
+		val isRealMemoryPressure = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+			level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+			level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+		if (isRealMemoryPressure) {
+			clearPreDecodedSlot()
+		}
 		runner.onTrimMemory(level)
 	}
 
@@ -339,12 +357,12 @@ class PageUpscaleEngine @Inject constructor(
 		val (modelEntry, modelFile) = resolvedModel
 		val accel = NeuralAccelerator.fromKey(settings.neuralUpscaleAccelerator)
 		val key = cacheKey("${sourceUri}|${modelEntry.id}|${modelFile.length()}|${hiResPolicy.key}")
-		val cachedFile = File(cacheDir, "$key.jpg")
-		val legacyWebpFile = File(cacheDir, "$key.webp")
+		val cachedFile = File(cacheDir, "$key.webp")
+		val legacyJpgFile = File(cacheDir, "$key.jpg")
 
 		val existingCachedFile = when {
 			cachedFile.isFile && cachedFile.length() > MIN_VALID_CACHE_BYTES -> cachedFile
-			legacyWebpFile.isFile && legacyWebpFile.length() > MIN_VALID_CACHE_BYTES -> legacyWebpFile
+			legacyJpgFile.isFile && legacyJpgFile.length() > MIN_VALID_CACHE_BYTES -> legacyJpgFile
 			else -> null
 		}
 		if (existingCachedFile != null) {
@@ -409,13 +427,19 @@ class PageUpscaleEngine @Inject constructor(
 				}
 
 				cancelIdleEviction()
-				upscaled = runner.upscaleBitmap2x(
+				upscaled = upscaleBitmapWithBandsIfNeeded(
 					source = decoded,
 					modelFile = modelFile,
 					accelerator = accel,
 					priority = ownTask.priority,
 					ramResidency = ramResidency,
-				)
+					isWebtoon = isWebtoon,
+					expectedScale = modelEntry.nativeScale,
+					priorityProvider = { ownTask.priority },
+				) ?: run {
+					ownTask.deferred.complete(null)
+					return@launch
+				}
 				decoded.recycle()
 				decoded = null
 				if (!settings.isNeuralUpscaleEnabled) {
@@ -424,29 +448,51 @@ class PageUpscaleEngine @Inject constructor(
 				}
 
 				tmpFile.delete()
-				FileOutputStream(tmpFile).use { out ->
-					upscaled.compress(Bitmap.CompressFormat.JPEG, JPEG_CACHE_QUALITY, out)
+				val exceedsWebpMax = upscaled.width > WEBP_MAX_DIMENSION || upscaled.height > WEBP_MAX_DIMENSION
+				val targetFile = if (exceedsWebpMax) legacyJpgFile else cachedFile
+				val compressed = FileOutputStream(tmpFile).use { out ->
+					val ok = if (exceedsWebpMax) {
+						upscaled.compress(Bitmap.CompressFormat.JPEG, JPEG_FALLBACK_QUALITY, out)
+					} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+						upscaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, WEBP_LOSSY_QUALITY, out)
+					} else {
+						@Suppress("DEPRECATION")
+						upscaled.compress(Bitmap.CompressFormat.WEBP, WEBP_LEGACY_QUALITY, out)
+					}
 					out.flush()
+					ok
 				}
 				upscaled.recycle()
 				upscaled = null
+				if (!compressed || !tmpFile.isFile || tmpFile.length() <= MIN_VALID_CACHE_BYTES) {
+					tmpFile.delete()
+					ownTask.deferred.complete(null)
+					return@launch
+				}
 
-				val replacedBytes = if (cachedFile.exists()) {
-					val len = cachedFile.length()
-					if (cachedFile.delete()) len else 0L
+				val replacedBytes = if (targetFile.exists()) {
+					val len = targetFile.length()
+					if (targetFile.delete()) len else 0L
 				} else {
 					0L
 				}
-				if (!tmpFile.renameTo(cachedFile)) {
-					tmpFile.copyTo(cachedFile, overwrite = true)
+				if (!tmpFile.renameTo(targetFile)) {
+					tmpFile.copyTo(targetFile, overwrite = true)
 					tmpFile.delete()
 				}
-				val writtenBytes = cachedFile.length()
+				val writtenBytes = targetFile.length()
+				if (writtenBytes <= MIN_VALID_CACHE_BYTES) {
+					targetFile.delete()
+					ownTask.deferred.complete(null)
+					return@launch
+				}
 				val updatedTotal = (cachedSizeBytes.addAndGet(writtenBytes - replacedBytes)).coerceAtLeast(0L)
 				_cacheBytesFlow.value = updatedTotal
-				ownTask.deferred.complete(cachedFile.toUri())
-				engineScope.launch {
-					trimCacheIfNeeded()
+				ownTask.deferred.complete(targetFile.toUri())
+				if (updatedTotal > MAX_DISK_CACHE_BYTES) {
+					engineScope.launch {
+						trimCacheIfNeeded()
+					}
 				}
 			} catch (_: Throwable) {
 				tmpFile.delete()
@@ -592,14 +638,106 @@ class PageUpscaleEngine @Inject constructor(
 		}
 	}.getOrNull()
 
+	private suspend fun upscaleBitmapWithBandsIfNeeded(
+		source: Bitmap,
+		modelFile: File,
+		accelerator: NeuralAccelerator,
+		priority: UpscalePriority,
+		ramResidency: NpuRamResidency,
+		isWebtoon: Boolean,
+		expectedScale: Int,
+		priorityProvider: () -> UpscalePriority = { priority },
+	): Bitmap? {
+		val srcPixelsCount = source.width.toLong() * source.height.toLong()
+		if (!isWebtoon || (source.height <= MAX_WEBTOON_HEIGHT && srcPixelsCount <= MAX_SOURCE_PIXELS)) {
+			return runner.upscaleBitmap2x(
+				source = source,
+				modelFile = modelFile,
+				accelerator = accelerator,
+				priority = priority,
+				ramResidency = ramResidency,
+				expectedScale = expectedScale,
+				priorityProvider = priorityProvider,
+			)
+		}
+		// Slice tall Webtoon strips (>4096px) into overlapping horizontal bands so pixel pools never overflow or skip
+		val dstW = source.width * 2
+		val dstH = source.height * 2
+		val assembled = try {
+			Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+		} catch (_: OutOfMemoryError) {
+			return null
+		}
+		val overlapOutPx = 16
+		var bandY0 = 0
+		val dstBandPixels = IntArray(dstW * WEBTOON_BAND_HEIGHT * 2)
+		val overlapBandRow = IntArray(dstW)
+		val prevRowPixels = IntArray(dstW)
+		val curRowPixels = IntArray(dstW)
+		try {
+			while (bandY0 < source.height) {
+				val bandEnd = (bandY0 + WEBTOON_BAND_HEIGHT).coerceAtMost(source.height)
+				val sliceTop = (bandY0 - WEBTOON_BAND_OVERLAP).coerceAtLeast(0)
+				val sliceBottom = (bandEnd + WEBTOON_BAND_OVERLAP).coerceAtMost(source.height)
+				val sliceH = sliceBottom - sliceTop
+				val bandSrc = Bitmap.createBitmap(source, 0, sliceTop, source.width, sliceH)
+				var bandOut: Bitmap? = null
+				try {
+					bandOut = runner.upscaleBitmap2x(
+						source = bandSrc,
+						modelFile = modelFile,
+						accelerator = accelerator,
+						priority = priority,
+						ramResidency = ramResidency,
+						expectedScale = expectedScale,
+						priorityProvider = priorityProvider,
+					)
+					val copySrcY = (bandY0 - sliceTop) * 2
+					val copyH = (bandEnd - bandY0) * 2
+					val dstY0 = bandY0 * 2
+					if (bandY0 > 0) {
+						val blendRows = overlapOutPx.coerceAtMost(copySrcY).coerceAtMost(dstY0)
+						val denom = (blendRows + 1).toFloat()
+						for (ry in 0 until blendRows) {
+							val assembledY = dstY0 - blendRows + ry
+							val bandY = copySrcY - blendRows + ry
+							assembled.getPixels(prevRowPixels, 0, dstW, 0, assembledY, dstW, 1)
+							bandOut.getPixels(overlapBandRow, 0, dstW, 0, bandY, dstW, 1)
+							val wNew = (ry + 1) / denom
+							val wOld = 1f - wNew
+							for (x in 0 until dstW) {
+								val oldPx = prevRowPixels[x]
+								val newPx = overlapBandRow[x]
+								val r = (((oldPx ushr 16) and 0xFF) * wOld + ((newPx ushr 16) and 0xFF) * wNew + 0.5f).toInt().coerceIn(0, 255)
+								val g = (((oldPx ushr 8) and 0xFF) * wOld + ((newPx ushr 8) and 0xFF) * wNew + 0.5f).toInt().coerceIn(0, 255)
+								val b = ((oldPx and 0xFF) * wOld + (newPx and 0xFF) * wNew + 0.5f).toInt().coerceIn(0, 255)
+								curRowPixels[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+							}
+							assembled.setPixels(curRowPixels, 0, dstW, 0, assembledY, dstW, 1)
+						}
+					}
+					bandOut.getPixels(dstBandPixels, 0, dstW, 0, copySrcY, dstW, copyH)
+					assembled.setPixels(dstBandPixels, 0, dstW, 0, dstY0, dstW, copyH)
+				} finally {
+					bandSrc.recycle()
+					bandOut?.recycle()
+				}
+				bandY0 = bandEnd
+			}
+			return assembled
+		} catch (t: Throwable) {
+			assembled.recycle()
+			throw t
+		}
+	}
+
 	private fun isSafeDimensions(width: Int, height: Int, isWebtoon: Boolean): Boolean {
 		if (width <= 0 || height <= 0) return false
 		val pixelCount = width.toLong() * height.toLong()
-		if (pixelCount > MAX_SOURCE_PIXELS) return false
 		return if (isWebtoon) {
-			height <= MAX_WEBTOON_HEIGHT && width <= MAX_PAGED_WIDTH
+			width <= MAX_PAGED_WIDTH && height <= MAX_WEBTOON_STRIP_HEIGHT && pixelCount <= MAX_WEBTOON_STRIP_PIXELS
 		} else {
-			width <= MAX_PAGED_WIDTH && height <= MAX_PAGED_HEIGHT
+			pixelCount <= MAX_SOURCE_PIXELS && width <= MAX_PAGED_WIDTH && height <= MAX_PAGED_HEIGHT
 		}
 	}
 
@@ -684,11 +822,18 @@ class PageUpscaleEngine @Inject constructor(
 		private const val HI_RES_CLAMP_WIDTH_PX = 1000
 		private const val MIN_VALID_CACHE_BYTES = 1_024L
 		private const val MIN_FREE_RAM_BYTES = 500L * 1024L * 1024L
-		private const val JPEG_CACHE_QUALITY = 95
+		private const val WEBP_LOSSY_QUALITY = 92
+		private const val WEBP_LEGACY_QUALITY = 92
+		private const val JPEG_FALLBACK_QUALITY = 92
+		private const val WEBP_MAX_DIMENSION = 16_383
 		private const val MAX_PAGED_WIDTH = 2200
 		private const val MAX_PAGED_HEIGHT = 4096
 		private const val MAX_WEBTOON_HEIGHT = 4096
+		private const val MAX_WEBTOON_STRIP_HEIGHT = 16_384
+		private const val WEBTOON_BAND_HEIGHT = 2048
+		private const val WEBTOON_BAND_OVERLAP = 32
 		private const val MAX_SOURCE_PIXELS = 4_800_000L
+		private const val MAX_WEBTOON_STRIP_PIXELS = 24_000_000L
 		private const val MAX_DISK_CACHE_BYTES = 250L * 1024L * 1024L
 		private const val TARGET_AFTER_TRIM_BYTES = 180L * 1024L * 1024L
 		private const val IDLE_SESSION_TIMEOUT_MS = 180_000L

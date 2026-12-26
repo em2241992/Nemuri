@@ -3,8 +3,8 @@ package org.nemuri.app.navigation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.nemuri.app.BuildConfig
 import org.nemuri.app.core.cache.MangaSeedCache
-import java.util.concurrent.ConcurrentHashMap
 
 enum class AppTab(val label: String) {
 	LIBRARY("Library"),
@@ -23,7 +23,7 @@ enum class SettingsSection(val title: String) {
 	DOWNLOADS_STORAGE("Downloads & Storage"),
 	UPDATES("Library Updates & Feed"),
 	BACKUP_RESTORE("Backup & Restore"),
-	TRACKERS("Trackers & Discord RPC"),
+	TRACKERS(if (BuildConfig.DEBUG) "Trackers & Discord RPC" else "Trackers"),
 	CLOUD_SYNC("Google Drive Sync"),
 	PRIVACY("Privacy & Security"),
 	ABOUT("About & Diagnostics"),
@@ -40,7 +40,7 @@ sealed interface AppDestination {
 	data object Downloads : AppDestination
 	data object ReadingStats : AppDestination
 	data object DuplicateScanner : AppDestination
-	data object BrokenSourcesWizard : AppDestination
+	data class BrokenSourcesWizard(val preselectedMangaIds: List<Long> = emptyList()) : AppDestination
 	data object AiSettings : AppDestination
 	data class MigrateManga(val mangaId: Long) : AppDestination
 	data class MangaDetails(
@@ -54,21 +54,15 @@ sealed interface AppDestination {
 
 object MangaTransferCache {
 
-	private const val MAX_ENTRIES = 250
-	private val cache = ConcurrentHashMap<Long, Manga>()
-
 	fun put(manga: Manga) {
 		MangaSeedCache.put(manga)
-		if (cache.size >= MAX_ENTRIES) {
-			val oldestKey = cache.keys().asSequence().firstOrNull()
-			if (oldestKey != null) {
-				cache.remove(oldestKey)
-			}
-		}
-		cache[manga.id] = manga
 	}
 
-	fun get(mangaId: Long): Manga? = cache[mangaId] ?: MangaSeedCache.get(mangaId)
+	fun get(mangaId: Long): Manga? = MangaSeedCache.get(mangaId)
+
+	fun clear() {
+		MangaSeedCache.clear()
+	}
 }
 
 object PendingScrobblerAuth {

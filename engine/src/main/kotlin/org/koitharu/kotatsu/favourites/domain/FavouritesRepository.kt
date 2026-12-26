@@ -87,6 +87,11 @@ class FavouritesRepository @Inject constructor(
 			.map { it.toMangaList() }
 	}
 
+	fun observeAllMangaIds(): Flow<Set<Long>> =
+		db.getFavouritesDao().observeAllMangaIds()
+			.map { ids -> ids.toHashSet() }
+			.distinctUntilChanged()
+
 	suspend fun getManga(categoryId: Long): List<Manga> {
 		val entities = db.getFavouritesDao().findAll(categoryId)
 		return entities.toMangaList()
@@ -340,7 +345,19 @@ class FavouritesRepository @Inject constructor(
 			for ((index, manga) in distinctMangas.withIndex()) {
 				val tags = manga.tags.toEntities()
 				tagsDao.upsert(tags)
-				mangaDao.upsert(manga.toEntity(), tags)
+				val existing = mangaDao.find(manga.id)?.manga
+				val incoming = manga.toEntity()
+				mangaDao.upsert(
+					incoming.copy(
+						altTitles = org.nemuri.app.core.crosswalk.SmartAliasHelper.mergeAltTitleStrings(
+							existing?.altTitles,
+							incoming.altTitles,
+						),
+						description = incoming.description?.takeIf { it.isNotBlank() } ?: existing?.description,
+						detailsUpdatedAt = existing?.detailsUpdatedAt ?: 0L,
+					),
+					tags,
+				)
 				val existingCatIds = favDao.findCategoriesIds(manga.id).toSet()
 				for (catId in targetIds) {
 					if (catId !in existingCatIds) {
@@ -366,10 +383,23 @@ class FavouritesRepository @Inject constructor(
 		// Distinct, descending timestamps so a batch keeps its given order under the default "newest" sort
 		val now = System.currentTimeMillis()
 		db.withTransaction {
+			val mangaDao = db.getMangaDao()
 			for ((index, manga) in mangas.withIndex()) {
 				val tags = manga.tags.toEntities()
 				db.getTagsDao().upsert(tags)
-				db.getMangaDao().upsert(manga.toEntity(), tags)
+				val existing = mangaDao.find(manga.id)?.manga
+				val incoming = manga.toEntity()
+				mangaDao.upsert(
+					incoming.copy(
+						altTitles = org.nemuri.app.core.crosswalk.SmartAliasHelper.mergeAltTitleStrings(
+							existing?.altTitles,
+							incoming.altTitles,
+						),
+						description = incoming.description?.takeIf { it.isNotBlank() } ?: existing?.description,
+						detailsUpdatedAt = existing?.detailsUpdatedAt ?: 0L,
+					),
+					tags,
+				)
 				val entity = FavouriteEntity(
 					mangaId = manga.id,
 					categoryId = categoryId,
@@ -379,6 +409,48 @@ class FavouritesRepository @Inject constructor(
 					isPinned = false,
 				)
 				db.getFavouritesDao().insert(entity)
+			}
+		}
+	}
+
+	suspend fun addToCategoriesPreservingMetadata(categoryIds: Collection<Long>, manga: Manga) {
+		if (categoryIds.isEmpty()) return
+		val now = System.currentTimeMillis()
+		db.withTransaction {
+			val dao = db.getFavouritesDao()
+			val mangaDao = db.getMangaDao()
+			val existingByCat = dao.findAllRaw(manga.id).associateBy { it.categoryId }
+			val tags = manga.tags.toEntities()
+			db.getTagsDao().upsert(tags)
+			val existing = mangaDao.find(manga.id)?.manga
+			val incoming = manga.toEntity()
+			mangaDao.upsert(
+				incoming.copy(
+					altTitles = org.nemuri.app.core.crosswalk.SmartAliasHelper.mergeAltTitleStrings(
+						existing?.altTitles,
+						incoming.altTitles,
+					),
+					description = incoming.description?.takeIf { it.isNotBlank() } ?: existing?.description,
+					detailsUpdatedAt = existing?.detailsUpdatedAt ?: 0L,
+				),
+				tags,
+			)
+			for (categoryId in categoryIds.distinct()) {
+				val existingFav = existingByCat[categoryId]
+				if (existingFav == null) {
+					dao.insert(
+						FavouriteEntity(
+							mangaId = manga.id,
+							categoryId = categoryId,
+							createdAt = now,
+							sortKey = 0,
+							deletedAt = 0L,
+							isPinned = false,
+						),
+					)
+				} else if (existingFav.deletedAt != 0L) {
+					dao.recover(categoryId, manga.id)
+				}
 			}
 		}
 	}

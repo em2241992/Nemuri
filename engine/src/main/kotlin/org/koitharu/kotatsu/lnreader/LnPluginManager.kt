@@ -76,13 +76,14 @@ class LnPluginManager @Inject constructor(
 
 	/** Loads [pluginId]'s code into the JS realm if it is not there yet. Safe to call repeatedly. */
 	suspend fun ensureLoaded(pluginId: String) {
-		if (pluginId in loaded) return
+		val safeId = requireValidPluginId(pluginId)
+		if (safeId in loaded) return
 		loadMutex.withLock {
-			if (pluginId in loaded) return
-			val code = codeFile(pluginId).takeIf { it.isFile }?.readText()
-				?: error("Plugin $pluginId is not installed")
-			jsHost.install(pluginId, code)
-			loaded.add(pluginId)
+			if (safeId in loaded) return
+			val code = codeFile(safeId).takeIf { it.isFile }?.readText()
+				?: error("Plugin $safeId is not installed")
+			jsHost.install(safeId, code)
+			loaded.add(safeId)
 		}
 	}
 
@@ -101,42 +102,69 @@ class LnPluginManager @Inject constructor(
 		lang: String = "",
 		storeId: String? = null,
 	): LnPlugin {
-		val reported = LnPlugin.fromJson(jsHost.install(pluginId, rawCode))
+		val safeId = requireValidPluginId(pluginId)
+		val reported = LnPlugin.fromJson(jsHost.install(safeId, rawCode))
 		val metadata = reported.copy(
 			iconUrl = reported.iconUrl.ifEmpty { iconUrl },
 			lang = reported.lang.ifEmpty { lang },
 			storeId = storeId,
 		)
 		loadMutex.withLock {
-			val dir = File(root, pluginId)
+			val dir = pluginDir(safeId)
 			dir.mkdirs()
 			// Stage then rename, like MihonExtensionLoader.installPrivateExtensionFile, so an
 			// interrupted write cannot leave a half-truncated plugin behind.
 			val staged = File(dir, "$FILE_CODE.new")
 			staged.writeText(rawCode)
-			if (!staged.renameTo(codeFile(pluginId))) {
+			if (!staged.renameTo(codeFile(safeId))) {
 				staged.delete()
-				error("Could not write plugin $pluginId")
+				error("Could not write plugin $safeId")
 			}
 			File(dir, FILE_MANIFEST).writeText(metadata.toJson().toString())
-			loaded.add(pluginId)
+			loaded.add(safeId)
 		}
 		scan()
 		return metadata
 	}
 
 	suspend fun uninstall(pluginId: String) {
+		val safeId = requireValidPluginId(pluginId)
 		loadMutex.withLock {
-			loaded.remove(pluginId)
-			File(root, pluginId).deleteRecursively()
+			loaded.remove(safeId)
+			pluginDir(safeId).deleteRecursively()
 		}
-		jsHost.uninstall(pluginId)
+		jsHost.uninstall(safeId)
 		scan()
 	}
 
-	fun isInstalled(pluginId: String): Boolean = codeFile(pluginId).isFile
+	fun isInstalled(pluginId: String): Boolean = codeFile(requireValidPluginId(pluginId)).isFile
 
-	private fun codeFile(pluginId: String) = File(File(root, pluginId), FILE_CODE)
+	private fun pluginDir(pluginId: String): File {
+		val safeId = requireValidPluginId(pluginId)
+		val dir = File(root, safeId)
+		val rootCanonical = root.canonicalPath
+		val dirCanonical = dir.canonicalPath
+		require(dirCanonical.startsWith("$rootCanonical${File.separator}")) {
+			"Invalid LNReader plugin path: $pluginId"
+		}
+		return dir
+	}
+
+	private fun codeFile(pluginId: String) = File(pluginDir(pluginId), FILE_CODE)
+
+	private fun requireValidPluginId(pluginId: String): String {
+		require(
+			pluginId.isNotBlank() &&
+				pluginId.length <= 128 &&
+				pluginId != "." &&
+				pluginId != ".." &&
+				".." !in pluginId &&
+				SAFE_PLUGIN_ID_REGEX.matches(pluginId),
+		) {
+			"Invalid LNReader pluginId: $pluginId"
+		}
+		return pluginId
+	}
 
 	private fun readPlugin(dir: File): LnPlugin? {
 		val manifest = File(dir, FILE_MANIFEST)
@@ -152,6 +180,7 @@ class LnPluginManager @Inject constructor(
 		private const val DIR_PLUGINS = "lnplugins"
 		private const val FILE_CODE = "index.js"
 		private const val FILE_MANIFEST = "plugin.json"
+		private val SAFE_PLUGIN_ID_REGEX = Regex("^[A-Za-z0-9._-]+$")
 
 		@Volatile
 		private var activeInstance: LnPluginManager? = null

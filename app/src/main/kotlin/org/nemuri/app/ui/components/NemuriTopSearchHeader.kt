@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,9 +40,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import org.nemuri.app.ui.theme.NemuriTheme
@@ -103,6 +106,23 @@ class SyncedTextFieldController internal constructor(
 }
 
 @Composable
+fun DismissKeyboardOnScroll(isScrollInProgress: () -> Boolean) {
+	val keyboardController = LocalSoftwareKeyboardController.current
+	val focusManager = LocalFocusManager.current
+	val latestIsScrolling by rememberUpdatedState(isScrollInProgress)
+	LaunchedEffect(Unit) {
+		snapshotFlow { latestIsScrolling() }
+			.distinctUntilChanged()
+			.collect { scrolling ->
+				if (scrolling) {
+					keyboardController?.hide()
+					focusManager.clearFocus()
+				}
+			}
+	}
+}
+
+@Composable
 fun rememberSyncedTextField(
 	externalText: String,
 	onTextChange: (String) -> Unit,
@@ -148,7 +168,7 @@ fun NemuriTopSearchHeader(
 			modifier = Modifier
 				.fillMaxWidth()
 				.statusBarsPadding()
-				.padding(horizontal = 12.dp, vertical = 8.dp),
+				.padding(horizontal = 16.dp, vertical = 8.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(6.dp),
 		) {
@@ -163,7 +183,11 @@ fun NemuriTopSearchHeader(
 					.height(44.dp)
 					.border(
 						width = 1.dp,
-						color = if (hasActiveFilters) NemuriTheme.colors.cyan else NemuriTheme.colors.border,
+						color = when {
+							hasActiveFilters -> NemuriTheme.colors.cyan
+							NemuriTheme.isSharpTacticalGeometry -> NemuriTheme.colors.border
+							else -> NemuriTheme.colors.border.copy(alpha = 0.45f)
+						},
 						shape = searchBarShape,
 					),
 			) {
@@ -171,11 +195,19 @@ fun NemuriTopSearchHeader(
 					modifier = Modifier.padding(horizontal = 8.dp),
 					verticalAlignment = Alignment.CenterVertically,
 				) {
+					val keyboardController = LocalSoftwareKeyboardController.current
 					Box(
 						modifier = Modifier
-							.size(34.dp)
+							.size(40.dp)
 							.clip(innerButtonShape)
-							.clickable(onClick = onSearchIconClick),
+							.clickable {
+								if (searchField.fieldValue.text.isBlank() && searchFocusRequester != null) {
+									runCatching { searchFocusRequester.requestFocus() }
+									keyboardController?.show()
+								} else {
+									onSearchIconClick()
+								}
+							},
 						contentAlignment = Alignment.Center,
 					) {
 						Icon(
@@ -186,7 +218,6 @@ fun NemuriTopSearchHeader(
 						)
 					}
 
-					val keyboardController = LocalSoftwareKeyboardController.current
 					Box(
 						modifier = Modifier
 							.weight(1f)
@@ -199,6 +230,7 @@ fun NemuriTopSearchHeader(
 								style = MaterialTheme.typography.bodyMedium,
 								color = NemuriTheme.colors.textDim,
 								maxLines = 1,
+								overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
 							)
 						}
 						BasicTextField(
@@ -227,7 +259,7 @@ fun NemuriTopSearchHeader(
 					if (searchField.fieldValue.text.isNotEmpty()) {
 						Box(
 							modifier = Modifier
-								.size(32.dp)
+								.size(40.dp)
 								.clip(innerButtonShape)
 								.clickable { searchField.clear() },
 							contentAlignment = Alignment.Center,
@@ -244,7 +276,7 @@ fun NemuriTopSearchHeader(
 					if (searchField.fieldValue.text.isNotBlank() && queryActionIcon != null && onQueryActionClick != null) {
 						Box(
 							modifier = Modifier
-								.size(32.dp)
+								.size(40.dp)
 								.clip(innerButtonShape)
 								.clickable(onClick = onQueryActionClick),
 							contentAlignment = Alignment.Center,
@@ -261,7 +293,7 @@ fun NemuriTopSearchHeader(
 					if (pillTrailingIcon != null && onPillTrailingClick != null) {
 						Box(
 							modifier = Modifier
-								.size(32.dp)
+								.size(40.dp)
 								.clip(innerButtonShape)
 								.clickable(onClick = onPillTrailingClick),
 							contentAlignment = Alignment.Center,
@@ -308,12 +340,14 @@ fun HeaderSquareAction(
 	val actionShape = NemuriTheme.shape(14.dp)
 	val isSharp = NemuriTheme.isSharpTacticalGeometry
 	Surface(
-		color = NemuriTheme.colors.surfaceElevated.copy(alpha = 0.72f),
+		color = NemuriTheme.colors.surfaceElevated.copy(alpha = 0.78f),
 		shape = actionShape,
 		modifier = Modifier
-			.size(40.dp)
-			.then(
-				if (isSharp) Modifier.border(1.dp, NemuriTheme.colors.border, actionShape) else Modifier,
+			.size(44.dp)
+			.border(
+				width = 1.dp,
+				color = if (isSharp) NemuriTheme.colors.border else NemuriTheme.colors.border.copy(alpha = 0.45f),
+				shape = actionShape,
 			)
 			.clip(actionShape)
 			.clickable(onClick = onClick),
